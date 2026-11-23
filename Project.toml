@@ -1,0 +1,7 @@
+name = "EMBLEM"
+uuid = "e49deed7-5017-4b50-b5cc-fd2763974161"
+authors = ["Nickolas Moccetti Bardi <99484637+Nickmotb@users.noreply.github.com>"]
+version = "0.1.0-DEV"
+
+[compat]
+julia = "1.10"

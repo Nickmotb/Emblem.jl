@@ -1,5 +1,21 @@
-# Object file
-*.o
+# Julia environments (library package: manifests are not tracked)
+Manifest.toml
+Manifest-v*.toml
+LocalPreferences.toml
 
-# Ada Library Information
-*.ali
+# Coverage / allocation tracking
+*.jl.cov
+*.jl.*.cov
+*.jl.mem
+
+# Documentation build
+docs/build/
+
+# OS
+.DS_Store
+
+# DevLog
+DevLog
+
+# Inactive CIs
+.github/workflows-disabled/README.md
