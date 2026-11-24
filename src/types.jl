@@ -54,7 +54,6 @@ end
 # --- kernel-safe access ( c[OX.FeO] )
 Base.getindex(c::Composition, i::Integer) = c.w[i]
 
-
 # Fluid
 # ======================================================================================================
 
@@ -65,6 +64,11 @@ const N_SPECIES = length(SP)
 # --- Fluid species masks, in SP order (false = species held at zero)
 const ALL_SPECIES = ntuple(_ -> true, N_SPECIES)
 
+# --- Stoichiometry, in SP order: ν_C C + ν_H2 H2 + ν_O2 O2 → species
+#                     CH4  H2O  CO2  H2   CO   O2   C2H6
+const NU_C  = SVector(1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 2.0)
+const NU_H2 = SVector(2.0, 1.0, 0.0, 1.0, 0.0, 0.0, 3.0)
+const NU_O2 = SVector(0.0, 0.5, 1.0, 0.0, 0.5, 1.0, 0.0)
 
 # Input and output
 # ======================================================================================================
@@ -94,6 +98,12 @@ function Point(; P, T, phi, Oex, C, H, solid::Composition, melt::Composition)
     F = promote_type(typeof(P), typeof(T), typeof(phi), typeof(Oex), typeof(C), typeof(H),
                      eltype(solid.w), eltype(melt.w))
     return Point{F}(P, T, phi, Oex, C, H, solid, melt)
+end
+
+# --- Pre-computable (P, T)-only constants for a given point
+struct PointConstants{F<:Real}
+    lnK::SVector{N_SPECIES,F}   # Pointwise formation constant lnK at given P-T per species
+    logfO2_EMOG::F              # log10 fO2 of the EMOG(D) buffer
 end
 
 # --- Solver default arguments

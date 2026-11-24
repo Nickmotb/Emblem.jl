@@ -13,9 +13,11 @@ end
         @test EMBLEM isa Module
     end
 
+    # Test suite
     include("test_constants.jl")
     include("test_types.jl")
     include("test_zd09.jl")
+    include("test_thermo.jl")
 
     @static if RUN_JET
         @testset "JET static analysis" begin

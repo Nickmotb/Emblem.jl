@@ -1,4 +1,10 @@
 # Zhang & Duan (2009) EoS solve for C-O-H fluids (species in SP order: CH4, H2O, CO2, H2, CO, O2, C2H6)
+#
+# Public API:   zd09(x::SVector{N_SPECIES}, <-- mole fractions of species in SP order
+#                    Pbar,                  <-- pressure [bar]
+#                    T)                     <-- temperature [K]
+#
+# Output:       [V (Molar volume), lnφ (ideality coefficients in log space)]
 # ======================================================================================================
 # ======================================================================================================
 
@@ -16,14 +22,21 @@ const EPS_CH4 = ZD09_EPS[SP.CH4]
 const SIG_CH4 = ZD09_SIG[SP.CH4]
 const R_LBAR  = R_GAS / 100
 
-# --- Mixture parameters and average volume error for CO2-H2O and CH4-H2O systems (Table 7)
+# --- Mixture parameters and average volume error (%) for CO2-H2O and CH4-H2O systems (Table 7)
+const ZD09_TABLE7 = (
+    H2O_CO2 = (k1 = 0.85, k2 = 1.02, err = 1.12, err_k1 = 2.27, T = (673.0, 2573.0), P = (10.0, 1.0e5), n = 1840),
+    CH4_H2O = (k1 = 0.8,  k2 = 1.0,  err = 1.97, err_k1 = 2.68, T = (673.0, 2573.0), P = (100.0, 1.0e5), n = 1180),
+)
+
 function _zd09_kij()
     K1 = ones(N_SPECIES, N_SPECIES)
     K2 = ones(N_SPECIES, N_SPECIES)
     h, c, m = SP.H2O, SP.CO2, SP.CH4
-    K1[h, c] = K1[c, h] = 0.85
-    K2[h, c] = K2[c, h] = 1.02
-    K1[m, h] = K1[h, m] = 0.8
+    t = ZD09_TABLE7
+    K1[h, c] = K1[c, h] = t.H2O_CO2.k1
+    K2[h, c] = K2[c, h] = t.H2O_CO2.k2
+    K1[m, h] = K1[h, m] = t.CH4_H2O.k1
+    K2[m, h] = K2[h, m] = t.CH4_H2O.k2
     return SMatrix{N_SPECIES,N_SPECIES}(K1), SMatrix{N_SPECIES,N_SPECIES}(K2)
 end
 const ZD09_K1, ZD09_K2 = _zd09_kij()
