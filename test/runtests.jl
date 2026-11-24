@@ -14,10 +14,11 @@ end
     end
 
     # Test suite
-    include("test_constants.jl")
-    include("test_types.jl")
-    include("test_zd09.jl")
-    include("test_thermo.jl")
+    include("scripts/test_constants.jl")
+    include("scripts/test_types.jl")
+    include("scripts/test_zd09.jl")
+    include("scripts/test_thermo.jl")
+    include("scripts/test_iron.jl")
 
     @static if RUN_JET
         @testset "JET static analysis" begin

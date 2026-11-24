@@ -106,9 +106,21 @@ struct PointConstants{F<:Real}
     logfO2_EMOG::F              # log10 fO2 of the EMOG(D) buffer
 end
 
+# --- Solid oxybarometer curve for a given point
+struct SolidCurve{F<:Real,V<:AbstractVector{F}}
+    w::V                    # excess O load [g O / g solid], signed and rising monotonically
+    f::V                    # log10 fO2 at each load, monotone non-decreasing
+    metal::V                # metal mass fraction of the solid at each load
+    w_floor::F              # load with all Fe as metal (≤ 0)
+end
+
+# --- Melt volume term of the Hirschmann (2022) oxybarometer
+@enum MeltVolumeModel::UInt8 DENG20_INTERP DENG20_FE12 DENG20_FE25
+
 # --- Solver default arguments
 Base.@kwdef struct Settings{F<:AbstractFloat}
     species::NTuple{N_SPECIES,Bool} = ALL_SPECIES   # active fluid species
+    melt_dV::MeltVolumeModel = DENG20_INTERP        # melt oxybarometer volume term
     tol::F         = 1e-8      # relative O-residual tolerance
     tol_floor::F   = 1e-12     # absolute tolerance floor
     closure_tol::F = 1e-6      # C/H closure tolerance

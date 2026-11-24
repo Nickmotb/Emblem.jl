@@ -12,10 +12,14 @@ include("types.jl")
 
 # === Equations of state
 include("eos/zd09.jl")
+include("eos/deng20.jl")
 
 # === Thermodynamics
 include("thermo/gibbs.jl")
 include("thermo/equilibria.jl")
+
+# === Oxygen-balance terms
+include("terms/iron.jl")
 
 # === Solver
 
