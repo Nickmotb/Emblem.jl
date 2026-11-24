@@ -15,6 +15,7 @@ end
 
     include("test_constants.jl")
     include("test_types.jl")
+    include("test_zd09.jl")
 
     @static if RUN_JET
         @testset "JET static analysis" begin

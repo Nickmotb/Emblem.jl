@@ -1,5 +1,6 @@
 using ForwardDiff
-using EMBLEM: OX, N_OXIDES, oxide_slots, Composition, Point, Settings, Result, Status, NOT_SOLVED, SVector
+using EMBLEM: OX, N_OXIDES, oxide_slots, Composition, Point, Settings, Result, Status, NOT_SOLVED, SVector,
+              SP, N_SPECIES, SPECIES_MASS, ALL_SPECIES
 
 @testset "Types" begin
 
@@ -10,6 +11,19 @@ using EMBLEM: OX, N_OXIDES, oxide_slots, Composition, Point, Settings, Result, S
     @testset "Oxide slots" begin
         @test isbits(OX)
         @test collect(values(OX)) == 1:N_OXIDES
+    end
+
+    @testset "Species slots and masks" begin
+        @test isbits(SP)
+        @test collect(values(SP)) == 1:N_SPECIES
+        @test keys(SP) == keys(SPECIES_MASS)
+        @test Settings().species == ALL_SPECIES
+        # Test with species switched off (no O2, no C2H6)
+        nospecies = ntuple(i -> i ∉ (SP.O2, SP.C2H6), N_SPECIES)
+        s = Settings(species = nospecies)
+        @test !s.species[SP.O2] && !s.species[SP.C2H6]
+        @test count(s.species) == 5
+        @test isbits(s)
     end
 
     @testset "Composition" begin

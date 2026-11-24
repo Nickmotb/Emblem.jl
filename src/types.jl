@@ -1,5 +1,11 @@
 # Structure and constructor definition for compositional inputs and solver output.
-# Avoids the usage of symbolic names and dual number incompatibility to keep the the kernel GPU-safe.
+# Avoids the usage of symbolic names and dual number incompatibility to keep the kernel GPU-safe.
+# ======================================================================================================
+# ======================================================================================================
+
+
+
+# Composition
 # ======================================================================================================
 
 # --- Oxide slot numbering
@@ -48,6 +54,21 @@ end
 # --- kernel-safe access ( c[OX.FeO] )
 Base.getindex(c::Composition, i::Integer) = c.w[i]
 
+
+# Fluid
+# ======================================================================================================
+
+# --- Fluid species slot numbering (same order as SPECIES_MASS and the ZD09 parameters)
+const SP        = (CH4 = 1, H2O = 2, CO2 = 3, H2 = 4, CO = 5, O2 = 6, C2H6 = 7)
+const N_SPECIES = length(SP)
+
+# --- Fluid species masks, in SP order (false = species held at zero)
+const ALL_SPECIES = ntuple(_ -> true, N_SPECIES)
+
+
+# Input and output
+# ======================================================================================================
+
 # --- Point-wise input data
 struct Point{F<:Real}
     P::F                    # pressure [GPa]
@@ -77,6 +98,7 @@ end
 
 # --- Solver default arguments
 Base.@kwdef struct Settings{F<:AbstractFloat}
+    species::NTuple{N_SPECIES,Bool} = ALL_SPECIES   # active fluid species
     tol::F         = 1e-8      # relative O-residual tolerance
     tol_floor::F   = 1e-12     # absolute tolerance floor
     closure_tol::F = 1e-6      # C/H closure tolerance
