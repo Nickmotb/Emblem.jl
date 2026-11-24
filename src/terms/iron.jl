@@ -20,15 +20,17 @@ struct MeltIronTerm{F<:Real}
     logK::F     # log10(Fe³⁺/Fe²⁺) = a f − logK
 end
 
-function MeltIronTerm(Pbar, T, phi, melt::Composition, model::MeltVolumeModel)
-    Fw  = float_type(Pbar, T, phi, melt[1])
+function MeltIronTerm(p::Point, ::PointConstants, s::Settings)
+    T, phi, melt = p.T, p.phi, p.melt
+    Fw  = float_type(p.P, T, phi, melt[1])
+    Pbar = p.P * convert(Fw, GPA_TO_BAR)
     h   = to_type(Fw, HIRSCHMANN22)
     n   = oxide_moles(melt)
     N   = sum(SVector{N_OXIDES,Fw}(OX_CATIONS) .* n)            # single-cation basis
     XSi, XMg, XCa = n[OX.SiO2] / N, n[OX.MgO] / N, n[OX.CaO] / N
     XAl, XNa      = 2n[OX.Al2O3] / N, 2n[OX.Na2O] / N
     Y   = h.y1 * XSi + h.y3 * XMg + h.y4 * XCa + h.y5 * XNa + h.y8 * XSi * XAl + h.y9 * XSi * XMg
-    IDV = melt_iron_dV_integral(Pbar, T, FeMg(melt), model)    # J/mol Fe
+    IDV = melt_iron_dV_integral(Pbar, T, FeMg(melt), s.melt_dV)  # J/mol Fe
     RL   = convert(Fw, R_GAS) * convert(Fw, LN10)
     logK = -h.b - h.c / T + h.ΔCp / RL * (1 - h.T0 / T - log(T / h.T0)) +
            IDV / (RL * T) - Y / T
@@ -52,7 +54,7 @@ end
 # Solid
 # ======================================================================================================
 
-struct SolidIronTerm{F<:Real,C<:SolidCurve}
+struct SolidIronTerm{F<:Real,C<:SolidFeCurve}
     curve::C
     Ms::F           # solid mass fraction of the point
     stoich::F       # all Fe ferric: ½ nFe M_O [g O / g point]
@@ -61,9 +63,9 @@ struct SolidIronTerm{F<:Real,C<:SolidCurve}
     lnN::F          # log10(R/(1−R)) at the scan top
 end
 
-function SolidIronTerm(phi, solid::Composition, curve::SolidCurve)
-    Ms     = 1 - phi
-    stoich = Ms * iron_moles(solid) * convert(float_type(Ms), ATOMIC_MASS.O) / 2
+function SolidIronTerm(p::Point, ::PointConstants, ::Settings, curve::SolidFeCurve)
+    Ms     = 1 - p.phi
+    stoich = Ms * iron_moles(p.solid) * convert(float_type(Ms), ATOMIC_MASS.O) / 2
     floor  = -curve.w_floor * Ms
     RN     = Ms > 0 ? curve.w[end] * Ms / stoich : zero(Ms)
     upper  = RN < 1 - _edge(RN, 1e-9)

@@ -22,6 +22,7 @@ include("thermo/equilibria.jl")
 # === Oxygen-balance terms
 include("terms/iron.jl")
 include("terms/carbon.jl")
+include("terms/hydrogen.jl")
 
 # === Solver
 

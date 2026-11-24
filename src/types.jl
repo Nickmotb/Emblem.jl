@@ -63,6 +63,12 @@ const OX_CATIONS = SVector(1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0)
 # --- Fe moles per gram of phase
 @inline iron_moles(c::Composition{F}) where {F} = c[OX.FeO] / convert(F, OX_MASS[OX.FeO])
 
+# --- Oxide mole fractions (volatile-free), OX order
+@inline function oxide_fractions(c::Composition)
+    n = oxide_moles(c)
+    return n ./ sum(n)
+end
+
 # --- Molar Fe/(Fe+Mg)
 @inline function FeMg(c::Composition)
     n = oxide_moles(c)
@@ -91,6 +97,7 @@ struct PointConstants{F<:Real}
     lnK::SVector{N_SPECIES,F}   # Pointwise formation constant lnK at given P-T per species
     logfO2_EMOG::F              # log10 fO2 of the EMOG(D) buffer
     logB_melt::F                # (P, T) part of log10 melt CO2 at graphite saturation (Stagno & Frost 2010 form; eq. 14)
+    lnphi_H2O::F                # ln φ of pure water (reference of the water activity)
 end
 
 
@@ -98,11 +105,17 @@ end
 # ======================================================================================================
 
 # --- Solid oxybarometer curve for a given point
-struct SolidCurve{F<:Real,V<:AbstractVector{F}}
+struct SolidFeCurve{F<:Real,V<:AbstractVector{F}}
     w::V                    # excess O load [g O / g solid], signed and rising monotonically
     f::V                    # log10 fO2 at each load, monotone non-decreasing
     metal::V                # metal mass fraction of the solid at each load
     w_floor::F              # load with all Fe as metal (≤ 0)
+end
+
+# --- Structurally bound water capacity curve for a given point
+struct SolidWaterCurve{F<:Real,V<:AbstractVector{F}}
+    la::V                   # ln a_H2O at the nodes, ascending, last = 0 (a = 1)
+    lC::V                   # ln capacity [wt% H2O] at the nodes
 end
 
 
@@ -111,6 +124,9 @@ end
 
 # --- Melt volume term of the Hirschmann (2022) oxybarometer
 @enum MeltVolumeModel::UInt8 DENG20_INTERP DENG20_FE12 DENG20_FE25
+
+# --- Melt H2 solubility constants (Hirschmann et al. 2012)
+@enum MeltH2Model::UInt8 H2_BASALT H2_ANDESITE H2_PERIDOTITE
 
 
 # Input and output
@@ -147,9 +163,11 @@ end
 Base.@kwdef struct Settings{F<:AbstractFloat}
     species::NTuple{N_SPECIES,Bool} = ALL_SPECIES   # active fluid species
     melt_dV::MeltVolumeModel = DENG20_INTERP        # melt oxybarometer volume term
+    melt_H2::MeltH2Model     = H2_BASALT            # melt H2 solubility constants
     XCO2_max::F        = 0.5   # melt CO2 mole-fraction ceiling (clamped to [1e-6, 0.95])
     C_ramp::F          = 0.01  # solid-carbon ramp width below saturation [log10 aC]
     carbonate_width::F = 0.05  # graphite ⇄ carbonate switch width around EMOG(D) [log10 fO2]
+    XH2_max::F         = 0.3   # melt H2 mole-fraction ceiling
     tol::F         = 1e-8      # relative O-residual tolerance
     tol_floor::F   = 1e-12     # absolute tolerance floor
     closure_tol::F = 1e-6      # C/H closure tolerance
