@@ -6,6 +6,7 @@ using StaticArrays
 
 # === Constants
 include("constants.jl")
+include("utils.jl")
 
 # === Types
 include("types.jl")
@@ -20,6 +21,7 @@ include("thermo/equilibria.jl")
 
 # === Oxygen-balance terms
 include("terms/iron.jl")
+include("terms/carbon.jl")
 
 # === Solver
 

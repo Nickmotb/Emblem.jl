@@ -1,0 +1,49 @@
+using EMBLEM: zd09, deng20_dV_integral, melt_iron_dV_integral, DENG20_FE12_FIT, DENG20_INTERP,
+              point_constants, PointConstants, MeltIronTerm, SolidIronTerm, SolidCurve,
+              MeltCarbonTerm, SolidCarbonTerm, oxygen, logfO2, Settings
+
+# Float32 inputs must maintain their type to keep Metal compatibility
+@testset "Working precision" begin
+
+    for F in (Float32, Float64)
+        @testset "$F" begin
+            harz = Composition(SVector{7,F}(0.4347, 0.4597, 0.0835, 0.0090, 0.0100, 0.0001, 0.0030))
+            bas  = Composition(SVector{7,F}(0.5097, 0.0988, 0.0718, 0.1268, 0.1698, 0.0225, 0.0007))
+            p    = Point(P = F(3), T = F(1600), phi = F(0.1), Oex = F(1e-3), C = F(1e-4), H = F(1e-3),
+                         solid = harz, melt = bas)
+            s    = Settings{F}()
+            Pbar, T = F(3e4), F(1600)
+
+            x = SVector{7,F}(0.1, 0.5, 0.2, 0.1, 0.05, 0.0, 0.05)
+            @test zd09(x, Pbar, T).V isa F
+            @test eltype(zd09(x, Pbar, T).lnφ) == F
+            @test deng20_dV_integral(Pbar, T, DENG20_FE12_FIT) isa F
+            @test melt_iron_dV_integral(Pbar, T, F(0.2), DENG20_INTERP) isa F
+
+            pc = point_constants(Pbar, T)
+            @test pc isa PointConstants{F}
+
+            mi = MeltIronTerm(Pbar, T, p.phi, p.melt, DENG20_INTERP)
+            @test mi isa MeltIronTerm{F}
+            @test oxygen(mi, F(-8)) isa F
+            curve = SolidCurve{F,Vector{F}}(F[-0.002, 0, 0.002], F[-12, -8, -4], F[0.01, 0, 0], F(-0.003))
+            si = SolidIronTerm(p.phi, p.solid, curve)
+            @test si isa SolidIronTerm{F}
+            @test oxygen(si, F(-8)) isa F && oxygen(si, F(0)) isa F
+            @test isfinite(logfO2(si, si.stoich))          # top edge stays finite in F
+
+            mc = MeltCarbonTerm(p, pc, s)
+            sc = SolidCarbonTerm(p, pc, s)
+            @test mc isa MeltCarbonTerm{F} && sc isa SolidCarbonTerm{F}
+            @test oxygen(mc, F(-1), pc.logfO2_EMOG) isa F
+            @test oxygen(sc, F(-0.1), pc.logfO2_EMOG) isa F
+        end
+    end
+
+    # Float32 against Float64 on the (P, T) constants: agreement to Float32 resolution
+    c32 = point_constants(3.0f4, 1600.0f0)
+    c64 = point_constants(3.0e4, 1600.0)
+    @test c32.logfO2_EMOG ≈ c64.logfO2_EMOG rtol = 1e-4
+    @test c32.logB_melt ≈ c64.logB_melt rtol = 1e-5
+    @test all(isapprox.(c32.lnK, c64.lnK; rtol = 1e-4, atol = 1e-3))
+end

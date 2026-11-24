@@ -4,11 +4,13 @@
 
 # --- Formation constants for the fluid species constructed through the reaction matrix NU.
 function lnK_formation(Pbar, T)
+    F   = float_type(Pbar, T)
     μC  = mu_carbon(Pbar, T)
     μH2 = gibbs(T, H2_DATA)
     μO2 = gibbs(T, O2_DATA)
-    RT  = R_GAS * T
-    return SVector(ntuple(i -> -(gibbs(T, SPECIES_G0[i]) - NU_C[i] * μC - NU_H2[i] * μH2 - NU_O2[i] * μO2) / RT,
+    RT  = convert(F, R_GAS) * T
+    return SVector(ntuple(i -> -(gibbs(T, SPECIES_G0[i]) - convert(F, NU_C[i]) * μC -
+                                 convert(F, NU_H2[i]) * μH2 - convert(F, NU_O2[i]) * μO2) / RT,
                           N_SPECIES))
 end
 
@@ -16,10 +18,17 @@ end
 #                               |         |           |        |
 #                          Enstatite  Magnesite  Forsterite  Graphite/Diamond
 function logfO2_EMOG(Pbar, T)
+    F  = float_type(Pbar, T)
     ΔG = 2gibbs_solid(Pbar, T, FO_DATA) + 2mu_carbon(Pbar, T) + 2gibbs(T, O2_DATA) -
          2gibbs_solid(Pbar, T, MAG_DATA) - gibbs_solid(Pbar, T, EN_DATA)
-    return -ΔG / (2R_GAS * T * LN10)
+    return -ΔG / (2convert(F, R_GAS) * T * convert(F, LN10))
+end
+
+# --- (P-T)-only terms of the melt-graphite buffer (Stagno & Frost 2010)
+function logB_melt(Pbar, T)
+    F = float_type(Pbar, T)
+    return convert(F, -5.44) + 21380 / T - convert(F, 0.078) * (Pbar - 1) / T
 end
 
 # --- Point constants constructor
-point_constants(Pbar, T) = PointConstants(lnK_formation(Pbar, T), logfO2_EMOG(Pbar, T))
+point_constants(Pbar, T) = PointConstants(lnK_formation(Pbar, T), logfO2_EMOG(Pbar, T), logB_melt(Pbar, T))

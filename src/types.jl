@@ -4,7 +4,6 @@
 # ======================================================================================================
 
 
-
 # Composition
 # ======================================================================================================
 
@@ -54,6 +53,23 @@ end
 # --- kernel-safe access ( c[OX.FeO] )
 Base.getindex(c::Composition, i::Integer) = c.w[i]
 
+# --- Molar masses [g/mol] and cations per formula of the oxides, OX order
+const OX_MASS    = SVector(ntuple(i -> getfield(OXIDE_MASS, keys(OX)[i]), N_OXIDES))
+const OX_CATIONS = SVector(1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0)
+
+# --- Oxide moles per gram of phase, OX order
+@inline oxide_moles(c::Composition{F}) where {F} = c.w ./ SVector{N_OXIDES,F}(OX_MASS)
+
+# --- Fe moles per gram of phase
+@inline iron_moles(c::Composition{F}) where {F} = c[OX.FeO] / convert(F, OX_MASS[OX.FeO])
+
+# --- Molar Fe/(Fe+Mg)
+@inline function FeMg(c::Composition)
+    n = oxide_moles(c)
+    return n[OX.FeO] / (n[OX.FeO] + n[OX.MgO])
+end
+
+
 # Fluid
 # ======================================================================================================
 
@@ -69,6 +85,33 @@ const ALL_SPECIES = ntuple(_ -> true, N_SPECIES)
 const NU_C  = SVector(1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 2.0)
 const NU_H2 = SVector(2.0, 1.0, 0.0, 1.0, 0.0, 0.0, 3.0)
 const NU_O2 = SVector(0.0, 0.5, 1.0, 0.0, 0.5, 1.0, 0.0)
+
+# --- Pre-computable (P, T)-only constants for a given point
+struct PointConstants{F<:Real}
+    lnK::SVector{N_SPECIES,F}   # Pointwise formation constant lnK at given P-T per species
+    logfO2_EMOG::F              # log10 fO2 of the EMOG(D) buffer
+    logB_melt::F                # (P, T) part of log10 melt CO2 at graphite saturation (Stagno & Frost 2010 form; eq. 14)
+end
+
+
+# Solid
+# ======================================================================================================
+
+# --- Solid oxybarometer curve for a given point
+struct SolidCurve{F<:Real,V<:AbstractVector{F}}
+    w::V                    # excess O load [g O / g solid], signed and rising monotonically
+    f::V                    # log10 fO2 at each load, monotone non-decreasing
+    metal::V                # metal mass fraction of the solid at each load
+    w_floor::F              # load with all Fe as metal (≤ 0)
+end
+
+
+# Melt
+# ======================================================================================================
+
+# --- Melt volume term of the Hirschmann (2022) oxybarometer
+@enum MeltVolumeModel::UInt8 DENG20_INTERP DENG20_FE12 DENG20_FE25
+
 
 # Input and output
 # ======================================================================================================
@@ -100,27 +143,13 @@ function Point(; P, T, phi, Oex, C, H, solid::Composition, melt::Composition)
     return Point{F}(P, T, phi, Oex, C, H, solid, melt)
 end
 
-# --- Pre-computable (P, T)-only constants for a given point
-struct PointConstants{F<:Real}
-    lnK::SVector{N_SPECIES,F}   # Pointwise formation constant lnK at given P-T per species
-    logfO2_EMOG::F              # log10 fO2 of the EMOG(D) buffer
-end
-
-# --- Solid oxybarometer curve for a given point
-struct SolidCurve{F<:Real,V<:AbstractVector{F}}
-    w::V                    # excess O load [g O / g solid], signed and rising monotonically
-    f::V                    # log10 fO2 at each load, monotone non-decreasing
-    metal::V                # metal mass fraction of the solid at each load
-    w_floor::F              # load with all Fe as metal (≤ 0)
-end
-
-# --- Melt volume term of the Hirschmann (2022) oxybarometer
-@enum MeltVolumeModel::UInt8 DENG20_INTERP DENG20_FE12 DENG20_FE25
-
 # --- Solver default arguments
 Base.@kwdef struct Settings{F<:AbstractFloat}
     species::NTuple{N_SPECIES,Bool} = ALL_SPECIES   # active fluid species
     melt_dV::MeltVolumeModel = DENG20_INTERP        # melt oxybarometer volume term
+    XCO2_max::F        = 0.5   # melt CO2 mole-fraction ceiling (clamped to [1e-6, 0.95])
+    C_ramp::F          = 0.01  # solid-carbon ramp width below saturation [log10 aC]
+    carbonate_width::F = 0.05  # graphite ⇄ carbonate switch width around EMOG(D) [log10 fO2]
     tol::F         = 1e-8      # relative O-residual tolerance
     tol_floor::F   = 1e-12     # absolute tolerance floor
     closure_tol::F = 1e-6      # C/H closure tolerance

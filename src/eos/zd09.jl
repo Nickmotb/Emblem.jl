@@ -55,15 +55,16 @@ const ZD09_FTOL     = 1e-10   # relative residual floor: 100eps(F) above it
 # Step 1. εᵢ′ and σᵢ′ of species i against the mixture → total ε and σ (eq. 12 and 13)
 # ======================================================================================================
 @inline function _zd09_mix(x::SVector{N_SPECIES})
-    εi = ZD09_E * x
-    σi = ZD09_S * x
+    F  = float_type(x[1])
+    εi = SMatrix{N_SPECIES,N_SPECIES,F}(ZD09_E) * x
+    σi = SMatrix{N_SPECIES,N_SPECIES,F}(ZD09_S) * x
     return (ε = sum(x .* εi), σ = sum(x .* σi), εi = εi, σi = σi)
 end
 
 # Step 2. Reduced molar volume Vm [L/mol] of methane at reduced (Tm, Pm)
 # ======================================================================================================
 @inline function _zd09_g(Tm) # Precompute the V-independent terms in the virial equation (eq. 8)
-    c  = ZD09_C
+    c  = map(v -> convert(float_type(Tm), v), ZD09_C)
     T2 = Tm * Tm
     T3 = T2 * Tm
     return (c[1] + c[2] / T2 + c[3] / T3,
@@ -76,12 +77,14 @@ end
 # Step 3. Volume root solve at given molar density d and reduced [Tm, Pm] (eq. 8)
 # ======================================================================================================
 function _zd09_volume(Tm, Pm)
+    F  = float_type(Tm, Pm)
     g1, g2, g3, g4, g5 = _zd09_g(Tm)
-    c14, c15 = ZD09_C[14], ZD09_C[15]
-    RT = R_LBAR * Tm
-    F  = typeof(RT / one(Pm))
-    xtol = max(ZD09_XTOL, 4eps(F))       # relative step in d
-    ftol = max(ZD09_FTOL, 100eps(F))     # relative residual in Pm
+    c14, c15 = convert(F, ZD09_C[14]), convert(F, ZD09_C[15])
+    RT = convert(F, R_LBAR) * Tm
+    xtol = max(convert(F, ZD09_XTOL), 4eps(F))       # relative step in d
+    ftol = max(convert(F, ZD09_FTOL), 100eps(F))     # relative residual in Pm
+    # Density brackets (1/V), converted once
+    brackets = map(b -> (convert(F, 1 / b[2]), convert(F, 1 / b[1])), ZD09_BRACKETS)
 
     # Pressure residual F(d) = R Tm d Z(d) - Pm; and its derivative (d -> molar density = 1/Vm)
     function FdF(d)
@@ -97,9 +100,7 @@ function _zd09_volume(Tm, Pm)
         return Fd, dFd
     end
 
-    for (Vlo, Vhi) in ZD09_BRACKETS
-        dl = convert(F, 1 / Vhi)
-        dh = convert(F, 1 / Vlo)
+    for (dl, dh) in brackets
         Fl = first(FdF(dl))
         Fl * first(FdF(dh)) > 0 && continue
         d = sqrt(dl * dh)
@@ -126,7 +127,7 @@ end
 # Step 4. Volume integrals S1 and S2 at [Tm, Vm] (eq. 15 and 16)
 # ======================================================================================================
 @inline function _zd09_S(Tm, Vm)
-    c  = ZD09_C
+    c  = map(v -> convert(float_type(Tm, Vm), v), ZD09_C)
     T2 = Tm * Tm
     T3 = T2 * Tm
     V2 = Vm * Vm
@@ -150,8 +151,9 @@ end
 # Failure: NaN.
 # ======================================================================================================
 function zd09(x::SVector{N_SPECIES}, Pbar, T)
-    F    = promote_type(eltype(x), typeof(Pbar), typeof(T))
+    F    = float_type(x[1], Pbar, T)
     nan  = convert(F, NaN)
+    εr, σr, Rl = convert(F, EPS_CH4), convert(F, SIG_CH4), convert(F, R_LBAR)
     fail = (V = nan, lnφ = SVector{N_SPECIES,F}(ntuple(_ -> nan, N_SPECIES)))
 
     # Step 1.
@@ -159,16 +161,16 @@ function zd09(x::SVector{N_SPECIES}, Pbar, T)
     (ε > 0 && σ > 0) || return fail
 
     # Step 2.
-    Tm = EPS_CH4 * T / ε
-    Pm = EPS_CH4 / SIG_CH4^3 * σ^3 * Pbar / ε
+    Tm = εr * T / ε
+    Pm = εr / σr^3 * σ^3 * Pbar / ε
 
     # Step 3.
     Vm = _zd09_volume(Tm, Pm)
     isnan(Vm) && return fail
 
     # Real volume [L/mol], compressibility, and the per-species coefficients
-    Vl = Vm * (σ / SIG_CH4)^3
-    Z  = Pbar * Vl / (R_LBAR * T)
+    Vl = Vm * (σ / σr)^3
+    Z  = Pbar * Vl / (Rl * T)
 
     # Step 4.
     S1, S2 = _zd09_S(Tm, Vm)

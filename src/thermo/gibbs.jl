@@ -49,7 +49,9 @@ const SPECIES_G0 = (CH4_DATA, H2O_DATA, CO2_DATA, H2_DATA, CO_DATA, O2_DATA, C2H
 
 # --- G(T) at 1 bar [J/mol]
 @inline function gibbs(T, d)
-    Tr = T_REF
+    F  = float_type(T)
+    d  = to_type(F, d)
+    Tr = convert(F, T_REF)
     ΔH = d.c1 * (T - Tr) + d.c2 * (T^2 - Tr^2) / 2 - d.c3 * (1 / T - 1 / Tr) + 2d.c5 * (sqrt(T) - sqrt(Tr))
     ΔS = d.c1 * log(T / Tr) + d.c2 * (T - Tr) - d.c3 * (1 / T^2 - 1 / Tr^2) / 2 - 2d.c5 * (1 / sqrt(T) - 1 / sqrt(Tr))
     return d.G0 - (T - Tr) * d.S + ΔH - T * ΔS
@@ -57,7 +59,9 @@ end
 
 # --- ∫V dP (Murnaghan) [J/mol]
 @inline function gibbs_volume(Pbar, T, d)
-    Tr  = T_REF
+    F   = float_type(Pbar, T)
+    d   = to_type(F, d)
+    Tr  = convert(F, T_REF)
     V0T = d.V0 * exp(d.b1 * (T - Tr) + 2d.b5 * (sqrt(T) - sqrt(Tr)))
     K   = d.b6 + d.b7 * (T - Tr)
     Kp  = d.b8

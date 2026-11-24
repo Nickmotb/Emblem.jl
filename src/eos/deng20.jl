@@ -29,23 +29,29 @@ const DENG20_TO_J = 1e-24 * N_A * 1e3
 # ======================================================================================================
 
 # --- BM4 coefficients: A, B
-@inline _deng_AB(d) = (1.5 * (d.Kp - 4), 1.5 * (d.K0 * d.Kpp + (d.Kp - 4) * (d.Kp - 3) + 35 / 9))
+@inline _deng_AB(d) = (3(d.Kp - 4) / 2, 3(d.K0 * d.Kpp + (d.Kp - 4) * (d.Kp - 3) + 35 / oftype(d.K0, 9)) / 2)
+
+# --- Thermal-pressure temperature factor (T − T0)·1e-3
+@inline _deng_dT(T) = (T - convert(typeof(T), DENG20_T0)) / 1000
 
 
 # --- Pressure [GPa] and its volume derivative at volume v [Å³], temperature T [K]
 @inline function _deng_pressure(v, T, d)
     A, B = _deng_AB(d)
     x  = v / d.V0
-    u  = x^(-2 / 3)
+    u  = 1 / cbrt(x)^2                  # x^(−2/3) = 1 + 2f (cbrt/sqrt: no Float64 exponents)
+    u3 = u * sqrt(u)                    # u^(3/2)
+    u5 = u * u3                         # u^(5/2)
     f  = (u - 1) / 2
     g  = 1 + A * f + B * f^2
     # Cold pressure [ 3 * K0 * f * (1+2f)^(5/2) * (1 + A f + B f²) ]
-    Pc = 3d.K0 * f * u^(5 / 2) * g
+    Pc = 3d.K0 * f * u5 * g
     # Thermal pressure
-    Pt = 1e-3 * (d.a - d.b * x + d.c * x^2) * (T - DENG20_T0)
+    dT = _deng_dT(T)
+    Pt = (d.a - d.b * x + d.c * x^2) * dT
     # dP/dv: dP/df · df/dv with df/dv = −u/(3v)
-    dPdf = 3d.K0 * (u^(5 / 2) * g + 5f * u^(3 / 2) * g + f * u^(5 / 2) * (A + 2B * f))
-    dPdv = -dPdf * u / (3v) + 1e-3 * (-d.b + 2d.c * x) / d.V0 * (T - DENG20_T0)
+    dPdf = 3d.K0 * (u5 * g + 5f * u3 * g + f * u5 * (A + 2B * f))
+    dPdv = -dPdf * u / (3v) + (-d.b + 2d.c * x) / d.V0 * dT
     return Pc + Pt, dPdv
 end
 
@@ -53,20 +59,20 @@ end
 @inline function _deng_work(v, T, d)
     A, B = _deng_AB(d)
     x = v / d.V0
-    f = (x^(-2 / 3) - 1) / 2
+    f = (1 / cbrt(x)^2 - 1) / 2
     Wc = -9d.K0 * d.V0 * (f^2 / 2 + A * f^3 / 3 + B * f^4 / 4)
-    Wt = 1e-3 * (T - DENG20_T0) * (d.a * v - d.b * v^2 / (2d.V0) + d.c * v^3 / (3d.V0^2))
+    Wt = _deng_dT(T) * (d.a * v - d.b * v^2 / (2d.V0) + d.c * v^3 / (3d.V0^2))
     return Wc + Wt
 end
 
 # --- Volume [Å³] at pressure P [GPa]: bracketed Newton on [VLO, VHI]; NaN if no root
 function _deng_volume(P, T, d)
-    F  = typeof(one(P) * one(T) * 1.0)
+    F  = float_type(P, T)
     vl = convert(F, DENG20_VLO)
     vh = convert(F, DENG20_VHI)
     rl = first(_deng_pressure(vl, T, d)) - P
     rl * (first(_deng_pressure(vh, T, d)) - P) > 0 && return convert(F, NaN)
-    xtol = max(DENG20_XTOL, 4eps(F))
+    xtol = max(convert(F, DENG20_XTOL), 4eps(F))
     v = (vl + vh) / 2
     for _ in 1:DENG20_MAXIT
         Pv, dP = _deng_pressure(v, T, d)
@@ -89,9 +95,10 @@ end
 
 # --- Integrate to desired pressure [GPa Å³]
 @inline function _deng_VdP(P, T, d)
-    v1 = _deng_volume(oftype(P, DENG20_P1), T, d)
+    P1 = convert(float_type(P), DENG20_P1)
+    v1 = _deng_volume(P1, T, d)
     v  = _deng_volume(P, T, d)
-    return P * v - DENG20_P1 * v1 - (_deng_work(v, T, d) - _deng_work(v1, T, d))
+    return P * v - P1 * v1 - (_deng_work(v, T, d) - _deng_work(v1, T, d))
 end
 
 
@@ -99,17 +106,22 @@ end
 # ======================================================================================================
 
 # --- ∫ bar ΔV dP of one fit [J per mole Fe]
-function deng20_dV_integral(Pbar, T, fit)
-    P = Pbar * BAR_TO_GPA
-    return (_deng_VdP(P, T, fit.ox) - _deng_VdP(P, T, fit.red)) * DENG20_TO_J / fit.nFe
+@inline function deng20_dV_integral(Pbar, T, fit)
+    F   = float_type(Pbar, T)
+    P   = Pbar * convert(F, BAR_TO_GPA)
+    Tf  = convert(F, T)
+    ox  = to_type(F, fit.ox)
+    red = to_type(F, fit.red)
+    return (_deng_VdP(P, Tf, ox) - _deng_VdP(P, Tf, red)) * convert(F, DENG20_TO_J) / fit.nFe
 end
 
 # --- J per mole Fe of a melt with Fe/(Fe+Mg) = FeMg. Interpolates linearly between the two model volume fits.
 function melt_iron_dV_integral(Pbar, T, FeMg, model::MeltVolumeModel)
     # One result type for every branch
-    F = promote_type(typeof(Pbar), typeof(T), typeof(FeMg), Float64)
+    F = float_type(Pbar, T, FeMg)
     model == DENG20_FE12 && return convert(F, deng20_dV_integral(Pbar, T, DENG20_FE12_FIT))
     model == DENG20_FE25 && return convert(F, deng20_dV_integral(Pbar, T, DENG20_FE25_FIT))
-    w = clamp((FeMg - DENG20_FE12_FIT.FeMg) / (DENG20_FE25_FIT.FeMg - DENG20_FE12_FIT.FeMg), 0, 1)
+    lo, hi = convert(F, DENG20_FE12_FIT.FeMg), convert(F, DENG20_FE25_FIT.FeMg)
+    w = clamp((FeMg - lo) / (hi - lo), 0, 1)
     return convert(F, (1 - w) * deng20_dV_integral(Pbar, T, DENG20_FE12_FIT) + w * deng20_dV_integral(Pbar, T, DENG20_FE25_FIT))
 end
