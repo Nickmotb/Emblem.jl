@@ -1,0 +1,109 @@
+# Structure and constructor definition for compositional inputs and solver output.
+# Avoids the usage of symbolic names and dual number incompatibility to keep the the kernel GPU-safe.
+# ======================================================================================================
+
+# --- Oxide slot numbering
+const OX       = (SiO2 = 1, MgO = 2, FeO = 3, CaO = 4, Al2O3 = 5, Na2O = 6, Cr2O3 = 7)
+const N_OXIDES = length(OX)
+
+# --- Normalization block
+struct Composition{F<:Real}
+    w::SVector{N_OXIDES,F}
+    function Composition{F}(w::SVector{N_OXIDES,<:Real}) where {F<:Real}
+        s = sum(w)
+        (all(x -> x >= 0, w) && s > 0) ||
+            throw(ArgumentError("Composition: mass fractions must be ≥ 0 with a positive sum, got $w"))
+        return new{F}(SVector{N_OXIDES,F}(w ./ s))
+    end
+end
+
+# --- Vector promotion (Int → Float64, Float32, Dual)
+function Composition(w::SVector{N_OXIDES,E}) where {E<:Real}
+    return Composition{typeof(zero(E) / one(E))}(w)
+end
+
+# --- Order slot map
+function oxide_slots(oxides::AbstractVector)
+    names = Symbol.(oxides)
+    for s in names
+        haskey(OX, s) || throw(ArgumentError("oxide_slots: unknown oxide $s, expected one of $(keys(OX))"))
+    end
+    allunique(names) || throw(ArgumentError("oxide_slots: repeated oxide in $names"))
+    return ntuple(i -> something(findfirst(==(keys(OX)[i]), names), 0), N_OXIDES)
+end
+
+# --- Reordering function
+function Composition(slots::NTuple{N_OXIDES,Int}, values::AbstractVector{E}) where {E<:Real}
+    w = ntuple(i -> slots[i] == 0 ? zero(E) : values[slots[i]], N_OXIDES)
+    return Composition(SVector(w))
+end
+
+# --- User oxides + values -> EMBLEM format (wrapper)
+function Composition(oxides::AbstractVector, values::AbstractVector{<:Real})
+    length(oxides) == length(values) ||
+        throw(ArgumentError("Composition: $(length(oxides)) oxides but $(length(values)) values"))
+    return Composition(oxide_slots(oxides), values)
+end
+
+# --- kernel-safe access ( c[OX.FeO] )
+Base.getindex(c::Composition, i::Integer) = c.w[i]
+
+# --- Point-wise input data
+struct Point{F<:Real}
+    P::F                    # pressure [GPa]
+    T::F                    # temperature [K]
+    phi::F                  # melt mass fraction [-], 0..1
+    Oex::F                  # excess-oxygen budget, mass fraction of the point [-], may be < 0
+    C::F                    # carbon budget, mass fraction [-]
+    H::F                    # hydrogen budget as H2O-equivalent mass fraction [-]
+    solid::Composition{F}   # solid oxide composition
+    melt::Composition{F}    # melt oxide composition
+    function Point{F}(P, T, phi, Oex, C, H, solid::Composition, melt::Composition) where {F<:Real}
+        P >= 0        || throw(ArgumentError("Point: P must be ≥ 0 GPa, got $P"))
+        T > 0         || throw(ArgumentError("Point: T must be > 0 K, got $T"))
+        0 <= phi <= 1 || throw(ArgumentError("Point: phi must be in [0, 1], got $phi"))
+        C >= 0        || throw(ArgumentError("Point: C must be ≥ 0, got $C"))
+        H >= 0        || throw(ArgumentError("Point: H must be ≥ 0, got $H"))
+        return new{F}(P, T, phi, Oex, C, H, Composition{F}(solid.w), Composition{F}(melt.w))
+    end
+end
+
+# --- Input type promotion (set → float → dual)
+function Point(; P, T, phi, Oex, C, H, solid::Composition, melt::Composition)
+    F = promote_type(typeof(P), typeof(T), typeof(phi), typeof(Oex), typeof(C), typeof(H),
+                     eltype(solid.w), eltype(melt.w))
+    return Point{F}(P, T, phi, Oex, C, H, solid, melt)
+end
+
+# --- Solver default arguments
+Base.@kwdef struct Settings{F<:AbstractFloat}
+    tol::F         = 1e-8      # relative O-residual tolerance
+    tol_floor::F   = 1e-12     # absolute tolerance floor
+    closure_tol::F = 1e-6      # C/H closure tolerance
+    maxiter::Int   = 500       # outer fO2 iterations
+    logfO2_lo::F   = -120.0    # outer bracket, lower end
+    logfO2_hi::F   = 40.0      # outer bracket, upper end
+    T_floor::F     = 298.15    # K, lowest temperature solved
+end
+
+# --- Solution status
+@enum Status::UInt8 NOT_SOLVED CONVERGED BRACKET_FAILED MAXITER_REACHED CLOSURE_FAILED
+
+# --- Solver output
+struct Result{F<:Real}
+    status::Status
+    iters::Int32
+    logfO2::F               # equilibrium log10 fO2
+    O_solid::F              # solid iron (Fe³⁺ / Fe⁰)
+    O_melt::F               # melt iron
+    O_meltCO2::F            # CO2 dissolved in the melt
+    O_carbonate::F          # solid carbonate
+    O_fluid::F              # C-O-H fluid, signed
+    O_meltH2::F             # H2 dissolved in the melt
+end
+
+# --- Placeholder for a failed solve
+function Result{F}() where {F<:Real}
+    n = convert(F, NaN)
+    return Result{F}(NOT_SOLVED, Int32(0), n, n, n, n, n, n, n)
+end

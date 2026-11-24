@@ -13,6 +13,9 @@ end
         @test EMBLEM isa Module
     end
 
+    include("test_constants.jl")
+    include("test_types.jl")
+
     @static if RUN_JET
         @testset "JET static analysis" begin
             JET.test_package(EMBLEM)
