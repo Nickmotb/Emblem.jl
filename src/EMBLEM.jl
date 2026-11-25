@@ -29,6 +29,16 @@ include("terms/hydrogen.jl")
 include("solver/inner.jl")
 include("solver/outer.jl")
 
+# === Solid curves
+include("solid/eos_h2o.jl")
+include("solid/msh.jl")
+include("NAMfits/NAMfits.jl")
+include("solid/water_laws.jl")
+include("solid/bulk.jl")
+include("solid/records.jl")
+include("solid/curves.jl")
+include("solid/live.jl")
+
 # === Exports
 
 end # module EMBLEM

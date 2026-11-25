@@ -132,26 +132,4 @@ using EMBLEM: point_terms, InnerTrial, InnerResult, solve_inner, oxygen_partitio
         @test isapprox(ad, fd; rtol = 1e-5)
     end
 
-    @testset "Precision and allocations" begin
-        F = Float32
-        p32 = Point(P = F(3), T = F(1600), phi = F(0), Oex = F(0), C = F(1e-3), H = F(2e-2),
-                    solid = Composition(SVector{7,F}(harz.w)), melt = Composition(SVector{7,F}(basalt.w)))
-        s32 = Settings{F}()
-        pc  = point_constants(F(3e4), F(1600))
-        tm  = point_terms(p32, pc, s32, SolidFeCurve{F,Vector{F}}(F.(fe.w), F.(fe.f), F.(fe.metal), F(fe.w_floor)),
-                          SolidWaterCurve{F,Vector{F}}(F.(wc.la), F.(wc.lC)))
-        tr  = InnerTrial(p32, pc, s32, tm, pc.logfO2_EMOG - 1)
-        r32 = solve_inner(tr, tm, s32)
-        r64, _ = solve(pt(), -1.0)
-        @test r32 isa InnerResult{Float32} && r32.converged
-        @test isapprox(r32.n, r64.n; rtol = 1e-3) && isapprox(r32.y, r64.y; atol = 1e-3)
-        _, tr, tm = solve(pt(), -1.0)
-        alloc(tr, tm) = @allocated solve_inner(tr, tm, s)
-        alloc(tr, tm)
-        @test alloc(tr, tm) == 0
-        @static if RUN_JET
-            JET.@test_opt solve_inner(tr, tm, s)
-        end
-    end
-
 end

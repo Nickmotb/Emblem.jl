@@ -28,3 +28,22 @@ end
 
 # --- Smooth ceiling
 @inline softcap(v, cap; sharpness = 30) = max(zero(v), -softmax2(-v, -cap, sharpness / cap))
+
+# --- Dense square solve A x = b by Gaussian elimination with partial pivoting (host setup code: fits, splines)
+function dense_solve(A::AbstractMatrix, b::AbstractVector)
+    n = size(A, 1)
+    M = [A b]
+    for k in 1:n
+        p = k - 1 + argmax(abs.(M[k:n, k]))
+        p != k && (M[[k, p], :] = M[[p, k], :])
+        for i in k+1:n
+            l = M[i, k] / M[k, k]
+            M[i, k:end] .-= l .* M[k, k:end]
+        end
+    end
+    x = similar(b, promote_type(eltype(A), eltype(b)), n)
+    for i in n:-1:1
+        x[i] = (M[i, end] - sum(M[i, j] * x[j] for j in i+1:n; init = zero(eltype(x)))) / M[i, i]
+    end
+    return x
+end

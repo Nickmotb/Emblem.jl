@@ -1,0 +1,178 @@
+# Curve assembly: raw records → SolidFeCurve and SolidWaterCurve, and the Fe³⁺/ΣFe of a solution.
+# ======================================================================================================
+# ======================================================================================================
+
+
+# Redox
+# ======================================================================================================
+
+"""
+    fe_curve(scan::FeScan) -> SolidFeCurve
+
+Oxybarometer curve per gram of solid; log10 fO2 repaired to non-decreasing (isotonic) where MAGEMin dips.
+"""
+fe_curve(s::FeScan) = SolidFeCurve(copy(s.w), issorted(s.f) ? copy(s.f) : isotonic(s.f), copy(s.metal), s.w_floor)
+
+"""
+    solid_R(scan::FeScan, t::SolidIronTerm, f) -> R
+
+Signed Fe³⁺/ΣFe of the solid at log10 fO2 `f`: inverse of the scan inside it, O/stoich on the continuation above.
+"""
+function solid_R(scan::FeScan, t::SolidIronTerm, f)
+    s = oxygen(t, f)                                     # [g O g⁻¹ point]
+    w = s / t.Ms
+    w > scan.w[end] && return clamp(s / t.stoich, scan.R[end], 1.0)
+    w <= scan.w[1] && return scan.R[1]
+    k = searchsortedlast(scan.w, w)
+    return scan.R[k] + (scan.R[k+1] - scan.R[k]) * (w - scan.w[k]) / (scan.w[k+1] - scan.w[k])
+end
+
+
+# Water: per (P, T) layer
+# ======================================================================================================
+
+# --- Everything composition- and activity-free at one (P, T): NAM laws, K&O G*, μ_H2O on the a_H2O map
+struct WaterPT{L}
+    P::Float64
+    T::Float64
+    L::L                                  # nam_laws(P, T)
+    Lslot::SVector{N_NAM,Float64}         # law per slot (pv, ppv set per record)
+    G::NTuple{17,Float64}                 # K&O apparent G [J mol⁻¹]
+    μ0::Float64                           # μ_H2O of the map at a = 1 [J mol⁻¹]
+end
+
+function water_pt(P, T)
+    L = nam_laws(P, T)
+    Lslot = SVector{N_NAM,Float64}(L.ol, L.opx, L.opxAl, L.di, L.jd, L.grt, L.coe, L.pl, L.wa, L.ri, L.hpx, L.ak,
+                                   L.st, L.apbo, 0.0, 0.0, L.mw, L.cf, L.capv, L.crst)
+    G = ntuple(i -> g_ko(KO17[i], P, T), Val(17))
+    μ0 = mu_h2o(P, T) + R_GAS * T * ln_ah2o(P, T, AH2O_MAP)
+    return WaterPT(Float64(P), Float64(T), L, Lslot, G, μ0)
+end
+
+
+# Water: per record and activity
+# ======================================================================================================
+
+# --- NAM water [wt%] of the weights W at activity a
+function nam_water(r::NAMRecord, wp::WaterPT, a, alpv, W = r.W)
+    L = wp.L
+    C = sum(W .* wp.Lslot .* a .^ NAM_N)
+    pv  = alpv ? bdg_h2o(r.pv_al) : L.pv
+    ppv = (alpv ? bdg_h2o(r.ppv_al) : L.pv) * (r.ppv_xal * L.rAl + (1 - r.ppv_xal) * L.rNo)
+    return C + (W[NAM_SLOT.pv] * pv + W[NAM_SLOT.ppv] * ppv) * sqrt(a)
+end
+
+# --- NAM law (value, exponent) of the anhydrous K&O phases (hen: opx below 8 GPa, hpx above)
+function _ko_law(q, wp::WaterPT, alpv)
+    L = wp.L
+    q == 6  || q == 11 ? (L.wa, 1.0) :
+    q == 7  || q == 12 ? (L.ri, 1.0) :
+    q == 9             ? (L.ol, 1.0) :
+    q == 10            ? (wp.P < 8 ? (L.opx, 1.0) : (L.hpx, 0.5)) :
+    q == 13            ? (L.ak, 1.0) :
+    q == 14            ? (alpv ? BDG_W[1] : L.pv, 0.5) :
+    q == 15            ? (L.mw, 1.0) :
+    q == 16            ? (L.st, 0.5) : (0.0, 1.0)
+end
+
+# --- Stable MSH pair at activity a (0, 0 outside the DHMS range)
+function _msh_pair(r::NAMRecord, wp::WaterPT, a, cs::CurveSettings)
+    (wp.P > cs.PHmax || wp.T > cs.TDmax || r.nM <= 0) && return 0, 0, 0.0, 0.0
+    μ = wp.μ0 + R_GAS * wp.T * log(a)
+    G = ntuple(i -> (i == 4 && wp.P > cs.PDmax) ? 1e12 : wp.G[i] - KO17[i].h * μ, Val(17))
+    return msh_min(r.nM, r.nS, G, KO17)
+end
+
+@inline _has_dhms(i, j, ni, nj) = (i > 0 && KO_DHMS[i] && ni > 0) || (j > 0 && KO_DHMS[j] && nj > 0)
+
+# --- sb24 capacity [wt%] at activity a: NAM laws, the MSH-type phases rebuilt where a DHMS forms
+function deep_capacity(r::NAMRecord, wp::WaterPT, a, cs::CurveSettings)
+    C = nam_water(r, wp, a, cs.alpv)
+    cs.dhms || return C
+    i, j, ni, nj = _msh_pair(r, wp, a, cs)
+    _has_dhms(i, j, ni, nj) || return C
+    Mb = (r.mMS - MAGEMIN_MASS.SiO2 * r.nS) / r.nM                    # (Mg,Fe)O-part molar mass
+    W = 0.0; wN = 0.0
+    for (q, n) in ((i, ni), (j, nj))
+        p = KO17[q]
+        if KO_DHMS[q]
+            W += n * p.h * MAGEMIN_MASS.H2O
+        else
+            v, e = _ko_law(q, wp, cs.alpv)
+            wN += n * (p.m * Mb + MAGEMIN_MASS.SiO2 * p.s) * v * a^e
+        end
+    end
+    return (100W + wN + C - nam_water(r, wp, a, cs.alpv, r.Wmsh)) / (1 + W)
+end
+
+# --- Buffered capacity [wt%] at node k (hydrous phases from the run itself)
+@inline um_capacity(r::NAMRecord, wp::WaterPT, a, cs::CurveSettings) = r.hyd + nam_water(r, wp, a, cs.alpv)
+
+
+# Water: curve
+# ======================================================================================================
+
+# --- Weight of the sb24 capacity against the buffered one (hand-over)
+function deep_weight(db::Symbol, P, cs::CurveSettings)
+    lo, hi = db === :mbe ? cs.Pmbe : cs.Phand
+    return clamp((P - lo) / (hi - lo), 0.0, 1.0)
+end
+
+# --- sb24 record at Fe³⁺/ΣFe R (linear between scan nodes, clamped)
+function deep_record(rec::SolidRecord, R)
+    Rs = rec.scan.R
+    R <= Rs[1] && return rec.deep[1]
+    R >= Rs[end] && return rec.deep[end]
+    k = searchsortedlast(Rs, R)
+    return _mix(rec.deep[k], rec.deep[k+1], (R - Rs[k]) / (Rs[k+1] - Rs[k]))
+end
+
+# --- Exact DHMS pair changes between adjacent nodes, as ramp nodes la* ± dhms_ramp
+function _dhms_breaks(r::NAMRecord, wp::WaterPT, la, cs::CurveSettings)
+    out = Float64[]
+    key(l) = (p = _msh_pair(r, wp, exp(l), cs); _has_dhms(p...) ? (p[1], p[2]) : (0, 0))
+    for k in 1:length(la)-1
+        lo, hi = la[k], la[k+1]
+        klo, khi = key(lo), key(hi)
+        klo == khi && continue
+        for _ in 1:50 # bisection on the pair
+            mid = (lo + hi) / 2
+            key(mid) == klo ? (lo = mid) : (hi = mid)
+        end
+        b = (lo + hi) / 2
+        for l in (b - cs.dhms_ramp, b + cs.dhms_ramp)
+            la[k] < l < la[k+1] && push!(out, l)
+        end
+    end
+    return out
+end
+
+"""
+    water_curve(rec::SolidRecord, R, cs::CurveSettings) -> SolidWaterCurve
+
+Solid water capacity C(a_H2O) at the record's (P, T) with the sb24 assemblage taken at Fe³⁺/ΣFe `R`.
+"""
+function water_curve(rec::SolidRecord, R, cs::CurveSettings)
+    wp = water_pt(rec.P, rec.T)
+    wd = deep_weight(rec.db, rec.P, cs)
+    wd < 1 && rec.la != cs.la && throw(ArgumentError("record activity nodes differ from the settings"))
+    r  = deep_record(rec, R)
+    la = copy(cs.la)
+    if wd > 0 && cs.dhms && cs.dhms_breaks
+        la = sort!(vcat(la, _dhms_breaks(r, wp, la, cs)))
+    end
+    # Buffered capacity on its own nodes, log-log in between
+    lCu = wd < 1 ? [log(max(um_capacity(rec.um[k], wp, exp(rec.la[k]), cs), 1e-10)) for k in eachindex(rec.la)] : Float64[]
+    C = map(la) do l
+        Cd = wd > 0 ? deep_capacity(r, wp, exp(l), cs) : 0.0
+        wd >= 1 && return Cd
+        k  = clamp(searchsortedlast(rec.la, l), 1, length(rec.la) - 1)
+        Cu = exp(lCu[k] + (lCu[k+1] - lCu[k]) * (l - rec.la[k]) / (rec.la[k+1] - rec.la[k]))
+        return (1 - wd) * Cu + wd * Cd
+    end
+    for k in length(C)-1:-1:1                                           # never rises as a falls
+        C[k] = min(C[k], C[k+1])
+    end
+    return SolidWaterCurve(la, log.(max.(C, 1e-10)))
+end

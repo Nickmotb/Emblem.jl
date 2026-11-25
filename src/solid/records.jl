@@ -1,0 +1,111 @@
+# Raw per-point MAGEMin records and the host settings of the curve stage.
+# ======================================================================================================
+# ======================================================================================================
+
+
+# Settings
+# ======================================================================================================
+
+"""
+    CurveSettings(; kwargs...)
+
+Host-side settings of the solid curve stage (live MAGEMin and curve assembly).
+"""
+Base.@kwdef struct CurveSettings
+    # Redox: Fe scan
+    nR::Int                      = 115                      # scan nodes (plus Rsol)
+    Rmin::Float64                = -1.96                    # lowest signed Fe³⁺/ΣFe (−2: all Fe⁰)
+    Rmax::Float64                = 0.4                      # highest Fe³⁺/ΣFe; logistic continuation above
+    R0::Float64                  = 2e-3                     # asinh scale of the node spacing
+    Rsol::Float64                = 0.01                     # Fe³⁺/ΣFe of the first water pass (TOex reference)
+    # Water: activity nodes and databases
+    la::Vector{Float64}          = [log(10.0^(-0.2k)) for k in 15:-1:0]   # ln a_H2O nodes, ascending, last 0
+    um_db::Symbol                = :auto                    # upper-mantle database: :auto, :ume or :mbe
+    pmbe::Float64                = 0.65                     # basalt fraction from which :auto picks mbe
+    Phand::NTuple{2,Float64}     = (5.0, 6.0)               # ume → sb24 hand-over [GPa]
+    Pmbe::NTuple{2,Float64}      = (9.5, 10.0)              # mbe → sb24 hand-over [GPa]
+    alpv::Bool                   = true                     # bridgmanite water from its Al2O3 (else 30 ppm)
+    # Water: DHMS
+    dhms::Bool                   = true                     # DHMS term on the sb24 records
+    dhms_breaks::Bool            = true                     # nodes at the exact DHMS pair changes
+    dhms_ramp::Float64           = 0.01                     # half-width of a pair-change ramp [ln a]
+    PDmax::Float64               = 50.0                     # no phase D above [GPa]
+    PHmax::Float64               = 60.0                     # no DHMS above [GPa]
+    TDmax::Float64               = 1873.0                   # no DHMS above [K]
+    # Coupling: water capacity at the solution's Fe³⁺/ΣFe
+    R_consistent::Bool           = true                     # false: one pass at Rsol (TOex)
+    R_tol::Float64               = 1e-3                     # stop when |ΔR*| is below
+    R_maxpass::Int               = 4                        # most solve passes
+end
+
+
+# Records
+# ======================================================================================================
+
+"""
+    NAMRecord
+
+One MAGEMin assemblage reduced to what the water laws need, per gram of solid (fluids excluded).
+"""
+struct NAMRecord
+    # Water: NAM law weights
+    W::SVector{N_NAM,Float64}       # slot weights (NAM_SLOTS) [g g⁻¹]; opx/cpx split in two terms, pv/ppv = mass
+    Wmsh::SVector{N_NAM,Float64}    # same, MSH-type phases only (replaced by the DHMS term) [g g⁻¹]
+    pv_al::Float64                  # Al2O3 of bridgmanite, mass-weighted [wt%]
+    ppv_al::Float64                 # Al2O3 of post-perovskite, mass-weighted [wt%]
+    ppv_xal::Float64                # Al2O3 mole fraction of post-perovskite, mass-weighted [-]
+    # Water: hydrous phases
+    hyd::Float64                    # water held by hydrous phases (buffered runs only) [wt%]
+    # Water: MSH subsystem
+    nM::Float64                     # (Mg+Fe)O of the MSH-type phases [mol g⁻¹]
+    nS::Float64                     # SiO2 of the MSH-type phases [mol g⁻¹]
+    mMS::Float64                    # mass of the MSH-type phases [g g⁻¹]
+end
+
+# --- Convex mix of two assemblages (interpolation between scan nodes in R)
+function _mix(a::NAMRecord, b::NAMRecord, t)
+    m(x, y) = (1 - t) * x + t * y
+    mean(x, wx, y, wy) = (wx + wy) > 0 ? ((1 - t) * wx * x + t * wy * y) / ((1 - t) * wx + t * wy) : zero(x)
+    pv, ppv = NAM_SLOT.pv, NAM_SLOT.ppv
+    return NAMRecord(m.(a.W, b.W), m.(a.Wmsh, b.Wmsh), mean(a.pv_al, a.W[pv], b.pv_al, b.W[pv]),
+                     mean(a.ppv_al, a.W[ppv], b.ppv_al, b.W[ppv]), mean(a.ppv_xal, a.W[ppv], b.ppv_xal, b.W[ppv]),
+                     m(a.hyd, b.hyd), m(a.nM, b.nM), m(a.nS, b.nS), m(a.mMS, b.mMS))
+end
+
+"""
+    FeScan
+
+The sb24 oxybarometer scan at one (P, T, solid); failed nodes already dropped.
+"""
+struct FeScan
+    # Redox: scan nodes
+    R::Vector{Float64}              # signed Fe³⁺/ΣFe, ascending [-]
+    w::Vector{Float64}              # excess O load over the FeO reference [g O g⁻¹ solid]
+    f::Vector{Float64}              # log10 fO2 as returned (may be non-monotone)
+    metal::Vector{Float64}          # native Fe mass fraction [g g⁻¹ solid]
+    # Redox: references
+    w_floor::Float64                # load with all Fe as metal (≤ 0) [g O g⁻¹ solid]
+    qfm::Float64                    # log10 fO2 of QFM at (P, T) (NaN if unavailable)
+end
+
+"""
+    SolidRecord
+
+Everything MAGEMin gives for one point: the Fe scan, the dry sb24 records along it, and the buffered
+upper-mantle records along the activity nodes.
+"""
+struct SolidRecord
+    # Point
+    P::Float64                      # pressure [GPa]
+    T::Float64                      # temperature [K]
+    # Redox
+    scan::FeScan                    # sb24 Fe scan
+    # Water: sb24 (dry)
+    deep::Vector{NAMRecord}         # one per scan node (aligned with scan.R)
+    # Water: upper mantle (aH2O-buffered)
+    db::Symbol                      # upper-mantle database (:ume or :mbe)
+    p::Float64                      # basalt fraction of the solid [-]
+    la::Vector{Float64}             # ln a_H2O of the buffered runs (empty if not needed)
+    um::Vector{NAMRecord}           # one per activity node (aligned with la)
+    um_R::Float64                   # Fe³⁺/ΣFe of the buffered runs [-]
+end

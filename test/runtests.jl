@@ -28,18 +28,21 @@ const GPU_BACKEND = _detect_gpu()
         @test EMBLEM isa Module
     end
 
-    # Test suite
-    include("scripts/test_constants.jl")
-    include("scripts/test_types.jl")
+    # Skipped (semi-redundant)
     # include("scripts/test_zd09.jl")
     # include("scripts/test_thermo.jl")
     # include("scripts/test_iron.jl")
     # include("scripts/test_carbon.jl")
     # include("scripts/test_hydrogen.jl")
+
+    # Test suite
+    include("scripts/test_constants.jl")
+    include("scripts/test_types.jl")
     include("scripts/test_inner.jl")
     include("scripts/test_outer.jl")
     include("scripts/test_devices.jl")
     include("scripts/test_precision.jl")
+    include("scripts/test_solid.jl")
 
     if GPU_BACKEND !== nothing
         include("scripts/test_gpu.jl")

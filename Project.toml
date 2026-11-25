@@ -7,7 +7,14 @@ authors = ["Nickolas Moccetti Bardi <99484637+Nickmotb@users.noreply.github.com>
 ForwardDiff = "f6369f11-7733-5829-9624-2563aa707210"
 StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
 
+[weakdeps]
+MAGEMin_C = "e5d170eb-415a-4524-987b-12f1bce1ddab"
+
+[extensions]
+EMBLEMMAGEMinExt = "MAGEMin_C"
+
 [compat]
 ForwardDiff = "1"
+MAGEMin_C = "2.4"
 StaticArrays = "1"
 julia = "1.10"
