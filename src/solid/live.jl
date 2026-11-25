@@ -62,7 +62,7 @@ function um_refresh(rec::SolidRecord, p::Point, R, cs::CurveSettings)
     isempty(rec.um) && return rec
     Ru = clamp(R, 0.0, 1.0)                                    # ume and mbe hold no metal
     um = Base.invokelatest(_um_records, p, rec.db, rec.p, Ru, cs)
-    return SolidRecord(rec.P, rec.T, rec.scan, rec.deep, rec.db, rec.p, rec.la, um, Ru)
+    return SolidRecord(rec.P, rec.T, rec.scan, rec.deepR, rec.deep, rec.db, rec.p, rec.la, um, Ru)
 end
 
 
@@ -76,23 +76,5 @@ Live MAGEMin curves for the point, then `solve_fO2`. With `cs.R_consistent`, the
 solid's Fe³⁺/ΣFe at the root and the point re-solved until it settles. Returns the `solve_fO2` output plus
 `curves`, `record` and the final `R`.
 """
-function solve_live(p::Point, s::Settings = Settings(), cs::CurveSettings = CurveSettings(), dev::Device = CPUDevice())
-    pc  = point_constants(p.P * GPA_TO_BAR, p.T)
-    rec = solid_record(p, cs)
-    fe  = fe_curve(rec.scan)
-    R   = cs.Rsol
-    wc  = water_curve(rec, R, cs)
-    tm  = point_terms(p, pc, s, fe, wc)
-    o   = solve_fO2(p, pc, s, tm, dev)
-    for _ in 2:(cs.R_consistent ? cs.R_maxpass : 1)
-        o.result.status == CONVERGED || break
-        Rn = solid_R(rec.scan, tm.iron_solid, o.result.logfO2)
-        abs(Rn - R) <= cs.R_tol && break
-        R   = Rn
-        rec = um_refresh(rec, p, R, cs)
-        wc  = water_curve(rec, R, cs)
-        tm  = point_terms(p, pc, s, fe, wc)
-        o   = solve_fO2(p, pc, s, tm, dev)
-    end
-    return merge(o, (curves = (fe = fe, water = wc), record = rec, R = R))
-end
+solve_live(p::Point, s::Settings = Settings(), cs::CurveSettings = CurveSettings(), dev::Device = CPUDevice()) =
+    solve_point(p, LiveSource(cs), s, dev)

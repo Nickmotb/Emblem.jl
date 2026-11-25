@@ -1,0 +1,438 @@
+# Precomputed MAGEMin tables: spec and presets, sizes, gen entry point, file format,
+# set management in gen/, and interpolation of a SolidRecord from a loaded set.
+# ======================================================================================================
+# ======================================================================================================
+
+
+# Spec
+# ======================================================================================================
+
+const GEN_DIR       = normpath(joinpath(@__DIR__, "..", "..", "gen"))
+const TABLE_FORMAT  = 1
+const TABLE_NAMES   = (:fe, :water)
+const TABLE_SECTORS = ((1e-4, 7.0, 500.0, 2000.0), (7.0, 25.0, 700.0, 4000.0), (25.0, 135.0, 700.0, 4000.0))
+#                         [GPa]         [K]           [GPa]         [K]             [GPa]         [K] 
+
+# --- Resolution presets
+const TABLE_PRESETS = (coarse  = (nP = 25,  nT = 25,  nX = 3,  nR = 24,  nRw = 4, na = 8,  nRu = 2),
+                       default = (nP = 75,  nT = 75,  nX = 13, nR = 48,  nRw = 6, na = 16, nRu = 4),
+                       fine    = (nP = 150, nT = 150, nX = 13, nR = 72,  nRw = 8, na = 16, nRu = 4))
+
+# --- Packed record lengths: deep = W, Wmsh, mass-weighted pv/ppv Al, hyd, MSH subsystem; UM = W, hyd
+const N_DEEP  = 2N_NAM + 7
+const N_UMREC = N_NAM + 1
+
+"""
+    TableSpec
+
+Axes of one table set; P and T nodes are uniform within each sector.
+"""
+struct TableSpec
+    # Grid
+    sectors::NTuple{3,NTuple{4,Float64}}   # (Pmin, Pmax [GPa], Tmin, Tmax [K]) per sector
+    nP::Int                                # P nodes per sector (and in the UM grid)
+    nT::Int                                # T nodes per sector (and in the UM grid)
+    X::Vector{Float64}                     # basalt fractions (cosine spacing)
+    # Redox
+    R::Vector{Float64}                     # Fe scan nodes, signed Fe³⁺/ΣFe
+    # Water
+    Rw::Vector{Float64}                    # Fe³⁺/ΣFe of the sb24 records (⊂ R, includes Rsol)
+    la::Vector{Float64}                    # ln a_H2O nodes of the buffered records, last 0
+    Ru::Vector{Float64}                    # Fe³⁺/ΣFe of the buffered records
+    um::NTuple{4,Float64}                  # UM grid (Pmin, Pmax [GPa], Tmin, Tmax [K])
+    # Settings used for generation and assembly
+    cs::CurveSettings
+end
+
+# --- CurveSettings with some fields replaced
+_with(cs::CurveSettings; kw...) = CurveSettings(; (f => getfield(cs, f) for f in fieldnames(CurveSettings))..., kw...)
+
+"""
+    table_spec(res = :default; fe = (;), water = (;), sectors = TABLE_SECTORS, cs = CurveSettings()) -> TableSpec
+
+Axes from a preset (`:coarse`, `:default`, `:fine`) or a NamedTuple of shared axes (`nP`, `nT`, `nX`; missing ones
+from `:default`), overridden per table: `fe = (nR = ...)`, `water = (nRw = ..., na = ..., nRu = ...)`.
+"""
+function table_spec(res = :default; fe = (;), water = (;), sectors = TABLE_SECTORS, cs::CurveSettings = CurveSettings())
+    base = res isa Symbol ? (res in keys(TABLE_PRESETS) ? getfield(TABLE_PRESETS, res) :
+                             throw(ArgumentError("unknown preset :$res (use $(keys(TABLE_PRESETS)))"))) :
+                            merge(TABLE_PRESETS.default, res)
+    for (nt, ok) in ((res isa NamedTuple ? res : (;), (:nP, :nT, :nX)), (fe, (:nR,)), (water, (:nRw, :na, :nRu)))
+        for k in keys(nt)
+            k in ok || throw(ArgumentError("unknown axis `$k` here (allowed: $ok)"))
+        end
+    end
+    a = merge(base, fe, water)
+    lo = (nP = 2, nT = 2, nX = 2, nR = 4, nRw = 2, na = 2, nRu = 2)
+    for k in keys(lo)
+        (a[k] isa Integer && a[k] >= lo[k]) || throw(ArgumentError("$k must be an integer ≥ $(lo[k]), got $(a[k])"))
+    end
+    for (i, s) in enumerate(sectors)
+        (s[1] < s[2] && s[3] < s[4]) || throw(ArgumentError("sector $i: need Pmin < Pmax and Tmin < Tmax, got $s"))
+        i > 1 && s[1] != sectors[i-1][2] && throw(ArgumentError("sectors must be contiguous in P"))
+    end
+    cs.Rmin < cs.Rsol < cs.Rmax || throw(ArgumentError("Rsol must lie inside (Rmin, Rmax)"))
+    R  = sort!(unique!(vcat(rasinh_space(cs.Rmin, cs.Rmax, a.nR; R0 = cs.R0), cs.Rsol)))
+    iw = sort!(unique!(vcat(round.(Int, range(1, length(R), length = a.nRw)), findfirst(==(cs.Rsol), R)::Int)))
+    la = [log(10.0^(-3k / (a.na - 1))) for k in a.na-1:-1:0]                    # a from 1e-3 to 1
+    Ru = sort!(unique!(vcat(cs.Rsol, collect(range(0.0, cs.Rmax, length = a.nRu)))))
+    um = (sectors[1][1], max(cs.Phand[2], cs.Pmbe[2]), sectors[1][3], sectors[1][4])
+    X  = [(1 - cospi(k / (a.nX - 1))) / 2 for k in 0:a.nX-1]                  # cosine: dense at both endmembers
+    return TableSpec(Tuple(Tuple(Float64.(s)) for s in sectors), a.nP, a.nT, X,
+                     R, R[iw], la, Ru, um, _with(cs; la = la))
+end
+
+# --- Node coordinates
+grid_P(sp::TableSpec, s) = range(sp.sectors[s][1], sp.sectors[s][2], length = sp.nP)
+grid_T(sp::TableSpec, s) = range(sp.sectors[s][3], sp.sectors[s][4], length = sp.nT)
+um_P(sp::TableSpec)      = range(sp.um[1], sp.um[2], length = sp.nP)
+um_T(sp::TableSpec)      = range(sp.um[3], sp.um[4], length = sp.nT)
+table_solid(x)           = Composition(HARZBURGITE + x * (BASALT - HARZBURGITE))
+
+# --- Array dimensions per file
+_dims(sp::TableSpec) = (f = (length(sp.R), length(sp.X), sp.nT, sp.nP, 3), qfm = (sp.nT, sp.nP, 3),
+                        deep = (N_DEEP, length(sp.Rw), length(sp.X), sp.nT, sp.nP, 3),
+                        um = (N_UMREC, length(sp.Ru), length(sp.la), length(sp.X), sp.nT, sp.nP),
+                        umok = (length(sp.Ru), length(sp.la), length(sp.X), sp.nT, sp.nP))
+const _FILES = (fe = (("fe_f.bin", Float64, :f), ("fe_metal.bin", Float32, :f), ("fe_ok.bin", UInt8, :f),
+                      ("fe_qfm.bin", Float64, :qfm)),
+                water = (("water_deep.bin", Float32, :deep), ("water_um.bin", Float32, :um), ("water_um_ok.bin", UInt8, :umok)))
+
+# --- Nodes and MAGEMin runs of the two passes (sb24: sector × P × T × X; UM: P × T × X)
+nodes_sb24(sp::TableSpec) = 3 * sp.nP * sp.nT * length(sp.X)
+nodes_um(sp::TableSpec)   = sp.nP * sp.nT * length(sp.X)
+
+"""
+    table_sizes(sp::TableSpec) -> NamedTuple
+
+Bytes on disk per table and the MAGEMin runs of each pass.
+"""
+function table_sizes(sp::TableSpec)
+    d = _dims(sp)
+    b(name) = sum(prod(getfield(d, k)) * sizeof(T) for (_, T, k) in getfield(_FILES, name))
+    return (fe = b(:fe), water = b(:water),
+            runs = (sb24 = nodes_sb24(sp) * length(sp.R), um = nodes_um(sp) * length(sp.la) * length(sp.Ru)))
+end
+
+# --- Rough wall time [s]: ~1 ms per sb24 and ~2 ms per buffered minimization on 8 threads
+_est_time(n_sb24, n_um) = (1e-3n_sb24 + 2e-3n_um) * 8 / max(Threads.nthreads(), 1)
+
+function _human(b)
+    for (u, s) in ((1e9, "GB"), (1e6, "MB"), (1e3, "kB"))
+        b >= u && return string(round(b / u; sigdigits = 3), " ", s)
+    end
+    return string(b, " B")
+end
+_hms(t) = t < 60 ? "$(round(Int, t)) s" : t < 3600 ? "$(round(t / 60; digits = 1)) min" : "$(round(t / 3600; digits = 1)) h"
+
+
+# Header (set.toml)
+# ======================================================================================================
+
+_toml(v::Symbol) = string(v)
+_toml(v::Tuple)  = collect(v)
+_toml(v)         = v
+
+function _header_dict(sp::TableSpec, progress)
+    return Dict("format" => TABLE_FORMAT, "sectors" => [collect(s) for s in sp.sectors], "nP" => sp.nP,
+                "nT" => sp.nT, "X" => sp.X, "R" => sp.R, "Rw" => sp.Rw, "la" => sp.la, "Ru" => sp.Ru,
+                "um" => collect(sp.um), "progress" => Dict(string(k) => v for (k, v) in progress),
+                "settings" => Dict(string(f) => _toml(getfield(sp.cs, f)) for f in fieldnames(CurveSettings)),
+                "julia" => string(VERSION))
+end
+
+function _write_header(path, sp::TableSpec, progress)
+    mkpath(path)
+    tmp = joinpath(path, "set.toml.tmp")
+    open(io -> TOML.print(io, _header_dict(sp, progress)), tmp, "w")
+    mv(tmp, joinpath(path, "set.toml"); force = true)                         # atomic: a crash keeps the old header
+end
+
+function _read_header(path)
+    d = TOML.parsefile(joinpath(path, "set.toml"))
+    d["format"] == TABLE_FORMAT || error("table set at $path has format $(d["format"]), this EMBLEM reads $TABLE_FORMAT")
+    set(f) = (T = fieldtype(CurveSettings, f); v = d["settings"][string(f)];
+              T === Symbol ? Symbol(v) : T <: Tuple ? T(Tuple(v)) : convert(T, v))
+    cs = CurveSettings(; (f => set(f) for f in fieldnames(CurveSettings))...)
+    sp = TableSpec(Tuple(Tuple(Float64.(s)) for s in d["sectors"]), d["nP"], d["nT"], Float64.(d["X"]),
+                   Float64.(d["R"]), Float64.(d["Rw"]), Float64.(d["la"]), Float64.(d["Ru"]), Tuple(Float64.(d["um"])), cs)
+    progress = Dict(Symbol(k) => Int(v) for (k, v) in d["progress"])
+    return sp, progress
+end
+
+_same_axes(a::TableSpec, b::TableSpec) =
+    all(getfield(a, f) == getfield(b, f) for f in (:sectors, :nP, :nT, :X, :R, :Rw, :la, :Ru, :um))
+
+
+# Arrays (memory-mapped)
+# ======================================================================================================
+
+# --- Map one file; `create` makes it at full size (zero-filled) if absent
+function table_array(path, ::Type{T}, dims; write = false) where {T}
+    n = prod(dims) * sizeof(T)
+    if write && !isfile(path)
+        open(path, "w+") do io
+            truncate(io, n)
+        end
+    end
+    filesize(path) == n || error("$path: size $(filesize(path)) B, expected $n B")
+    return open(io -> Mmap.mmap(io, Array{T,length(dims)}, dims), path, write ? "r+" : "r")
+end
+
+table_arrays(path, sp::TableSpec, name::Symbol; write = false) =
+    Tuple(table_array(joinpath(path, file), T, getfield(_dims(sp), k); write) for (file, T, k) in getfield(_FILES, name))
+
+
+# Packing
+# ======================================================================================================
+
+# --- Mass-weighted pv/ppv means, so linear interpolation of packed records is a convex mix of assemblages
+function pack_deep(r::NAMRecord)
+    pv, ppv = r.W[NAM_SLOT.pv], r.W[NAM_SLOT.ppv]
+    return SVector{N_DEEP,Float32}(r.W..., r.Wmsh..., pv * r.pv_al, ppv * r.ppv_al, ppv * r.ppv_xal, r.hyd, r.nM,
+                                   r.nS, r.mMS)
+end
+
+function unpack_deep(v)
+    W  = SVector{N_NAM,Float64}(ntuple(i -> v[i], Val(N_NAM)))
+    Wm = SVector{N_NAM,Float64}(ntuple(i -> v[N_NAM+i], Val(N_NAM)))
+    k  = 2N_NAM
+    pv, ppv = W[NAM_SLOT.pv], W[NAM_SLOT.ppv]
+    return NAMRecord(W, Wm, pv > 0 ? v[k+1] / pv : 0.0, ppv > 0 ? v[k+2] / ppv : 0.0, ppv > 0 ? v[k+3] / ppv : 0.0,
+                     v[k+4], v[k+5], v[k+6], v[k+7])
+end
+
+pack_um(r::NAMRecord) = SVector{N_UMREC,Float32}(r.W..., r.hyd)
+unpack_um(v) = NAMRecord(SVector{N_NAM,Float64}(ntuple(i -> v[i], Val(N_NAM))), zero(SVector{N_NAM,Float64}), 0.0,
+                         0.0, 0.0, v[N_NAM+1], 0.0, 0.0, 0.0)
+
+
+# Set management
+# ======================================================================================================
+
+"""
+    TableSet
+
+A loaded (memory-mapped, read-only) table set.
+"""
+struct TableSet
+    dir::String                     # set folder
+    spec::TableSpec                 # axes and settings
+    # Redox
+    f::Array{Float64,5}             # log10 fO2 (R, X, T, P, sector)
+    metal::Array{Float32,5}         # metal mass fraction of the solid (R, X, T, P, sector)
+    qfm::Array{Float64,3}           # log10 fO2 of QFM (T, P, sector)
+    # Water
+    deep::Array{Float32,6}          # packed sb24 records (field, Rw, X, T, P, sector)
+    um::Array{Float32,6}            # packed buffered records (field, Ru, a, X, T, P) on the UM grid
+end
+
+"""
+    load_tables(tag; dir = GEN_DIR) -> TableSet
+
+Load a complete table set from `dir/tag`.
+"""
+function load_tables(tag; dir::AbstractString = GEN_DIR)
+    path = joinpath(dir, string(tag))
+    isfile(joinpath(path, "set.toml")) || error("no table set \"$tag\" in $dir (see list_tables(), generate_tables())")
+    sp, pr = _read_header(path)
+    get(pr, :fe, 0) == nodes_sb24(sp) || error("table set \"$tag\": fe incomplete, resume with generate_tables")
+    (get(pr, :water_deep, 0) == nodes_sb24(sp) && get(pr, :water_um, 0) == nodes_um(sp)) ||
+        error("table set \"$tag\": water incomplete, resume with generate_tables")
+    f, metal, _, qfm = table_arrays(path, sp, :fe)
+    deep, um, _ = table_arrays(path, sp, :water)
+    return TableSet(path, sp, f, metal, qfm, deep, um)
+end
+
+"""
+    list_tables(; dir = GEN_DIR)
+
+Table sets in `dir`: axes, tables, completeness and size on disk.
+"""
+function list_tables(; dir::AbstractString = GEN_DIR)
+    out = NamedTuple[]
+    isdir(dir) || return out
+    for tag in sort(readdir(dir))
+        path = joinpath(dir, tag)
+        isfile(joinpath(path, "set.toml")) || continue
+        sp, pr = _read_header(path)
+        size = sum(filesize(joinpath(path, f)) for f in readdir(path); init = 0)
+        st(n, tot) = n == tot ? "complete" : n == 0 ? "absent" : "$(round(100n / tot; digits = 1)) %"
+        r = (tag = tag, nP = sp.nP, nT = sp.nT, nX = length(sp.X), nR = length(sp.R), nRw = length(sp.Rw),
+             na = length(sp.la), nRu = length(sp.Ru), fe = st(get(pr, :fe, 0), nodes_sb24(sp)),
+             water = st(min(get(pr, :water_deep, 0), nodes_sb24(sp)) + get(pr, :water_um, 0),
+                        nodes_sb24(sp) + nodes_um(sp)), size = _human(size))
+        push!(out, r)
+        println(rpad(tag, 16), " P×T $(r.nP)×$(r.nT), X $(r.nX), R $(r.nR) | water: Rw $(r.nRw), a $(r.na), ",
+                "Ru $(r.nRu) | fe $(r.fe), water $(r.water) | $(r.size)")
+    end
+    return out
+end
+
+"""
+    clear_tables(tag = :all; tables = :all, dir = GEN_DIR)
+
+Delete table sets (or only some of their tables, `tables = :fe` or `:water`) from `dir`; `gen/.gitignore` stays.
+"""
+function clear_tables(tag = :all; tables = :all, dir::AbstractString = GEN_DIR)
+    tags = tag === :all ? [t for t in readdir(dir) if isfile(joinpath(dir, t, "set.toml"))] : [string(tag)]
+    names = tables === :all ? TABLE_NAMES : Tuple(tables isa Symbol ? (tables,) : tables)
+    all(n -> n in TABLE_NAMES, names) || throw(ArgumentError("tables must be :all or among $TABLE_NAMES"))
+    for t in tags
+        path = joinpath(dir, t)
+        isfile(joinpath(path, "set.toml")) || (@warn "no table set \"$t\" in $dir"; continue)
+        if all(in(names), TABLE_NAMES)
+            rm(path; recursive = true)
+            println("removed set \"$t\"")
+            continue
+        end
+        sp, pr = _read_header(path)
+        for n in names, (file, _, _) in getfield(_FILES, n)
+            rm(joinpath(path, file); force = true)
+        end
+        :fe in names && (pr[:fe] = 0)
+        :water in names && (pr[:water_deep] = 0; pr[:water_um] = 0)
+        _write_header(path, sp, pr)
+        println("removed $(join(names, ", ")) from set \"$t\"")
+    end
+    return nothing
+end
+
+
+# Generation entry point
+# ======================================================================================================
+
+function _generate end                                                     # implemented by the extension
+
+"""
+    generate_tables(; res = :default, fe = (;), water = (;), tables = (:fe, :water), tag = nothing,
+                      dir = GEN_DIR, resume = true, confirm = true, chunk = 50_000, sectors, cs)
+
+Build a table set with MAGEMin. Checks the inputs, prints sizes, runs and time, and asks before running
+(`confirm = false` for scripts; a non-interactive session without it stops after the summary). Resumes an
+interrupted set with the same axes. Returns the set folder, or `nothing` if not run.
+"""
+function generate_tables(; res = :default, fe = (;), water = (;), tables = TABLE_NAMES, tag = nothing, dir::AbstractString = GEN_DIR,
+                           resume::Bool = true, confirm::Bool = true, chunk::Integer = 50_000,
+                           sectors = TABLE_SECTORS, cs::CurveSettings = CurveSettings())
+    tables = Tuple(tables isa Symbol ? (tables,) : tables)
+    all(n -> n in TABLE_NAMES, tables) || throw(ArgumentError("tables must be among $TABLE_NAMES"))
+    chunk > 0 || throw(ArgumentError("chunk must be positive"))
+    sp   = table_spec(res; fe, water, sectors, cs)
+    tag  = tag !== nothing ? string(tag) : res isa Symbol && isempty(fe) && isempty(water) ? string(res) :
+           "P$(sp.nP)T$(sp.nT)X$(length(sp.X))R$(length(sp.R))"
+    path = joinpath(dir, tag)
+    pr   = Dict(:fe => 0, :water_deep => 0, :water_um => 0)
+    if isfile(joinpath(path, "set.toml"))
+        sp0, pr0 = _read_header(path)
+        _same_axes(sp0, sp) || error("set \"$tag\" exists with other axes: clear_tables(\"$tag\") or pick another tag")
+        resume && (pr = pr0)
+    end
+    # Remaining work and sizes
+    ns, nu = nodes_sb24(sp), nodes_um(sp)
+    todo_fe = :fe in tables ? ns - pr[:fe] : 0
+    todo_wd = :water in tables ? ns - pr[:water_deep] : 0
+    todo_wu = :water in tables ? nu - pr[:water_um] : 0
+    sb_nodes = max(todo_fe, todo_wd)
+    runs_sb, runs_um = sb_nodes * length(sp.R), todo_wu * length(sp.la) * length(sp.Ru)
+    sz   = table_sizes(sp)
+    need = sum(name in tables ? sum(isfile(joinpath(path, f)) ? 0 : prod(getfield(_dims(sp), k)) * sizeof(T)
+                                    for (f, T, k) in getfield(_FILES, name)) : 0 for name in TABLE_NAMES)
+    mkpath(dir)
+    free = Base.Filesystem.diskstat(dir).available
+    println("Table set \"$tag\" in $dir")
+    println("  grid   : 3 sectors × P $(sp.nP) × T $(sp.nT), basalt fraction X $(length(sp.X))")
+    println("  fe     : R $(length(sp.R)) nodes in [$(round(sp.R[1]; digits = 3)), $(sp.R[end])]  → ",
+            _human(sz.fe), :fe in tables ? (todo_fe == 0 ? " (complete)" : "") : " (not requested)")
+    println("  water  : sb24 Rw $(length(sp.Rw)); UM grid P ≤ $(sp.um[2]) GPa, a $(length(sp.la)) × Ru $(length(sp.Ru))",
+            "  → ", _human(sz.water), :water in tables ? (todo_wd + todo_wu == 0 ? " (complete)" : "") : " (not requested)")
+    println("  MAGEMin: $(runs_sb) sb24 + $(runs_um) buffered minimizations, ~$(_hms(_est_time(runs_sb, runs_um))) on ",
+            "$(Threads.nthreads()) thread(s) (rough)")
+    println("  disk   : $(_human(need)) new, $(_human(free)) free")
+    need > free && error("not enough disk space in $dir")
+    runs_sb + runs_um == 0 && (println("  nothing to do"); return path)
+    if confirm
+        stdin isa Base.TTY || (println("  non-interactive session: pass confirm = false to run"); return nothing)
+        print("Continue? [y/N] ")
+        lowercase(strip(readline())) in ("y", "yes") || (println("  cancelled"); return nothing)
+    end
+    _write_header(path, sp, pr)
+    _load_magemin()
+    Base.invokelatest(_generate, sp, path, tables, chunk)
+    return path
+end
+
+
+# Interpolation into a SolidRecord
+# ======================================================================================================
+
+@inline function _uaxis(x, lo, hi, n) # uniform nodes, clamped
+    u = 1 + clamp((x - lo) / (hi - lo), 0.0, 1.0) * (n - 1)
+    i = min(floor(Int, u), n - 1)
+    return i, u - i
+end
+
+@inline function _vaxis(x, v) # sorted nodes, clamped
+    x <= v[1] && return 1, 0.0
+    x >= v[end] && return length(v) - 1, 1.0
+    i = searchsortedlast(v, x)
+    return i, (x - v[i]) / (v[i+1] - v[i])
+end
+
+_sector(sp::TableSpec, P) = P < sp.sectors[2][1] ? 1 : P < sp.sectors[3][1] ? 2 : 3
+
+# --- Buffered records along the activity nodes at Fe³⁺/ΣFe R (UM grid; linear in P, T, X, Ru)
+function table_um(ts::TableSet, P, T, pb, R)
+    sp = ts.spec
+    iP, tP = _uaxis(P, sp.um[1], sp.um[2], sp.nP); iT, tT = _uaxis(T, sp.um[3], sp.um[4], sp.nT)
+    iX, tX = _vaxis(pb, sp.X); iR, tR = _vaxis(clamp(R, 0.0, 1.0), sp.Ru)
+    return map(eachindex(sp.la)) do ia
+        v = zeros(N_UMREC)
+        for (r, wr) in ((0, 1 - tR), (1, tR)), (a, wa) in ((0, 1 - tX), (1, tX)),
+            (b, wb) in ((0, 1 - tT), (1, tT)), (c, wc) in ((0, 1 - tP), (1, tP))
+            w = wr * wa * wb * wc
+            w > 0 && (v .+= w .* @view ts.um[:, iR+r, ia, iX+a, iT+b, iP+c])
+        end
+        unpack_um(v)
+    end
+end
+
+"""
+    solid_record(p::Point, ts::TableSet) -> SolidRecord
+
+The point's record interpolated from a table set: linear in P, T (within the sector) and basalt fraction; the
+Fe scan's loads w(R) and metal floor from the point's own solid. Buffered records at `Rsol` (see `um_refresh`).
+"""
+function solid_record(p::Point, ts::TableSet)
+    sp, cs = ts.spec, ts.spec.cs
+    P, T = Float64(p.P), Float64(p.T)
+    db, pb = um_database(p.solid, cs)
+    s = _sector(sp, P)
+    iP, tP = _uaxis(P, sp.sectors[s][1], sp.sectors[s][2], sp.nP)
+    iT, tT = _uaxis(T, sp.sectors[s][3], sp.sectors[s][4], sp.nT)
+    iX, tX = _vaxis(pb, sp.X)
+    nR = length(sp.R); f = zeros(nR); m = zeros(nR); q = 0.0
+    deep = [zeros(N_DEEP) for _ in sp.Rw]
+    for (a, wa) in ((0, 1 - tX), (1, tX)), (b, wb) in ((0, 1 - tT), (1, tT)), (c, wc) in ((0, 1 - tP), (1, tP))
+        w = wa * wb * wc
+        a == 0 && (q += wb * wc * ts.qfm[iT+b, iP+c, s])
+        w > 0 || continue
+        f .+= w .* @view ts.f[:, iX+a, iT+b, iP+c, s]
+        m .+= w .* @view ts.metal[:, iX+a, iT+b, iP+c, s]
+        for j in eachindex(sp.Rw)
+            deep[j] .+= w .* @view ts.deep[:, j, iX+a, iT+b, iP+c, s]
+        end
+    end
+    scan = FeScan(copy(sp.R), [excess_O(sb24_bulk(p.solid, R), R) for R in sp.R], f, m, metal_floor(p.solid), q)
+    um   = deep_weight(db, P, cs) < 1 ? table_um(ts, P, T, pb, cs.Rsol) : NAMRecord[]
+    return SolidRecord(P, T, scan, copy(sp.Rw), unpack_deep.(deep), db, pb, isempty(um) ? Float64[] : copy(sp.la),
+                       um, cs.Rsol)
+end
+
+# --- Buffered records at another Fe³⁺/ΣFe (table counterpart of the live rerun)
+function um_refresh(rec::SolidRecord, p::Point, R, ts::TableSet)
+    isempty(rec.um) && return rec
+    Ru = clamp(R, 0.0, 1.0)
+    return SolidRecord(rec.P, rec.T, rec.scan, rec.deepR, rec.deep, rec.db, rec.p, rec.la,
+                       table_um(ts, rec.P, rec.T, rec.p, Ru), Ru)
+end

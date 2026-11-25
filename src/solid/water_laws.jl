@@ -19,11 +19,11 @@ const NAM_N = SVector{N_NAM,Float64}(1.0, 1.0, 0.5, 0.5, 0.5, 0.5, 1.0, 1.0, 1.0
 
 # --- MAGEMin phase name → law. cpx-type and opx-type phases split into their two slots when the record is built
 const NAM_PHASE = (ol = :ol, opx = :opx, pig = :opx, aug = :cpx, dio = :cpx, omph = :cpx, cpx = :cpx,
-                   var"Na-cpx" = :cpx, g = :grt, gtmj = :grt, coe = :coe, q = :coe, qtz = :coe, trd = :coe,
+                   var"Na-cpx" = :cpx, jd = :cpx, g = :grt, gtmj = :grt, coe = :coe, q = :coe, qtz = :coe, trd = :coe,
                    pl4tr = :pl, pl = :pl, plg = :pl, wa = :wa, ri = :ri, hpcpx = :hpx, ak = :ak, st = :st, stv = :st,
                    apbo = :apbo, pv = :pv, ppv = :ppv, mw = :mw, fper = :mw, cf = :cf, capv = :capv, crst = :crst)
 const DRY_PHASES   = ("spi", "mgt", "hem", "abc", "ky", "cm", "spl", "ru", "ilm", "sph", "cor", "sill", "and", "mt",
-                      "nal", "sp", "feg", "fea", "fee", "neph", "ne", "crn")
+                      "nal", "sp", "feg", "fea", "fee", "neph", "ne", "crn", "smt", "hemm")
 const FLUID_PHASES = ("fl", "flc", "H2O", "aH2O", "DEW", "liq")
 const MSH_PHASES   = ("ol", "wa", "ri", "opx", "hpcpx", "ak", "pv", "mw", "st", "coe", "qtz")   # re-equilibrated in MSH
 const METAL_PHASES = ("feg", "fea", "fee")

@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(ps -axo pid,etime,%cpu,command)",
+      "Bash(julia --project=. -t 8 /private/tmp/claude-501/-Users-nmotb-Desktop-EMBLEM/7416b0d1-dacf-499a-b3cc-5a31127d8048/scratchpad/live/table_vs_live.jl coarse)",
+      "Bash(julia --project=. -e 'push!\\(LOAD_PATH, \"/Users/nmotb/Desktop/EMBLEM\"\\); using EMBLEM; for n in \\(3, 6, 13\\); println\\(n, \": \", round.\\(EMBLEM.table_spec\\(\\(nX = n,\\)\\).X, digits = 4\\)\\); end')",
+      "Bash(julia --project=. -e 'using Pkg; Pkg.test\\(test_args = [\"nogpu\"]\\)')",
+      "Bash(break)"
+    ]
+  }
+}

@@ -43,6 +43,7 @@ const GPU_BACKEND = _detect_gpu()
     include("scripts/test_devices.jl")
     include("scripts/test_precision.jl")
     include("scripts/test_solid.jl")
+    include("scripts/test_tables.jl")
 
     if GPU_BACKEND !== nothing
         include("scripts/test_gpu.jl")

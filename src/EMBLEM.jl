@@ -4,6 +4,7 @@ module EMBLEM
 # === Dependencies
 using StaticArrays
 import ForwardDiff
+import Mmap, TOML
 
 # === Constants
 include("constants.jl")
@@ -38,6 +39,8 @@ include("solid/bulk.jl")
 include("solid/records.jl")
 include("solid/curves.jl")
 include("solid/live.jl")
+include("solid/tables.jl")
+include("solid/source.jl")
 
 # === Exports
 

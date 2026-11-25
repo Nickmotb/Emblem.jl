@@ -19,7 +19,7 @@ using EMBLEM: fh2o_ps94, bw93_V, mu_h2o, g_ko, ln_ah2o, msh_min, nam_laws, NAM_F
                   metal_floor(harz), NaN)
     cs   = CurveSettings()
     um   = [NAMRecord(W(ol = 0.7, opx = 0.3), W(), 0.0, 0.0, 0.0, 0.05 * exp(l), 0.0, 0.0, 0.0) for l in cs.la]
-    rec(P, T) = SolidRecord(P, T, scan, [deep(0.7, 0.3), deep(0.6, 0.4), deep(0.6, 0.4), deep(0.5, 0.5)], :ume, 0.0,
+    rec(P, T) = SolidRecord(P, T, scan, Rs, [deep(0.7, 0.3), deep(0.6, 0.4), deep(0.6, 0.4), deep(0.5, 0.5)], :ume, 0.0,
                             copy(cs.la), um, cs.Rsol)
 
     @testset "Curve assembly" begin

@@ -121,7 +121,7 @@ end
 
 # --- sb24 record at Fe³⁺/ΣFe R (linear between scan nodes, clamped)
 function deep_record(rec::SolidRecord, R)
-    Rs = rec.scan.R
+    Rs = rec.deepR
     R <= Rs[1] && return rec.deep[1]
     R >= Rs[end] && return rec.deep[end]
     k = searchsortedlast(Rs, R)

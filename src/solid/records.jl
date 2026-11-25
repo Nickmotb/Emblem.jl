@@ -65,7 +65,7 @@ end
 # --- Convex mix of two assemblages (interpolation between scan nodes in R)
 function _mix(a::NAMRecord, b::NAMRecord, t)
     m(x, y) = (1 - t) * x + t * y
-    mean(x, wx, y, wy) = (wx + wy) > 0 ? ((1 - t) * wx * x + t * wy * y) / ((1 - t) * wx + t * wy) : zero(x)
+    mean(x, wx, y, wy) = (d = (1 - t) * wx + t * wy; d > 0 ? ((1 - t) * wx * x + t * wy * y) / d : zero(x))
     pv, ppv = NAM_SLOT.pv, NAM_SLOT.ppv
     return NAMRecord(m.(a.W, b.W), m.(a.Wmsh, b.Wmsh), mean(a.pv_al, a.W[pv], b.pv_al, b.W[pv]),
                      mean(a.ppv_al, a.W[ppv], b.ppv_al, b.W[ppv]), mean(a.ppv_xal, a.W[ppv], b.ppv_xal, b.W[ppv]),
@@ -101,7 +101,8 @@ struct SolidRecord
     # Redox
     scan::FeScan                    # sb24 Fe scan
     # Water: sb24 (dry)
-    deep::Vector{NAMRecord}         # one per scan node (aligned with scan.R)
+    deepR::Vector{Float64}          # Fe³⁺/ΣFe of the deep records
+    deep::Vector{NAMRecord}         # one per deepR node
     # Water: upper mantle (aH2O-buffered)
     db::Symbol                      # upper-mantle database (:ume or :mbe)
     p::Float64                      # basalt fraction of the solid [-]
