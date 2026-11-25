@@ -3,6 +3,7 @@ module EMBLEM
 
 # === Dependencies
 using StaticArrays
+import ForwardDiff
 
 # === Constants
 include("constants.jl")
@@ -25,6 +26,7 @@ include("terms/carbon.jl")
 include("terms/hydrogen.jl")
 
 # === Solver
+include("solver/inner.jl")
 
 # === Exports
 

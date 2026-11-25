@@ -168,6 +168,11 @@ Base.@kwdef struct Settings{F<:AbstractFloat}
     C_ramp::F          = 0.01  # solid-carbon ramp width below saturation [log10 aC]
     carbonate_width::F = 0.05  # graphite ⇄ carbonate switch width around EMOG(D) [log10 fO2]
     XH2_max::F         = 0.3   # melt H2 mole-fraction ceiling
+    fluid_Pmax::F      = 50.0  # GPa; above it the fluid is ideal pure water
+    inner_tol::F       = 1e-12 # inner closure residual tolerance (log units)
+    phi_tol::F         = 1e-8  # inner ln φ change tolerance
+    inner_maxiter::Int = 50    # inner iterations (per loop)
+    tr_radius::F       = 2.0   # initial trust radius of the inner Newton [log units]
     tol::F         = 1e-8      # relative O-residual tolerance
     tol_floor::F   = 1e-12     # absolute tolerance floor
     closure_tol::F = 1e-6      # C/H closure tolerance

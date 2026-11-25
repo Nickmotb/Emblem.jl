@@ -33,7 +33,10 @@ WaterActivity(p::Point, pc::PointConstants, ::Settings) =
     WaterActivity(pc.lnK[SP.H2O] - pc.lnphi_H2O - log(p.P * convert(float_type(p.P), GPA_TO_BAR)))
 
 # --- ln a_H2O at (y, f), at most 0
-@inline ln_aw(t::WaterActivity{F}, y, f) where {F} = min(zero(y * f), t.c + y + convert(F, LN10) * f / 2)
+@inline function ln_aw(t::WaterActivity{F}, y, f) where {F}
+    v = t.c + y + convert(F, LN10) * f / 2
+    return primal(v) > 0 ? zero(v) : v                        # at the cap: slope from below
+end
 
 
 # Melt
@@ -123,8 +126,9 @@ end
 @inline function capacity(t::SolidWaterTerm, la)
     xs, ys = t.curve.la, t.curve.lC
     n = length(xs)
-    la >= xs[n] && return oftype(la * ys[n], exp(ys[n]))
-    k = la <= xs[2] ? 1 : searchsortedlast(xs, la)
+    l = primal(la)                                             # at a node: slope from below
+    l > xs[n] && return oftype(la * ys[n], exp(ys[n]))
+    k = l <= xs[2] ? 1 : min(searchsortedlast(xs, l), n - 1)
     return exp(ys[k] + (ys[k+1] - ys[k]) * (la - xs[k]) / (xs[k+1] - xs[k]))
 end
 

@@ -21,6 +21,7 @@ end
     include("scripts/test_iron.jl")
     include("scripts/test_carbon.jl")
     include("scripts/test_hydrogen.jl")
+    include("scripts/test_inner.jl")
     include("scripts/test_precision.jl")
 
     @static if RUN_JET

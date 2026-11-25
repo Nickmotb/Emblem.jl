@@ -62,7 +62,7 @@ end
 # --- Solid carbon [mol C / g point]
 @inline function carbon(t::SolidCarbonTerm, x, f)
     d = x - aCcap(t, f)
-    return t.NC * exp((d <= 0 ? d : zero(d)) / t.w)
+    return t.NC * exp((primal(d) <= 0 ? d : zero(d)) / t.w)          # at the cap: slope from below
 end
 
 # --- Carbon as carbonate [mol C / g point]
