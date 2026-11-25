@@ -27,6 +27,7 @@ include("terms/hydrogen.jl")
 
 # === Solver
 include("solver/inner.jl")
+include("solver/outer.jl")
 
 # === Exports
 

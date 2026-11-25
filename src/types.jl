@@ -176,14 +176,25 @@ Base.@kwdef struct Settings{F<:AbstractFloat}
     tol::F         = 1e-8      # relative O-residual tolerance
     tol_floor::F   = 1e-12     # absolute tolerance floor
     closure_tol::F = 1e-6      # C/H closure tolerance
-    maxiter::Int   = 500       # outer fO2 iterations
+    maxiter::Int   = 100       # outer fO2 iterations
+    outer_step::F  = 10.0      # longest outer Newton step [log10 fO2]
     logfO2_lo::F   = -120.0    # outer bracket, lower end
     logfO2_hi::F   = 40.0      # outer bracket, upper end
     T_floor::F     = 298.15    # K, lowest temperature solved
 end
 
-# --- Solution status
-@enum Status::UInt8 NOT_SOLVED CONVERGED BRACKET_FAILED MAXITER_REACHED CLOSURE_FAILED
+# --- Type-based selection of the solver profile at compile time (CPU: full solver, GPU: lean solver)
+#     Points needing the ideality escalations are DEFERRED to the CPU on a subsequent pass
+abstract type Device end
+struct CPUDevice <: Device end
+struct GPUDevice <: Device end
+
+# --- Full profile: coupled (z, ln φ) escalation and nested fallback compiled in
+@inline _full(::CPUDevice) = true
+@inline _full(::GPUDevice) = false
+
+# --- Solution status (DEFERRED: handed back by the GPU profile, re-solve on the CPU)
+@enum Status::UInt8 NOT_SOLVED CONVERGED BRACKET_FAILED MAXITER_REACHED CLOSURE_FAILED DEFERRED
 
 # --- Solver output
 struct Result{F<:Real}

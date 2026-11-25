@@ -1,3 +1,5 @@
+using ForwardDiff
+using EMBLEM: Composition, Point, SVector
 using EMBLEM: MeltCarbonTerm, SolidCarbonTerm, XCO2, carbon, carbonate, carbonate_share, aCcap, oxygen,
               softcap, logistic, point_constants, Settings, ATOMIC_MASS, LN10
 

@@ -85,6 +85,7 @@ struct InnerResult{F<:Real}
     escalated::Bool                 # φ stalled: full (z, ln φ) Newton used
     fallback::Bool                  # nested 1D fallback used
     hfloor::Bool                    # solid water exceeds the hydrogen budget at the lowest fH2
+    deferred::Bool                  # lean (GPU) profile could not solve it: re-solve on the CPU
 end
 
 
@@ -267,7 +268,8 @@ end
 const _RUNNING, _CONVERGED, _ESCALATE, _FAILED = Int8(0), Int8(1), Int8(2), Int8(3)
 
 # --- Trust-region Newton in z at lagged φ --> acceptance means lnφ refresh
-function _lagged(tr::InnerTrial, tm, z::SVector{3,T}, lnφ, lo, hi, fluid::Bool, s::Settings, tol, ptol) where {T}
+function _lagged(tr::InnerTrial, tm, z::SVector{3,T}, lnφ, lo, hi, fluid::Bool, s::Settings, tol, ptol,
+                 esc::Bool = true) where {T}
     Δ     = convert(T, s.tr_radius)
     R     = _Res3(tr, tm, lnφ, fluid)
     F, J  = _valjac(R, z)
@@ -275,10 +277,14 @@ function _lagged(tr::InnerTrial, tm, z::SVector{3,T}, lnφ, lo, hi, fluid::Bool,
     dφ    = lag ? convert(T, Inf) : zero(T)
     dφold = convert(T, Inf)
     stall = 0
+    acc   = false                                             # lean profile: Anderson(1) on φ once stalled
+    Gp    = lnφ                                               # previous ZD09 value and residual
+    rp    = zero(lnφ)
     it    = 0
     state = _RUNNING
     while it < s.inner_maxiter
         it += 1
+        fluid && z[3] <= lo[3] && F[3] < 0 && break           # S < 1 at n ≈ 0: no fluid root (warm starts)
         Fn = maximum(abs, F)
         if Fn <= tol
             dφ <= ptol && (state = _CONVERGED; break)
@@ -289,17 +295,29 @@ function _lagged(tr::InnerTrial, tm, z::SVector{3,T}, lnφ, lo, hi, fluid::Bool,
                 z, Δ, moved = zt, _tr_radius(Δ, st, pred, act, 2s.tr_radius), true
             else
                 Δ = _norm(st) / 4
-                Δ > eps(T) || (state = _FAILED; break)
+                # radius collapsed: stalled at the working precision (Float32 residual floor) or failed
+                Δ > eps(T) || (state = (Fn <= 16tol && dφ <= ptol) ? _CONVERGED : _FAILED; break)
                 continue
             end
         end
         if lag                                                # lagged φ: one ZD09 refresh
-            new   = _refresh(tr, z, lnφ)
-            dφold, dφ = dφ, maximum(abs, new .- lnφ)
-            lnφ   = new
+            G     = _refresh(tr, z, lnφ)
+            r     = G .- lnφ
+            dφold, dφ = dφ, maximum(abs, r)
             # φ contracting slower than 0.5 per step: the coupled Newton (~10x per step) is cheaper
             stall = (10Fn < 1 && dφ > ptol && dφ > dφold / 2) ? stall + 1 : 0
-            stall >= 2 && (state = _ESCALATE; break)
+            esc && stall >= 2 && (state = _ESCALATE; break)
+            # Lean profile instead: Anderson(1), G − θ(G − G_prev), θ from the last two residuals
+            new = G
+            if acc
+                dr = r .- rp
+                dd = sum(abs2, dr)
+                θ  = dd > 0 ? sum(r .* dr) / dd : zero(dd)
+                new = G .- θ .* (G .- Gp)
+            end
+            acc = acc || (!esc && stall >= 2)
+            Gp, rp = G, r
+            lnφ   = new
             R = _Res3(tr, tm, lnφ, fluid)
             F, J = _valjac(R, z)
         elseif moved
@@ -310,15 +328,19 @@ function _lagged(tr::InnerTrial, tm, z::SVector{3,T}, lnφ, lo, hi, fluid::Bool,
     return (z = z, lnφ = lnφ, it = it, state = state)
 end
 
-# --- φ of the fluid at fixed potentials (incipient composition when n = 0), damped after 4 passes
+# --- φ of the fluid at fixed potentials (incipient composition when n = 0); damped once it stops contracting
 function _phi_fixed(tr::InnerTrial, z, lnφ, s::Settings, ptol)
     tr.deep && return (lnφ = lnφ, ok = true)
-    for k in 1:s.inner_maxiter
-        new = _refresh(tr, z, lnφ)
-        k > 4 && (new = (new .+ lnφ) ./ 2)
-        dφ  = maximum(abs, new .- lnφ)
-        lnφ = new
+    dold = convert(eltype(lnφ), Inf)
+    damp = false
+    for _ in 1:s.inner_maxiter
+        new  = _refresh(tr, z, lnφ)
+        dφ   = maximum(abs, new .- lnφ)
+        damp = damp || dφ >= dold                             # oscillating: average from here on
+        damp && (new = (new .+ lnφ) ./ 2)
+        lnφ  = new
         dφ <= ptol && return (lnφ = lnφ, ok = true)
+        dold = dφ
     end
     return (lnφ = lnφ, ok = false)
 end
@@ -420,6 +442,10 @@ function _fallback(tr::InnerTrial{F}, tm, s::Settings, tol, ptol) where {F}
         z   = _fb_fixed(tr, tm, lnφ, tol)
         dφ <= ptol && (ok = true; break)
     end
+    # Illinois returns a bracket end without a sign change: converged only if the closures actually hold
+    fl = isfinite(z[3])
+    FC, FH, S, _ = _balances(tr, tm, z[1], z[2], fl ? exp(z[3]) : zero(F), lnφ)
+    ok = ok && abs(FC) <= 10tol && abs(FH) <= 10tol && (!fl || abs(log(S)) <= 10tol)
     return (z = z, lnφ = lnφ, it = it, state = ok ? _CONVERGED : _FAILED)
 end
 
@@ -444,14 +470,48 @@ end
 
 Carbon, hydrogen and fluid closures at the trial `tr` (one f) with the terms `tm` of `point_terms`.
 """
-function solve_inner(tr::InnerTrial{F}, tm, s::Settings) where {F}
+solve_inner(tr::InnerTrial, tm, s::Settings, dev::Device = CPUDevice()) = _cold(tr, tm, s, 0, dev)
+
+"""
+    solve_inner(tr::InnerTrial, tm, s::Settings, warm::InnerResult[, dev::Device]) -> InnerResult
+
+As `solve_inner(tr, tm, s)`, started from `warm`, the result of a previous trial of the same point.
+The no-fluid test runs first (cheap); a fluid starts from the warm (x, y, u, ln φ), cold if that fails.
+"""
+function solve_inner(tr::InnerTrial{F}, tm, s::Settings, warm::InnerResult{F}, dev::Device = CPUDevice()) where {F}
+    xw = tr.hasC ? clamp(warm.x, tr.lo[1], tr.hi[1]) : zero(F)
+    yw = tr.hasH ? clamp(warm.y, tr.lo[2], tr.hi[2]) : zero(F)
+    wf = warm.n > 0 && !warm.hfloor
+    zw = SVector(xw, yw, wf ? clamp(warm.u, tr.lo[3], tr.hi[3]) : tr.hi[3] - 1)
+    r  = _solve(tr, tm, s, xw, yw, warm.lnφ, zw, wf, 0, dev, true)     # no fallback: a failed warm start
+    return r.converged ? r : _cold(tr, tm, s, r.iters, dev)             # is retried cold (no recursion)
+end
+
+# --- Cold start: x one below the cap, y at the H2O-H2 reference
+@inline function _cold(tr::InnerTrial{F}, tm, s::Settings, it0, dev::Device) where {F}
+    x0 = tr.hasC ? tr.hi[1] - 1 : zero(F)
+    y0 = tr.hasH ? (tr.deep ? -one(F) : min(tr.yref, tr.ycap - 1)) : zero(F)
+    z0 = SVector(x0, y0, tr.hi[3] - 1)
+    return _solve(tr, tm, s, x0, y0, zero(SVector{N_SPECIES,F}), z0, false, it0, dev, false)
+end
+
+# --- Joint (x, y, u) loop from z0 at lnφ, escalated if φ stalls (full profile; lean: keeps iterating the lagged loop)
+@inline function _fluid(tr::InnerTrial, tm, s::Settings, z0, lnφ, tol, ptol, dev::Device)
+    r = _lagged(tr, tm, clamp.(z0, tr.lo, tr.hi), lnφ, tr.lo, tr.hi, true, s, tol, ptol, _full(dev))
+    r.state == _ESCALATE || return (z = r.z, lnφ = r.lnφ, it = r.it, state = r.state, esc = false)
+    _full(dev) || return (z = r.z, lnφ = r.lnφ, it = r.it, state = _FAILED, esc = false)
+    c = _coupled(tr, tm, r.z, r.lnφ, tr.lo, tr.hi, s, tol, ptol)
+    return (z = c.z, lnφ = c.lnφ, it = r.it + c.it, state = c.state, esc = true)
+end
+
+# --- Pre-step from (x0, y0) with incipient φ from φ0; a fluid from zw at φ0 if wf (warm), else cold
+function _solve(tr::InnerTrial{F}, tm, s::Settings, x0, y0, φ0, zw, wf::Bool, it0, dev::Device, nofb::Bool) where {F}
     tol  = tol_for(s.inner_tol, F)
     ptol = tol_for(s.phi_tol, F)
     lnφ  = zero(SVector{N_SPECIES,F})
-    tr.hasC || tr.hasH || return _finish(tr, tm, SVector{3,F}(0, 0, -Inf), lnφ, false, 0, _CONVERGED, false, false, false)
+    tr.hasC || tr.hasH || return _finish(tr, tm, SVector{3,F}(0, 0, -Inf), lnφ, false, it0, _CONVERGED, false, false, false)
 
-    x0 = tr.hasC ? tr.hi[1] - 1 : zero(F)
-    y0 = tr.hasH ? (tr.deep ? -one(F) : min(tr.yref, tr.ycap - 1)) : zero(F)
+    y0 = tr.hasH ? clamp(y0, tr.lo[2], tr.ycap) : zero(F)
     nz = zero(F)
 
     # Hydrogen against its budget at n = 0 (no x dependence there): excess at a_H2O = 1, or the floor
@@ -461,60 +521,79 @@ function solve_inner(tr::InnerTrial{F}, tm, s::Settings) where {F}
         lo = SVector(tr.lo[1], tr.lo[2], nz)
         r  = _lagged(tr, tm, SVector(x0, tr.lo[2], nz), lnφ, lo, lo .+ SVector(tr.hi[1] - tr.lo[1], 0, 0),
                      false, s, tol, ptol)
-        q  = _phi_fixed(tr, r.z, lnφ, s, ptol)
-        return _finish(tr, tm, r.z, q.lnφ, false, r.it, r.state, false, false, true)
+        q  = _phi_fixed(tr, r.z, φ0, s, ptol)
+        return _finish(tr, tm, r.z, q.lnφ, false, it0 + r.it, r.state, false, false, true)
     end
 
     # No-fluid pre-step: (x, y) at n = 0, y below the water-saturation cap
-    it = 0
+    it = it0
     if !forced
         lo = SVector(tr.lo[1], tr.lo[2], nz)
         hi = SVector(tr.hi[1], tr.hasH ? tr.ycap : nz, nz)
         r  = _lagged(tr, tm, SVector(x0, y0, nz), lnφ, lo, hi, false, s, tol, ptol)   # φ-free at n = 0
-        it = r.it
-        r.state == _CONVERGED || return _from_fallback(tr, tm, s, tol, ptol, it)
+        it += r.it
+        r.state == _CONVERGED || return _fail(tr, tm, s, tol, ptol, it, dev, nofb)
         # φ of the incipient fluid, only for S ≤ 1; unresolved φ matters only near S = 1
-        q  = _phi_fixed(tr, r.z, lnφ, s, ptol)
+        q  = _phi_fixed(tr, r.z, φ0, s, ptol)
         if sum(species(tr, r.z[1], r.z[2], q.lnφ)) <= 1
-            q.ok || return _from_fallback(tr, tm, s, tol, ptol, it)
+            q.ok || return _fail(tr, tm, s, tol, ptol, it, dev, nofb)
             return _finish(tr, tm, r.z, q.lnφ, false, it, _CONVERGED, false, false, false)
         end
         x0, y0, lnφ = r.z[1], r.z[2], q.lnφ
     end
 
-    # Fluid: joint (x, y, u)
-    y0 = tr.hasH ? (forced ? (tr.deep ? zero(F) : tr.yref) : y0) : y0
-    z0 = SVector(x0, y0, tr.hi[3] - 1)
-    r  = _lagged(tr, tm, clamp.(z0, tr.lo, tr.hi), lnφ, tr.lo, tr.hi, true, s, tol, ptol)
-    it += r.it
-    r.state == _CONVERGED && return _finish(tr, tm, r.z, r.lnφ, true, it, _CONVERGED, false, false, false)
-    if r.state == _ESCALATE
-        c  = _coupled(tr, tm, r.z, r.lnφ, tr.lo, tr.hi, s, tol, ptol)
-        it += c.it
-        c.state == _CONVERGED && return _finish(tr, tm, c.z, c.lnφ, true, it, _CONVERGED, true, false, false)
+    # Fluid: joint (x, y, u), warm start first
+    if wf
+        r  = _fluid(tr, tm, s, zw, φ0, tol, ptol, dev)
+        it += r.it
+        r.state == _CONVERGED && return _finish(tr, tm, r.z, r.lnφ, true, it, _CONVERGED, r.esc, false, false)
     end
-    return _from_fallback(tr, tm, s, tol, ptol, it)
+    y0 = tr.hasH ? (forced ? (tr.deep ? zero(F) : tr.yref) : y0) : y0
+    r  = _fluid(tr, tm, s, SVector(x0, y0, tr.hi[3] - 1), lnφ, tol, ptol, dev)
+    it += r.it
+    r.state == _CONVERGED && return _finish(tr, tm, r.z, r.lnφ, true, it, _CONVERGED, r.esc, false, false)
+    return _fail(tr, tm, s, tol, ptol, it, dev, nofb)
 end
 
-function _from_fallback(tr::InnerTrial, tm, s::Settings, tol, ptol, it)
+# --- Main path failed: report it (warm start, retried cold), else fallback or deferral by profile
+@inline function _fail(tr::InnerTrial{F}, tm, s::Settings, tol, ptol, it, dev::Device, nofb::Bool) where {F}
+    nofb || return _from_fallback(tr, tm, s, tol, ptol, it, dev)
+    nan = convert(F, NaN)
+    return _assemble(tr, SVector(nan, nan, nan), SVector{N_SPECIES,F}(ntuple(_ -> nan, Val(N_SPECIES))), false, it,
+                     _FAILED, false, false, false, false)
+end
+
+# --- Nested fallback (full profile), or deferred to the CPU (lean profile, nothing compiled)
+function _from_fallback(tr::InnerTrial, tm, s::Settings, tol, ptol, it, ::CPUDevice)
     r = _fallback(tr, tm, s, tol, ptol)
     return _finish(tr, tm, r.z, r.lnφ, isfinite(r.z[3]), it + r.it, r.state, false, true, false)
 end
 
-# --- Assemble the result (exact derivative step for Dual inputs)
+function _from_fallback(tr::InnerTrial{F}, tm, ::Settings, tol, ptol, it, ::GPUDevice) where {F}
+    nan = convert(F, NaN)
+    return _assemble(tr, SVector(nan, nan, nan), SVector{N_SPECIES,F}(ntuple(_ -> nan, Val(N_SPECIES))), false, it,
+                     _FAILED, false, false, false, true)
+end
+
+# --- Result with the exact derivative step for Dual inputs (not at the floor, where F_H ≠ 0 pins y)
 function _finish(tr::InnerTrial{F}, tm, z, lnφ, fluid::Bool, it, state, escalated, fallback, hfloor) where {F}
-    if !(F <: AbstractFloat) && state == _CONVERGED && (tr.hasC || tr.hasH)
+    if !(F <: AbstractFloat) && state == _CONVERGED && (tr.hasC || tr.hasH) && !hfloor
         zf = fluid ? z : SVector(z[1], z[2], zero(F))
         zf, lnφ = _final_step(tr, tm, zf, lnφ, fluid)
         z = fluid ? zf : SVector(zf[1], zf[2], z[3])
     end
+    return _assemble(tr, z, lnφ, fluid, it, state, escalated, fallback, hfloor, false)
+end
+
+# --- Assemble the result only (no derivative step: nothing of the 10×10 path compiled in)
+function _assemble(tr::InnerTrial{F}, z, lnφ, fluid::Bool, it, state, escalated, fallback, hfloor, deferred) where {F}
     ninf = -convert(F, Inf)
     n    = fluid ? exp(z[3]) : zero(F)
     X0   = species(tr, z[1], z[2], lnφ)
     S    = sum(X0)
     X    = S > 0 ? X0 ./ S : X0                       # normalised: the incipient composition when n = 0
     return InnerResult{F}(tr.hasC ? z[1] : ninf, tr.hasH ? z[2] : ninf, fluid ? z[3] : ninf, n, X, lnφ,
-                          Int32(it), state == _CONVERGED, escalated, fallback, hfloor)
+                          Int32(it), state == _CONVERGED, escalated, fallback, hfloor, deferred)
 end
 
 
@@ -533,3 +612,6 @@ function oxygen_partition(tr::InnerTrial{F}, tm, r::InnerResult) where {F}
             O_fluid     = convert(F, ATOMIC_MASS.O) * r.n * sum(ex .* r.X) + Z,
             O_meltH2    = tr.hasH && !tr.deep ? oxygen(tm.H2_melt, r.y) + Z : Z)
 end
+
+# --- Total excess oxygen held at the inner solution: the oxygen demand D_O [g O / g point]
+@inline oxygen_demand(tr::InnerTrial, tm, r::InnerResult) = sum(values(oxygen_partition(tr, tm, r)))

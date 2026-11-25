@@ -1,3 +1,5 @@
+using ForwardDiff
+using EMBLEM: Composition, Point, SVector
 using EMBLEM: WaterActivity, ln_aw, MeltH2Term, XH2, MeltWaterTerm, solubility, SolidWaterTerm, SolidWaterCurve,
               capacity, hydrogen, oxygen, point_constants, Settings, H2_BASALT, H2_ANDESITE, H2_PERIDOTITE,
               HIRSCHMANN12_H2, SUNYAO26, R_GAS, ATOMIC_MASS, LN10

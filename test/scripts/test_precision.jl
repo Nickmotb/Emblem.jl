@@ -1,3 +1,4 @@
+using EMBLEM: Composition, Point, SVector
 using EMBLEM: zd09, deng20_dV_integral, melt_iron_dV_integral, DENG20_FE12_FIT, DENG20_INTERP,
               point_constants, PointConstants, MeltIronTerm, SolidIronTerm, SolidFeCurve,
               MeltCarbonTerm, SolidCarbonTerm, oxygen, logfO2, Settings,

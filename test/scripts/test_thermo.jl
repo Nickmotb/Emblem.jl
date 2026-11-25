@@ -1,3 +1,5 @@
+using ForwardDiff
+using EMBLEM: N_SPECIES, R_GAS
 using EMBLEM: lnK_formation, logfO2_EMOG, point_constants, PointConstants, gibbs, gibbs_solid,
               GPH_DATA, DIAM_DATA, C2H6_DATA, T_REF, NU_C, NU_H2, NU_O2, ATOMIC_MASS, LN10
 
