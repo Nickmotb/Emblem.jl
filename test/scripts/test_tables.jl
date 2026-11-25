@@ -1,5 +1,6 @@
 using EMBLEM: table_spec, table_sizes, table_arrays, nodes_sb24, nodes_um, grid_P, grid_T, um_P, um_T, table_solid,
-              pack_deep, unpack_deep, pack_um, unpack_um, _write_header, load_tables, list_tables, clear_tables,
+              pack_deep, unpack_deep, pack_um, unpack_um, _write_header, _read_header, _same_axes, generate_tables,
+              load_tables, list_tables, clear_tables,
               solid_record, TableSource, solve_point, water_curve, fe_curve, NAMRecord, N_NAM, NAM_SLOT, Settings,
               Composition, Point, SVector, CPUDevice, GPUDevice, CONVERGED, HARZBURGITE, BASALT
 
@@ -43,7 +44,7 @@ using EMBLEM: table_spec, table_sizes, table_arrays, nodes_sb24, nodes_um, grid_
         end
     end
     for iP in 1:sp.nP, iT in 1:sp.nT, iX in eachindex(sp.X), ia in eachindex(sp.la), iR in eachindex(sp.Ru)
-        um[:, iR, ia, iX, iT, iP] .= pack_um(rec(0.7, 0.3, 0.01 * exp(sp.la[ia])))
+        um[:, iR, ia, iX, iT, iP] .= pack_um(rec(0.7, 0.3, 0.01 * iX * exp(sp.la[ia])))      # X node 1 ume, 2 mbe
         umok[iR, ia, iX, iT, iP] = 1
     end
     _write_header(path, sp, Dict(:fe => nodes_sb24(sp), :water_deep => nodes_sb24(sp), :water_um => nodes_um(sp)))
@@ -62,6 +63,9 @@ using EMBLEM: table_spec, table_sizes, table_arrays, nodes_sb24, nodes_um, grid_
         ru = solid_record(Point(P = um_P(sp)[2], T = um_T(sp)[2], phi = 0.0, Oex = 0.0, C = 0.0, H = 0.0,
                                 solid = harz, melt = bas), ts)
         @test length(ru.um) == length(sp.la) && isapprox(ru.um[end].hyd, 0.01; atol = 1e-8)
+        rx = solid_record(Point(P = um_P(sp)[2], T = um_T(sp)[2], phi = 0.0, Oex = 0.0, C = 0.0, H = 0.0,
+                                solid = table_solid(0.5), melt = bas), ts)
+        @test rx.db === :ume && isapprox(rx.um[end].hyd, 0.01; atol = 1e-8)  # ume nodes only: no mix with mbe
         wc = water_curve(ru, sp.cs.Rsol, sp.cs)
         @test issorted(wc.la) && issorted(wc.lC)
         for (Pp, Tp) in ((3.0, 1500.0), (15.0, 1800.0))
@@ -71,6 +75,21 @@ using EMBLEM: table_spec, table_sizes, table_arrays, nodes_sb24, nodes_um, grid_
             @test a.result.status == CONVERGED && b.result.status == CONVERGED
             @test isapprox(a.result.logfO2, b.result.logfO2; atol = 1e-8)
         end
+    end
+
+    @testset "Header and resume" begin
+        sp2, pr = _read_header(path)
+        @test _same_axes(sp2, sp) && sp2.cs.la == sp.cs.la && sp2.cs.Rsol == sp.cs.Rsol && sp2.cs.um_db === sp.cs.um_db
+        @test pr == Dict(:fe => nodes_sb24(sp), :water_deep => nodes_sb24(sp), :water_um => nodes_um(sp))
+        gen(; kw...) = redirect_stdout(devnull) do
+            generate_tables(; res = (nP = 3, nT = 3, nX = 2), fe = (nR = 6,), water = (na = 3, nRw = 2, nRu = 2),
+                            tag = "synthetic", dir, kw...)
+        end
+        @test gen() == path                                               # complete: nothing to run, no MAGEMin
+        _write_header(path, sp, merge(pr, Dict(:water_um => 1)))          # interrupted water pass
+        @test gen(tables = :fe) == path                                   # progress is per table: fe still complete
+        @test_throws ErrorException gen(res = (nP = 4, nT = 3, nX = 2))   # same tag, other axes: refused
+        _write_header(path, sp, pr)
     end
 
     @testset "List and clear" begin

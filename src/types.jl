@@ -84,7 +84,8 @@ const SP        = (CH4 = 1, H2O = 2, CO2 = 3, H2 = 4, CO = 5, O2 = 6, C2H6 = 7)
 const N_SPECIES = length(SP)
 
 # --- Fluid species masks, in SP order (false = species held at zero)
-const ALL_SPECIES = ntuple(_ -> true, N_SPECIES)
+const ALL_SPECIES     = ntuple(_ -> true, N_SPECIES)
+const DEFAULT_SPECIES = ntuple(i -> i != SP.O2, N_SPECIES)   # O2 off: X_O2 ≤ 1e-10 at mantle fO2 (O2-rich fluids untested)
 
 # --- Stoichiometry, in SP order: ν_C C + ν_H2 H2 + ν_O2 O2 → species
 #                     CH4  H2O  CO2  H2   CO   O2   C2H6
@@ -161,7 +162,7 @@ end
 
 # --- Solver default arguments
 Base.@kwdef struct Settings{F<:AbstractFloat}
-    species::NTuple{N_SPECIES,Bool} = ALL_SPECIES   # active fluid species
+    species::NTuple{N_SPECIES,Bool} = DEFAULT_SPECIES   # active fluid species
     melt_dV::MeltVolumeModel = DENG20_INTERP        # melt oxybarometer volume term
     melt_H2::MeltH2Model     = H2_BASALT            # melt H2 solubility constants
     XCO2_max::F        = 0.5   # melt CO2 mole-fraction ceiling (clamped to [1e-6, 0.95])
@@ -172,12 +173,14 @@ Base.@kwdef struct Settings{F<:AbstractFloat}
     inner_tol::F       = 1e-12 # inner closure residual tolerance (log units)
     phi_tol::F         = 1e-8  # inner ln φ change tolerance
     inner_maxiter::Int = 50    # inner iterations (per loop)
+    phi_lag::Int       = 10    # lagged φ refreshes before escalation (CPU) / acceleration (GPU)
     tr_radius::F       = 2.0   # initial trust radius of the inner Newton [log units]
     tol::F         = 1e-8      # relative O-residual tolerance
     tol_floor::F   = 1e-12     # absolute tolerance floor
     closure_tol::F = 1e-6      # C/H closure tolerance
     maxiter::Int   = 100       # outer fO2 iterations
     outer_step::F  = 10.0      # longest outer Newton step [log10 fO2]
+    f_tol::F       = 1e-8      # outer stop once the predicted Newton step is below this [log10 fO2]
     logfO2_lo::F   = -120.0    # outer bracket, lower end
     logfO2_hi::F   = 40.0      # outer bracket, upper end
     T_floor::F     = 298.15    # K, lowest temperature solved

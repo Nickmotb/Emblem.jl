@@ -36,6 +36,9 @@ Base.@kwdef struct CurveSettings
     R_consistent::Bool           = true                     # false: one pass at Rsol (TOex)
     R_tol::Float64               = 1e-3                     # stop when |ΔR*| is below
     R_maxpass::Int               = 4                        # most solve passes
+    R_skip::Float64              = 0.05                     # no re-solve if the solid water capacity at the
+                                                            # solution's a_H2O changes by less than this value
+                                                            # (below this, assumes MAGEMin output un-changed with oxidation)
 end
 
 

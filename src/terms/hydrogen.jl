@@ -35,7 +35,10 @@ WaterActivity(p::Point, pc::PointConstants, ::Settings) =
 # --- ln a_H2O at (y, f), at most 0
 @inline function ln_aw(t::WaterActivity{F}, y, f) where {F}
     v = t.c + y + convert(F, LN10) * f / 2
-    return primal(v) > 0 ? zero(v) : v                        # at the cap: slope from below
+    # at the cap: slope from below, also within rounding of it
+    pv = primal(v)
+    pv > 8eps(F) * (1 + abs(t.c)) && return zero(v)
+    return pv > 0 ? v - pv : v
 end
 
 

@@ -20,12 +20,19 @@ function _detect_gpu()
     end
     return nothing
 end
-const GPU_BACKEND = _detect_gpu()
 
 @testset "EMBLEM.jl" begin
 
     @testset "Loading" begin
         @test EMBLEM isa Module
+    end
+
+    # JET first, before any GPU package is loaded: with one loaded, JET follows generic broadcasts in the
+    # CPU setup code (fits, table specs) into GPUArrays/KernelAbstractions internals and reports those
+    @static if RUN_JET
+        @testset "JET static analysis" begin
+            JET.test_package(EMBLEM)
+        end
     end
 
     # Skipped (semi-redundant)
@@ -45,16 +52,12 @@ const GPU_BACKEND = _detect_gpu()
     include("scripts/test_solid.jl")
     include("scripts/test_tables.jl")
 
-    if GPU_BACKEND !== nothing
+    gpu = _detect_gpu() # loads the GPU package (after JET)
+    @eval const GPU_BACKEND = $(QuoteNode(gpu))
+    if gpu !== nothing
         include("scripts/test_gpu.jl")
     else
         @info "No working GPU backend found: real-GPU test skipped (CPU device-profile tests ran)"
-    end
-
-    @static if RUN_JET
-        @testset "JET static analysis" begin
-            JET.test_package(EMBLEM)
-        end
     end
 
 end

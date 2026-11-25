@@ -60,7 +60,7 @@ function InnerTrial(p::Point, pc::PointConstants, s::Settings, tm, f)
     t    = pc.lnK[SP.H2O] + ln10 * fF / 2                            # ln(X_H2O/X_H2) of an ideal H2O-H2 fluid
     yref = deep ? zero(F) : convert(F, lnP - (max(t, zero(t)) + log1p(exp(-abs(t)))))
     ycap = deep ? zero(F) : convert(F, -(tm.water.c + ln10 * fF / 2))
-    yhi  = yref + 20                                                 # deep: a_H2O = 1 at y = 0, kept interior
+    yhi  = max(yref, ycap) + 20                                      # dense fluids (ln φ ≫ 0): root above yref; deep: 20
     nmax = NC + NH / 2
     um   = nmax > 0 ? log(nmax) : zero(F)
     lo   = SVector{3,F}(hasC ? xcap - 700 : 0, hasH ? yref - 140 : 0, um - 70)
@@ -133,9 +133,10 @@ end
 end
 
 # --- Residual in w = (x, y, u, ln φ₁…₇)
-struct _Res10{A,B}
+struct _Res10{A,B,D}
     tr::A
     tm::B
+    d0::D                           # ZD09 root density guess (plain; warm volume root)
 end
 
 # --- Split w = (x, y, u, ln φ₁…₇) into its z and ln φ parts
@@ -145,18 +146,31 @@ end
 @inline function (r::_Res10)(w)
     lnφ = _φpart(w)
     FC, FH, S, X = _balances(r.tr, r.tm, w[1], w[2], exp(w[3]), lnφ)
-    lp  = zd09(X ./ S, r.tr.Pbar, r.tr.T).lnφ
+    lp  = zd09(X ./ S, r.tr.Pbar, r.tr.T, r.d0).lnφ
     Rφ  = ntuple(i -> r.tr.on[i] ? lnφ[i] - lp[i] : lnφ[i], Val(N_SPECIES))
     return SVector(promote(FC, FH, log(S), Rφ...)...)
 end
 
-# --- ln φ refreshed at the composition of (x, y); NaN or absent species keep their value
-@inline function _refresh(tr::InnerTrial, z, lnφ)
+# --- ln φ refreshed at the composition of (x, y); NaN or absent species keep their value.
+#     d0: ZD09 root density of the previous refresh (warm volume root), returned updated in d
+@inline function _refresh(tr::InnerTrial, z, lnφ, d0 = nothing)
     X = species(tr, z[1], z[2], lnφ)
     S = sum(X)
-    S > 0 || return lnφ
-    lp = zd09(X ./ S, tr.Pbar, tr.T).lnφ
-    return SVector(ntuple(i -> tr.on[i] && isfinite(lp[i]) ? convert(eltype(lnφ), lp[i]) : lnφ[i], Val(N_SPECIES)))
+    S > 0 || return (lnφ = lnφ, d = _dguess(tr, d0))
+    r  = zd09(X ./ S, tr.Pbar, tr.T, d0)
+    lp = r.lnφ
+    return (lnφ = SVector(ntuple(i -> tr.on[i] && isfinite(lp[i]) ? convert(eltype(lnφ), lp[i]) : lnφ[i], Val(N_SPECIES))),
+            d = r.d)
+end
+
+# --- Density guess as a plain value of the trial's type (NaN: none yet, cold root)
+@inline _dguess(tr::InnerTrial, d0) = d0 === nothing ? primal(convert(typeof(tr.T), NaN)) : d0
+
+# --- Plain ZD09 root density at the current state: the guess every later evaluation of a solve starts from
+@inline function _dstart(tr::InnerTrial, z, lnφ)
+    X = species(tr, primal(z[1]), primal(z[2]), primal.(lnφ))
+    S = sum(X)
+    return S > 0 ? zd09(X ./ S, primal(tr.Pbar), primal(tr.T)).d : primal(convert(typeof(tr.T), NaN))
 end
 
 
@@ -277,9 +291,11 @@ function _lagged(tr::InnerTrial, tm, z::SVector{3,T}, lnφ, lo, hi, fluid::Bool,
     dφ    = lag ? convert(T, Inf) : zero(T)
     dφold = convert(T, Inf)
     stall = 0
+    nref  = 0                                                 # φ refreshes so far
     acc   = false                                             # lean profile: Anderson(1) on φ once stalled
     Gp    = lnφ                                               # previous ZD09 value and residual
     rp    = zero(lnφ)
+    dg    = _dguess(tr, nothing)                              # ZD09 root density of the last refresh (warm root)
     it    = 0
     state = _RUNNING
     while it < s.inner_maxiter
@@ -301,12 +317,16 @@ function _lagged(tr::InnerTrial, tm, z::SVector{3,T}, lnφ, lo, hi, fluid::Bool,
             end
         end
         if lag                                                # lagged φ: one ZD09 refresh
-            G     = _refresh(tr, z, lnφ)
+            q     = _refresh(tr, z, lnφ, dg)
+            G, dg = q.lnφ, q.d
             r     = G .- lnφ
             dφold, dφ = dφ, maximum(abs, r)
             # φ contracting slower than 0.5 per step: the coupled Newton (~10x per step) is cheaper
             stall = (10Fn < 1 && dφ > ptol && dφ > dφold / 2) ? stall + 1 : 0
-            esc && stall >= 2 && (state = _ESCALATE; break)
+            nref += 1
+            # or not converged within available refreshes -> dense fluids stay |F| ~ 1, so it doesn't stall
+            slow  = stall >= 2 || nref >= s.phi_lag
+            esc && slow && (state = _ESCALATE; break)
             # Lean profile instead: Anderson(1), G − θ(G − G_prev), θ from the last two residuals
             new = G
             if acc
@@ -315,7 +335,7 @@ function _lagged(tr::InnerTrial, tm, z::SVector{3,T}, lnφ, lo, hi, fluid::Bool,
                 θ  = dd > 0 ? sum(r .* dr) / dd : zero(dd)
                 new = G .- θ .* (G .- Gp)
             end
-            acc = acc || (!esc && stall >= 2)
+            acc = acc || (!esc && slow)
             Gp, rp = G, r
             lnφ   = new
             R = _Res3(tr, tm, lnφ, fluid)
@@ -328,26 +348,74 @@ function _lagged(tr::InnerTrial, tm, z::SVector{3,T}, lnφ, lo, hi, fluid::Bool,
     return (z = z, lnφ = lnφ, it = it, state = state)
 end
 
-# --- φ of the fluid at fixed potentials (incipient composition when n = 0); damped once it stops contracting
-function _phi_fixed(tr::InnerTrial, z, lnφ, s::Settings, ptol)
+# --- φ of the fluid at fixed potentials (incipient composition when n = 0): fixed point while it contracts.
+#     Dense fluids can stall (H2-rich ⇄ C2H6-rich) --> then Newton (full profile) or Anderson(1) (lean profile)
+function _phi_fixed(tr::InnerTrial, z, lnφ, s::Settings, ptol, dev::Device = CPUDevice())
     tr.deep && return (lnφ = lnφ, ok = true)
     dold = convert(eltype(lnφ), Inf)
-    damp = false
-    for _ in 1:s.inner_maxiter
-        new  = _refresh(tr, z, lnφ)
-        dφ   = maximum(abs, new .- lnφ)
-        damp = damp || dφ >= dold                             # oscillating: average from here on
-        damp && (new = (new .+ lnφ) ./ 2)
+    slow = false
+    Gp, rp = lnφ, zero(lnφ)
+    dg   = _dguess(tr, nothing)                               # warm ZD09 volume root across passes
+    for i in 1:s.inner_maxiter
+        q    = _refresh(tr, z, lnφ, dg)
+        G, dg = q.lnφ, q.d
+        r    = G .- lnφ
+        dφ   = maximum(abs, r)
+        dφ <= ptol && return (lnφ = G, ok = true)
+        slow = slow || dφ >= dold || i > s.phi_lag            # stopped contracting, or contracting too slowly
+        new  = G
+        if slow
+            _full(dev) && return _phi_newton(tr, z, lnφ, s, ptol)
+            dr = r .- rp
+            dd = sum(abs2, dr)
+            θ  = dd > 0 ? sum(r .* dr) / dd : zero(dd)
+            new = G .- θ .* (G .- Gp)
+        end
+        Gp, rp = G, r
         lnφ  = new
-        dφ <= ptol && return (lnφ = lnφ, ok = true)
         dold = dφ
     end
     return (lnφ = lnφ, ok = false)
 end
 
+# --- Residual of the φ fixed point, l − G(l), at fixed (x, y); identity rows for absent species
+struct _PhiRes{A,Z,D}
+    tr::A
+    z::Z
+    d0::D                           # ZD09 root density guess (plain; warm volume root)
+end
+
+@inline function (r::_PhiRes)(l)
+    X  = species(r.tr, r.z[1], r.z[2], l)
+    lp = zd09(X ./ sum(X), r.tr.Pbar, r.tr.T, r.d0).lnφ
+    return SVector(ntuple(i -> r.tr.on[i] ? l[i] - lp[i] : l[i], Val(N_SPECIES)))
+end
+
+# --- Newton on l − G(l) = 0 (7×7, one dual pass through ZD09), backtracking on max |residual|
+function _phi_newton(tr::InnerTrial, z, lnφ::SVector{N,T}, s::Settings, ptol) where {N,T}
+    R    = _PhiRes(tr, z, _dstart(tr, z, lnφ))
+    F, J = _valjac(R, lnφ)
+    for _ in 1:s.inner_maxiter
+        n0 = maximum(abs, F)
+        n0 <= ptol && return (lnφ = lnφ, ok = true)
+        d  = _linsolve(J, F)
+        all(isfinite, d) || break
+        t  = one(T)
+        lt = lnφ - d
+        Ft, Jt = _valjac(R, lt)
+        while !(4maximum(abs, Ft) < (4 - t) * n0) && 64t > 1                 # sufficient decrease, else halve
+            t /= 2
+            lt = lnφ - t * d
+            Ft, Jt = _valjac(R, lt)
+        end
+        lnφ, F, J = lt, Ft, Jt
+    end
+    return (lnφ = lnφ, ok = maximum(abs, F) <= ptol)
+end
+
 # --- Fully coupled Trust-region Newton in w = (z, ln φ)
 function _coupled(tr::InnerTrial, tm, z::SVector{3,T}, lnφ, lo, hi, s::Settings, tol, ptol) where {T}
-    R     = _Res10(tr, tm)
+    R     = _Res10(tr, tm, _dstart(tr, z, lnφ))
     w     = SVector(z..., lnφ...)
     inf   = convert(T, Inf)
     lw    = SVector(lo..., ntuple(_ -> -inf, Val(N_SPECIES))...)
@@ -435,7 +503,7 @@ function _fallback(tr::InnerTrial{F}, tm, s::Settings, tol, ptol) where {F}
     it  = 1
     while !tr.deep && it < FALLBACK_PHI_PASSES
         it += 1
-        new = _refresh(tr, z, lnφ)
+        new = _refresh(tr, z, lnφ).lnφ
         it > 4 && (new = (new .+ lnφ) ./ 2)
         dφ  = maximum(abs, new .- lnφ)
         lnφ = new
@@ -457,7 +525,7 @@ end
 @inline function _final_step(tr::InnerTrial, tm, z, lnφ, fluid::Bool)
     if fluid && !tr.deep
         w = SVector(z..., lnφ...)
-        F, J = _valjac(_Res10(tr, tm), w)
+        F, J = _valjac(_Res10(tr, tm, _dstart(tr, z, lnφ)), w)
         w = w - _linsolve(J, F)
         return _zpart(w), _φpart(w)
     end
@@ -483,7 +551,7 @@ function solve_inner(tr::InnerTrial{F}, tm, s::Settings, warm::InnerResult{F}, d
     yw = tr.hasH ? clamp(warm.y, tr.lo[2], tr.hi[2]) : zero(F)
     wf = warm.n > 0 && !warm.hfloor
     zw = SVector(xw, yw, wf ? clamp(warm.u, tr.lo[3], tr.hi[3]) : tr.hi[3] - 1)
-    r  = _solve(tr, tm, s, xw, yw, warm.lnφ, zw, wf, 0, dev, true)     # no fallback: a failed warm start
+    r  = _solve(tr, tm, s, xw, yw, warm.lnφ, zw, wf, 0, dev, true, wf && warm.escalated)   # no fallback: a failed warm start
     return r.converged ? r : _cold(tr, tm, s, r.iters, dev)             # is retried cold (no recursion)
 end
 
@@ -495,17 +563,25 @@ end
     return _solve(tr, tm, s, x0, y0, zero(SVector{N_SPECIES,F}), z0, false, it0, dev, false)
 end
 
-# --- Joint (x, y, u) loop from z0 at lnφ, escalated if φ stalls (full profile; lean: keeps iterating the lagged loop)
-@inline function _fluid(tr::InnerTrial, tm, s::Settings, z0, lnφ, tol, ptol, dev::Device)
+# --- Joint (x, y, u) loop from z0 at lnφ, escalated if φ stalls (full profile; lean: keeps iterating the lagged loop).
+#     direct: the warm state needed the coupled solve
+@inline function _fluid(tr::InnerTrial, tm, s::Settings, z0, lnφ, tol, ptol, dev::Device, direct::Bool = false)
+    i0 = 0
+    if _full(dev) && direct
+        c = _coupled(tr, tm, clamp.(z0, tr.lo, tr.hi), lnφ, tr.lo, tr.hi, s, tol, ptol)
+        c.state == _CONVERGED && return (z = c.z, lnφ = c.lnφ, it = c.it, state = c.state, esc = true)
+        i0 = c.it
+    end
     r = _lagged(tr, tm, clamp.(z0, tr.lo, tr.hi), lnφ, tr.lo, tr.hi, true, s, tol, ptol, _full(dev))
-    r.state == _ESCALATE || return (z = r.z, lnφ = r.lnφ, it = r.it, state = r.state, esc = false)
-    _full(dev) || return (z = r.z, lnφ = r.lnφ, it = r.it, state = _FAILED, esc = false)
+    r.state == _ESCALATE || return (z = r.z, lnφ = r.lnφ, it = i0 + r.it, state = r.state, esc = false)
+    _full(dev) || return (z = r.z, lnφ = r.lnφ, it = i0 + r.it, state = _FAILED, esc = false)
     c = _coupled(tr, tm, r.z, r.lnφ, tr.lo, tr.hi, s, tol, ptol)
-    return (z = c.z, lnφ = c.lnφ, it = r.it + c.it, state = c.state, esc = true)
+    return (z = c.z, lnφ = c.lnφ, it = i0 + r.it + c.it, state = c.state, esc = true)
 end
 
 # --- Pre-step from (x0, y0) with incipient φ from φ0; a fluid from zw at φ0 if wf (warm), else cold
-function _solve(tr::InnerTrial{F}, tm, s::Settings, x0, y0, φ0, zw, wf::Bool, it0, dev::Device, nofb::Bool) where {F}
+function _solve(tr::InnerTrial{F}, tm, s::Settings, x0, y0, φ0, zw, wf::Bool, it0, dev::Device, nofb::Bool,
+                we::Bool = false) where {F}
     tol  = tol_for(s.inner_tol, F)
     ptol = tol_for(s.phi_tol, F)
     lnφ  = zero(SVector{N_SPECIES,F})
@@ -521,7 +597,7 @@ function _solve(tr::InnerTrial{F}, tm, s::Settings, x0, y0, φ0, zw, wf::Bool, i
         lo = SVector(tr.lo[1], tr.lo[2], nz)
         r  = _lagged(tr, tm, SVector(x0, tr.lo[2], nz), lnφ, lo, lo .+ SVector(tr.hi[1] - tr.lo[1], 0, 0),
                      false, s, tol, ptol)
-        q  = _phi_fixed(tr, r.z, φ0, s, ptol)
+        q  = _phi_fixed(tr, r.z, φ0, s, ptol, dev)
         return _finish(tr, tm, r.z, q.lnφ, false, it0 + r.it, r.state, false, false, true)
     end
 
@@ -534,7 +610,7 @@ function _solve(tr::InnerTrial{F}, tm, s::Settings, x0, y0, φ0, zw, wf::Bool, i
         it += r.it
         r.state == _CONVERGED || return _fail(tr, tm, s, tol, ptol, it, dev, nofb)
         # φ of the incipient fluid, only for S ≤ 1; unresolved φ matters only near S = 1
-        q  = _phi_fixed(tr, r.z, φ0, s, ptol)
+        q  = _phi_fixed(tr, r.z, φ0, s, ptol, dev)
         if sum(species(tr, r.z[1], r.z[2], q.lnφ)) <= 1
             q.ok || return _fail(tr, tm, s, tol, ptol, it, dev, nofb)
             return _finish(tr, tm, r.z, q.lnφ, false, it, _CONVERGED, false, false, false)
@@ -544,7 +620,7 @@ function _solve(tr::InnerTrial{F}, tm, s::Settings, x0, y0, φ0, zw, wf::Bool, i
 
     # Fluid: joint (x, y, u), warm start first
     if wf
-        r  = _fluid(tr, tm, s, zw, φ0, tol, ptol, dev)
+        r  = _fluid(tr, tm, s, zw, φ0, tol, ptol, dev, we)
         it += r.it
         r.state == _CONVERGED && return _finish(tr, tm, r.z, r.lnφ, true, it, _CONVERGED, r.esc, false, false)
     end

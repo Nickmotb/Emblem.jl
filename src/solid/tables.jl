@@ -115,7 +115,7 @@ function table_sizes(sp::TableSpec)
 end
 
 # --- Rough wall time [s]: ~1 ms per sb24 and ~2 ms per buffered minimization on 8 threads
-_est_time(n_sb24, n_um) = (1e-3n_sb24 + 2e-3n_um) * 8 / max(Threads.nthreads(), 1)
+_est_time(n_sb24, n_um) = (1.4e-3n_sb24 + 2.2e-3n_um) * 8 / max(Threads.nthreads(), 1)   # measured, M3 8 threads
 
 function _human(b)
     for (u, s) in ((1e9, "GB"), (1e6, "MB"), (1e3, "kB"))
@@ -153,7 +153,8 @@ function _read_header(path)
     d["format"] == TABLE_FORMAT || error("table set at $path has format $(d["format"]), this EMBLEM reads $TABLE_FORMAT")
     set(f) = (T = fieldtype(CurveSettings, f); v = d["settings"][string(f)];
               T === Symbol ? Symbol(v) : T <: Tuple ? T(Tuple(v)) : convert(T, v))
-    cs = CurveSettings(; (f => set(f) for f in fieldnames(CurveSettings))...)
+    # settings added after the set was written take their defaults
+    cs = CurveSettings(; (f => set(f) for f in fieldnames(CurveSettings) if haskey(d["settings"], string(f)))...)
     sp = TableSpec(Tuple(Tuple(Float64.(s)) for s in d["sectors"]), d["nP"], d["nT"], Float64.(d["X"]),
                    Float64.(d["R"]), Float64.(d["Rw"]), Float64.(d["la"]), Float64.(d["Ru"]), Tuple(Float64.(d["um"])), cs)
     progress = Dict(Symbol(k) => Int(v) for (k, v) in d["progress"])
@@ -381,11 +382,23 @@ end
 
 _sector(sp::TableSpec, P) = P < sp.sectors[2][1] ? 1 : P < sp.sectors[3][1] ? 2 : 3
 
-# --- Buffered records along the activity nodes at Fe³⁺/ΣFe R (UM grid; linear in P, T, X, Ru)
-function table_um(ts::TableSet, P, T, pb, R)
+# --- X nodes whose buffered records ran on database db (a contiguous range: the db rule is monotone in X)
+function _um_xrange(sp::TableSpec, db::Symbol)
+    cs = sp.cs
+    on(x) = (cs.um_db === :auto ? (x >= cs.pmbe ? :mbe : :ume) : cs.um_db) === db
+    lo = findfirst(on, sp.X)
+    lo === nothing && throw(ArgumentError("table set has no buffered records on :$db"))
+    return lo, findlast(on, sp.X)::Int
+end
+
+# --- Buffered records along the activity nodes at Fe³⁺/ΣFe R (UM grid; linear in P, T, X, Ru).
+#     X only between nodes of the point's own database: the ume/mbe switch stays sharp, as in live mode
+function table_um(ts::TableSet, P, T, db::Symbol, pb, R)
     sp = ts.spec
     iP, tP = _uaxis(P, sp.um[1], sp.um[2], sp.nP); iT, tT = _uaxis(T, sp.um[3], sp.um[4], sp.nT)
-    iX, tX = _vaxis(pb, sp.X); iR, tR = _vaxis(clamp(R, 0.0, 1.0), sp.Ru)
+    x0, x1 = _um_xrange(sp, db)
+    iX, tX = x0 == x1 ? (x0, 0.0) : (i = _vaxis(pb, view(sp.X, x0:x1)); (x0 + i[1] - 1, i[2]))
+    iR, tR = _vaxis(clamp(R, 0.0, 1.0), sp.Ru)
     return map(eachindex(sp.la)) do ia
         v = zeros(N_UMREC)
         for (r, wr) in ((0, 1 - tR), (1, tR)), (a, wa) in ((0, 1 - tX), (1, tX)),
@@ -424,7 +437,7 @@ function solid_record(p::Point, ts::TableSet)
         end
     end
     scan = FeScan(copy(sp.R), [excess_O(sb24_bulk(p.solid, R), R) for R in sp.R], f, m, metal_floor(p.solid), q)
-    um   = deep_weight(db, P, cs) < 1 ? table_um(ts, P, T, pb, cs.Rsol) : NAMRecord[]
+    um   = deep_weight(db, P, cs) < 1 ? table_um(ts, P, T, db, pb, cs.Rsol) : NAMRecord[]
     return SolidRecord(P, T, scan, copy(sp.Rw), unpack_deep.(deep), db, pb, isempty(um) ? Float64[] : copy(sp.la),
                        um, cs.Rsol)
 end
@@ -434,5 +447,5 @@ function um_refresh(rec::SolidRecord, p::Point, R, ts::TableSet)
     isempty(rec.um) && return rec
     Ru = clamp(R, 0.0, 1.0)
     return SolidRecord(rec.P, rec.T, rec.scan, rec.deepR, rec.deep, rec.db, rec.p, rec.la,
-                       table_um(ts, rec.P, rec.T, rec.p, Ru), Ru)
+                       table_um(ts, rec.P, rec.T, rec.db, rec.p, Ru), Ru)
 end

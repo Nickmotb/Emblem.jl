@@ -2,7 +2,16 @@ using EMBLEM: fh2o_ps94, bw93_V, mu_h2o, g_ko, ln_ah2o, msh_min, nam_laws, NAM_F
               sb24_bulk, um_bulk, excess_O, metal_floor, rasinh_space, isotonic, basalt_fraction, um_database,
               CurveSettings, NAMRecord, FeScan, SolidRecord, N_NAM, NAM_SLOT, fe_curve, water_curve, water_pt,
               deep_capacity, solid_R, point_terms, point_constants, solve_fO2, Settings, Composition, Point, SVector,
-              CPUDevice, GPUDevice, CONVERGED, HARZBURGITE, BASALT, OX, MAGEMIN_MASS
+              CPUDevice, GPUDevice, CONVERGED, HARZBURGITE, BASALT, OX, MAGEMIN_MASS, RecordSource, solve_point
+
+# --- Fixed synthetic record as a record source (refresh keeps it: the R dependence is in its deep records)
+struct _FixedSource <: RecordSource
+    rec::SolidRecord
+    cs::CurveSettings
+end
+EMBLEM.settings(src::_FixedSource) = src.cs
+EMBLEM.record(::Point, src::_FixedSource) = src.rec
+EMBLEM.refresh(rec::SolidRecord, ::Point, R, ::_FixedSource) = rec
 
 @testset "Solid curves" begin
 
@@ -61,5 +70,34 @@ using EMBLEM: fh2o_ps94, bw93_V, mu_h2o, g_ko, ln_ah2o, msh_min, nam_laws, NAM_F
             R = solid_R(r.scan, tm.iron_solid, a.result.logfO2)
             @test -2 <= R <= 1
         end
+    end
+
+    @testset "R-consistency passes and their skip" begin
+        p  = Point(P = 15.0, T = 1800.0, phi = 0.0, Oex = 2e-3, C = 1e-3, H = 2e-2, solid = harz, melt = bas)
+        r  = rec(15.0, 1800.0)
+        go(skip) = solve_point(p, _FixedSource(r, CurveSettings(R_skip = skip)))
+        full, none = go(0.0), go(Inf)
+        @test full.result.status == none.result.status == CONVERGED
+        @test full.R != cs.Rsol && none.R == cs.Rsol                     # re-solved at R* / pass 1 kept
+        pc = point_constants(1e4 * p.P, p.T)
+        one = solve_fO2(p, pc, Settings(), point_terms(p, pc, Settings(), fe_curve(r.scan), water_curve(r, cs.Rsol, cs)))
+        @test none.result.logfO2 == one.result.logfO2
+    end
+
+    # A cell at the next time step: seeded with its previous solution, same root as a cold solve, fewer trials
+    @testset "Seeded EMBLEM call" begin
+        src  = _FixedSource(rec(15.0, 1800.0), CurveSettings())
+        pt(P, T, H) = Point(P = P, T = T, phi = 0.0, Oex = 2e-3, C = 1e-3, H = H, solid = harz, melt = bas)
+        prev = solve_point(pt(15.0, 1800.0, 2e-2), src)
+        @test prev.result.status == CONVERGED
+        for q in (pt(15.0, 1800.0, 2e-2), pt(15.1, 1805.0, 2.02e-2))     # same cell; moved by one step
+            cold = solve_point(q, src)
+            warm = solve_point(q, src, Settings(), CPUDevice(), prev)
+            @test warm.result.status == CONVERGED
+            @test isapprox(warm.result.logfO2, cold.result.logfO2; atol = 1e-6)
+            @test warm.result.iters <= cold.result.iters
+        end
+        bad  = merge(prev, (result = EMBLEM.Result{Float64}(),))        # failed previous step: cold solve
+        @test solve_point(pt(15.0, 1800.0, 2e-2), src, Settings(), CPUDevice(), bad).result.logfO2 ≈ prev.result.logfO2
     end
 end

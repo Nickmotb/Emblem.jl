@@ -28,7 +28,7 @@ using EMBLEM: solve_fO2, resolve_deferred, solve_inner, oxygen_demand, point_ter
             a = solve_fO2(p, pc, s, tm, CPUDevice())
             b = solve_fO2(p, pc, s, tm, GPUDevice())
             @test a.result.status == b.result.status == CONVERGED
-            @test isapprox(a.result.logfO2, b.result.logfO2; atol = 1e-10)
+            @test isapprox(a.result.logfO2, b.result.logfO2; atol = 1e-8)     # φ closed to phi_tol by different paths
             @test isapprox(b.result.logfO2, f; atol = 1e-6)
         end
         p, pc, tm, _ = plant(; f_rel = -1.0)

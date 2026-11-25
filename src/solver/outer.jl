@@ -10,7 +10,7 @@ struct OuterTag end
 # ======================================================================================================
 
 # --- Root of an increasing g on [lo, hi]; g(x, st) -> (value, slope, st).
-function _bnewton(g::G, st, lo::T, hi::T, x0::T, atol, xtol, maxit::Int, hstep, newton::Bool) where {G,T}
+function _bnewton(g::G, st, lo::T, hi::T, x0::T, atol, xtol, maxit::Int, hstep, newton::Bool, ftol = zero(T)) where {G,T}
     x = clamp(x0, lo, hi)
     Fx, dF, st = g(x, st)
     it    = 1
@@ -42,11 +42,19 @@ function _bnewton(g::G, st, lo::T, hi::T, x0::T, atol, xtol, maxit::Int, hstep, 
             isfinite(sc) && sc > 0 && (sl = sc)
         end
         xn = x - Fx / sl
-        ok = newton && isfinite(xn) && lo < xn < hi && abs(xn - x) <= hstep && 2abs(xn - x) <= abs(dx2)
+        # Converged in x: the next Newton step is below ftol, in the fast regime (|F| fell 10x on the last step)
+        newton && it > 1 && abs(xn - x) <= ftol && 10abs(Fx) < abs(Fp) && (conv = true; break)
+        both = haslo && hashi
+        # No bracket and the last step cut |F| by less than 4x (Newton creeping up an exponential-like demand):
+        # double the step to reach the bracket sooner
+        !both && newton && it > 1 && signbit(Fx) == signbit(Fp) && 4abs(Fx) > abs(Fp) && (xn = x + 2(xn - x))
+        ok = newton && isfinite(xn) && lo < xn < hi && abs(xn - x) <= hstep && (!both || 2abs(xn - x) <= abs(dx2))
         if !ok
-            if haslo && hashi                                   # Illinois; bisection if Newton stalled
+            if both                                             # Illinois; bisection if Newton stalled
                 xn = newton ? (lo + hi) / 2 : (lo * fhi - hi * flo) / (fhi - flo)
                 (isfinite(xn) && lo < xn < hi) || (xn = (lo + hi) / 2)
+            elseif newton && isfinite(xn) && sl > 0             # no bracket yet: Newton, capped at hstep
+                xn = clamp(x + clamp(xn - x, -hstep, hstep), lo, hi)
             elseif hashi                                        # lower end unevaluated: step down
                 xn = hi - lo <= hstep ? lo : hi - hstep
             else                                                # upper end unevaluated: step up
@@ -111,7 +119,8 @@ function (g::_OuterG)(f, st)
     tr = InnerTrial(g.p, g.pc, g.s, g.tm, f)
     r  = g.warm && st.warm ? solve_inner(tr, g.tm, g.s, st.r, g.dev) : solve_inner(tr, g.tm, g.s, g.dev)
     st = (r = r, warm = true, iters = st.iters + r.iters)
-    r.deferred && return oftype(f, NaN), oftype(f, NaN), st              # NaN ends _bnewton: DEFERRED
+    # Inner not closed (or deferred): NaN, _bnewton backs off towards the last good trial
+    (r.deferred || !r.converged) && return oftype(f, NaN), oftype(f, NaN), st
     D, dD = _demand_slope(g, f, r)
     return D - g.Oex, dD, st
 end
@@ -139,6 +148,18 @@ end
 @inline _keep_value(z::SVector{N,D}, zs::SVector{N,D}) where {N,D} =
     SVector(ntuple(i -> D(ForwardDiff.value(z[i]), ForwardDiff.partials(zs[i])), Val(N)))
 
+# --- Start of the outer solve: cold from the iron-only root, or warm from a previous converged solve
+function _start(::Nothing, si, mi, Oex, pc, lo, hi, atol, xtol, s, hstep, ::Type{T}) where {T}
+    ri = _bnewton(_IronG(si, mi, Oex), nothing, lo, hi, convert(T, pc.logfO2_EMOG), atol, xtol, s.maxiter, hstep, true)
+    return ri.converged ? ri.x : convert(T, pc.logfO2_EMOG), (r = _blank(T), warm = false, iters = Int32(0))
+end
+
+function _start(from, si, mi, Oex, pc, lo, hi, atol, xtol, s, hstep, ::Type{T}) where {T}
+    ok = from.result.status == CONVERGED
+    ok || return _start(nothing, si, mi, Oex, pc, lo, hi, atol, xtol, s, hstep, T)
+    return convert(T, from.result.logfO2), (r = from.inner, warm = true, iters = Int32(0))
+end
+
 # --- Placeholder inner result (no warm start yet)
 function _blank(::Type{T}) where {T}
     z = zero(T)
@@ -160,6 +181,15 @@ solve_fO2(p::Point, pc::PointConstants, s::Settings, tm, dev::Device = CPUDevice
     _solve_fO2(p, pc, s, tm, true, true, dev)
 
 """
+    solve_fO2(p, pc, s, tm, dev, from)
+
+As `solve_fO2(p, pc, s, tm, dev)`, restarted from `from`, a converged solve of the same point with other terms
+(the R-consistency passes: same point, rebuilt water curve). Starts at its root with its inner state.
+"""
+solve_fO2(p::Point, pc::PointConstants, s::Settings, tm, dev::Device, from) =
+    _solve_fO2(p, pc, s, tm, true, true, dev, from)
+
+"""
     resolve_deferred(o, p::Point, pc::PointConstants, s::Settings, tm)
 
 `o` (from `solve_fO2`), or the full CPU solve of the point if `o` was `DEFERRED` by the GPU profile.
@@ -167,7 +197,8 @@ solve_fO2(p::Point, pc::PointConstants, s::Settings, tm, dev::Device = CPUDevice
 resolve_deferred(o, p::Point, pc::PointConstants, s::Settings, tm) =
     o.result.status == DEFERRED ? solve_fO2(p, pc, s, tm, CPUDevice()) : o
 
-function _solve_fO2(p::Point, pc::PointConstants, s::Settings, tm, newton::Bool, warm::Bool, dev::Device = CPUDevice())
+function _solve_fO2(p::Point, pc::PointConstants, s::Settings, tm, newton::Bool, warm::Bool, dev::Device = CPUDevice(),
+                    from = nothing)
     T    = float_type(p.P, p.Oex, pc.lnK[1])
     Oex  = convert(T, p.Oex)
     si, mi = tm.iron_solid, tm.iron_melt
@@ -178,13 +209,11 @@ function _solve_fO2(p::Point, pc::PointConstants, s::Settings, tm, newton::Bool,
     lo, hi = convert(T, s.logfO2_lo), convert(T, s.logfO2_hi)
     hstep  = convert(T, s.outer_step)
 
-    # Start: iron terms alone; EMOG when iron cannot hold the budget
-    ri = _bnewton(_IronG(si, mi, Oex), nothing, lo, hi, convert(T, pc.logfO2_EMOG), atol, xtol, s.maxiter, hstep, true)
-    f0 = ri.converged ? ri.x : convert(T, pc.logfO2_EMOG)
+    # Start: a previous solve of the point (warm), else the iron terms alone; EMOG when iron cannot hold the budget
+    f0, st = _start(from, si, mi, Oex, pc, lo, hi, atol, xtol, s, hstep, T)
 
     g  = _OuterG(p, pc, s, tm, Oex, warm, dev)
-    st = (r = _blank(T), warm = false, iters = Int32(0))
-    o  = _bnewton(g, st, lo, hi, f0, atol, xtol, s.maxiter, hstep, newton)
+    o  = _bnewton(g, st, lo, hi, f0, atol, xtol, s.maxiter, hstep, newton, tol_for(s.f_tol, T))
     f, r, iters = o.x, o.st.r, o.st.iters
 
     # Dual inputs: one exact Newton step, df/dp = −∂F/∂p / F′ (exact F and F′), and the inner state there
@@ -202,7 +231,7 @@ function _solve_fO2(p::Point, pc::PointConstants, s::Settings, tm, newton::Bool,
     closed = r.converged && !r.hfloor && (!tr.hasC || abs(FC) <= ctol) && (!tr.hasH || abs(FH) <= ctol) &&
              (r.n == 0 || abs(log(S)) <= ctol)
     status = r.deferred     ? DEFERRED :
-             !o.converged   ? (o.it >= s.maxiter ? MAXITER_REACHED : BRACKET_FAILED) :
+             !o.converged   ? (o.it >= s.maxiter ? MAXITER_REACHED : isfinite(o.F) ? BRACKET_FAILED : CLOSURE_FAILED) :
              closed         ? CONVERGED : CLOSURE_FAILED
     O = oxygen_partition(tr, tm, r)
     res = Result{T}(status, Int32(o.it), f, O.O_solid, O.O_melt, O.O_meltCO2, O.O_carbonate, O.O_fluid, O.O_meltH2)

@@ -36,9 +36,11 @@ function dense_solve(A::AbstractMatrix, b::AbstractVector)
     for k in 1:n
         p = k - 1 + argmax(abs.(M[k:n, k]))
         p != k && (M[[k, p], :] = M[[p, k], :])
-        for i in k+1:n
-            l = M[i, k] / M[k, k]
-            M[i, k:end] .-= l .* M[k, k:end]
+        for i in k+1:n                                      # explicit loop: a broadcast on views sends JET
+            l = M[i, k] / M[k, k]                           # into GPUArrays when a GPU package is loaded
+            for j in k:n+1
+                M[i, j] -= l * M[k, j]
+            end
         end
     end
     x = similar(b, promote_type(eltype(A), eltype(b)), n)
