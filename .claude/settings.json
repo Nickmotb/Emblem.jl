@@ -63,11 +63,22 @@
       "Bash(sysctl -n machdep.cpu.brand_string hw.perflevel0.physicalcpu hw.perflevel1.physicalcpu hw.memsize)",
       "Bash(system_profiler SPDisplaysDataType)",
       "Bash(awk 'NR>1 && \\($4>1000 || $5>1000\\) {print}' data/pointwise.dat)",
-      "Bash(awk 'NR>1 && $7==0 {print}' data/pointwise.dat)"
+      "Bash(awk 'NR>1 && $7==0 {print}' data/pointwise.dat)",
+      "Bash(cd /Users/nmotb/Desktop/EMBLEM; sed -n '/\\\\[compat\\\\]/,$p' Project.toml; cat test/Project.toml)",
+      "Bash(cd /Users/nmotb/Desktop/EMBLEM; sed -n '/^function Base.show\\(io::IO, ::MIME\"text\\\\/plain\", o::Outputs\\)/,/^end/p' src/outputs.jl | head -30; grep -n \"function Base.show\" src/outputs.jl)",
+      "Bash(grep -v \":0$\")",
+      "Bash(grep -vE \"\\\\.\\(pdf|aux|log|out|toc|synctex.*\\)$\")",
+      "Bash(grep -E '[<>:\"|?*\\\\\\\\]| $|\\\\.$')",
+      "Bash(awk -F/ '{print $NF}')",
+      "Bash(grep -iE '^\\(con|prn|aux|nul|com[0-9]|lpt[0-9]\\)\\(\\\\.|$\\)')",
+      "Bash(git mv *)",
+      "Bash(lualatex -interaction=nonstopmode SolverStructure.tex)"
     ],
     "additionalDirectories": [
       "/Users/nmotb/Desktop/EMBLEM/test/scripts",
-      "/Users/nmotb/Desktop/EMBLEM/DevLog/SolverStructure"
+      "/Users/nmotb/Desktop/EMBLEM/DevLog/SolverStructure",
+      "/Users/nmotb/Desktop/EMBLEM",
+      "/Users/nmotb/Desktop/EMBLEM/src"
     ]
   }
 }

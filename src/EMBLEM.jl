@@ -1,5 +1,5 @@
 # Excess-oxygen Mass Balance and Local Equilibrium Model (EMBLEM)
-module EMBLEM
+module Emblem
 
 # === Dependencies
 using StaticArrays
@@ -34,6 +34,7 @@ export solve_point, solve_points, solve_points!, PointState, outputs, Point, Com
        Status, NOT_SOLVED, CONVERGED, BRACKET_FAILED, MAXITER_REACHED, CLOSURE_FAILED, DEFERRED, OVER_BUDGET,
        UNDER_BUDGET
 
-# === Exports
+# === Precompile workload (last: everything above defined)
+include("precompile.jl")
 
-end # module EMBLEM
+end # module Emblem

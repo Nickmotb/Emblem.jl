@@ -1,5 +1,5 @@
 # Synthetic table set and reproducible points shared by the bulk tests.
-using EMBLEM: table_spec, table_arrays, nodes_sb24, nodes_um, grid_P, _write_header, load_tables, pack_deep, pack_um,
+using Emblem: table_spec, table_arrays, nodes_sb24, nodes_um, grid_P, _write_header, load_tables, pack_deep, pack_um,
               NAMRecord, N_NAM, NAM_SLOT, SVector, Point, Composition, BASALT, table_solid
 
 function synthetic_set(dir)
@@ -49,20 +49,20 @@ same(a, b) = all(isequal(getfield(a, k), getfield(b, k)) for k in fieldnames(typ
 #     CPU re-solves; returns (out, batch)
 function host_bulk(pts, src, s, ::Type{T}; state = nothing) where {T}
     sp, n = src.ts.spec, length(pts)
-    nodes = EMBLEM.csat_nodes(sp); sT = EMBLEM._to(T, s)
-    hb  = EMBLEM.GPUBatch(T, Float64, sT, sp, n); ws = EMBLEM.workspace(src); errs = EMBLEM._BulkErrors()
-    out = Vector{typeof(EMBLEM.Result{Float64}(s))}(undef, n)
-    foreach(k -> EMBLEM._stage_slot!(hb, k, ws, k, out, state, pts, src, s, errs, nodes), 1:n)
+    nodes = Emblem.csat_nodes(sp); sT = Emblem._to(T, s)
+    hb  = Emblem.GPUBatch(T, Float64, sT, sp, n); ws = Emblem.workspace(src); errs = Emblem._BulkErrors()
+    out = Vector{typeof(Emblem.Result{Float64}(s))}(undef, n)
+    foreach(k -> Emblem._stage_slot!(hb, k, ws, k, out, state, pts, src, s, errs, nodes), 1:n)
     Rax, RC = T.(sp.R), T.(nodes)
     for k in 1:n
         hb.ok[k] || continue
-        hb.res[k], hb.inn[k] = EMBLEM._slot_solve(k, hb.pts, hb.pcs, sT, hb.seedr, hb.seedi, hb.W, hb.Fv, hb.M, hb.wfl,
+        hb.res[k], hb.inn[k] = Emblem._slot_solve(k, hb.pts, hb.pcs, sT, hb.seedr, hb.seedi, hb.W, hb.Fv, hb.M, hb.wfl,
                                                   hb.qfm, hb.LA, hb.LC, hb.nw, Rax, RC, hb.CT)
     end
     for k in 1:n
         hb.ok[k] || continue
-        EMBLEM._cpu_redo(hb.res[k].status) ? EMBLEM._bulk_point!(out, state, ws, pts, k, src, s, EMBLEM.CPUDevice(), errs) :
-                                             EMBLEM._write_slot!(out, state, hb, k)
+        Emblem._cpu_redo(hb.res[k].status) ? Emblem._bulk_point!(out, state, ws, pts, k, src, s, Emblem.CPUDevice(), errs) :
+                                             Emblem._write_slot!(out, state, hb, k, s.extras)
     end
     return out, hb
 end

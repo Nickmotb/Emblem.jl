@@ -1,6 +1,6 @@
 using ForwardDiff
-using EMBLEM: SVector
-using EMBLEM: zd09, SP, N_SPECIES, R_GAS
+using Emblem: SVector
+using Emblem: zd09, SP, N_SPECIES, R_GAS
 
 @testset "ZD09" begin
 

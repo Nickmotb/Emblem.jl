@@ -19,6 +19,10 @@ LiveSource() = LiveSource(CurveSettings())
     TableSource(ts::TableSet)
 
 Records interpolated from a loaded table set; assembly uses the settings the set was generated with.
+
+Domain: the set's P-T sectors (default 1e-4–7 GPa at 500–2000 K, 7–25 and 25–135 GPa at 700–4000 K; the buffered
+records up to 10 GPa at 500–2000 K). Outside it the records are taken at the grid's edge and the point is still
+solved; `outputs(p, sol).out_of_grid` (or the extra `:out_of_grid`) flags it. Such points fail more often.
 """
 struct TableSource <: RecordSource
     ts::TableSet                    # loaded table set
@@ -104,9 +108,14 @@ function _R_passes(ws, p::Point, src::RecordSource, s::Settings, dev::Device, cs
         R, rec, wc, tm = st.R, st.rec, st.wc, st.tm
         o = solve_fO2(p, pc, s, tm, dev, o)                          # warm: from the previous pass's root
     end
-    o = merge(o, (result = _csat_at_root(ws, p, src, cs, rec, tm, o.result),))
-    return merge(o, (curves = (fe = fe, water = wc), record = rec, R = R))
+    oog = _out_of_grid(src, rec)
+    r   = _set_extra(_csat_at_root(ws, p, src, cs, rec, tm, o.result), s.extras, Extra{:out_of_grid}(), oog)
+    return merge(o, (result = r, curves = (fe = fe, water = wc), record = rec, R = R, out_of_grid = oog))
 end
+
+# --- (P, T) outside the table grid (records at its edge); live and custom sources compute at the point itself
+_out_of_grid(::RecordSource, rec::SolidRecord) = false
+_out_of_grid(src::TableSource, rec::SolidRecord) = out_of_grid(src.ts.spec, rec)
 
 # --- Result with the solid water solubility (a_H2O = 1) at the solid's Fe³⁺/ΣFe at the root, not at the R the
 #     water curve was built at (the curve's capacity barely moves the root, the ceiling can move a lot)

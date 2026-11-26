@@ -1,6 +1,6 @@
 using ForwardDiff
-using EMBLEM: Composition, Point, SVector
-using EMBLEM: MeltCarbonTerm, SolidCarbonTerm, XCO2, carbon, carbonate, carbonate_share, aCcap, oxygen,
+using Emblem: Composition, Point, SVector
+using Emblem: MeltCarbonTerm, SolidCarbonTerm, XCO2, carbon, carbonate, carbonate_share, aCcap, oxygen,
               softcap, logistic, point_constants, Settings, ATOMIC_MASS, LN10
 
 @testset "Carbon terms" begin

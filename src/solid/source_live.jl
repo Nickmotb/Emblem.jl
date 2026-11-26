@@ -11,14 +11,14 @@ const MAGEMIN_ID = Base.PkgId(Base.UUID("e5d170eb-415a-4524-987b-12f1bce1ddab"),
 
 # --- Load MAGEMin_C (and so the extension) if it is installed but not loaded yet
 function _load_magemin()
-    Base.get_extension(@__MODULE__, :EMBLEMMAGEMinExt) === nothing || return nothing
+    Base.get_extension(@__MODULE__, :EmblemMAGEMinExt) === nothing || return nothing
     try
         Base.require(MAGEMIN_ID)
     catch err
         err isa ArgumentError || rethrow()
         error("live solid curves need MAGEMin_C: install it with `] add MAGEMin_C` (≥ 2.4)")
     end
-    Base.get_extension(@__MODULE__, :EMBLEMMAGEMinExt) === nothing &&
+    Base.get_extension(@__MODULE__, :EmblemMAGEMinExt) === nothing &&
         error("MAGEMin_C loaded but the EMBLEM extension did not: check the MAGEMin_C version (≥ 2.4)")
     return nothing
 end

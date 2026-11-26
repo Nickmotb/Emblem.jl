@@ -1,4 +1,4 @@
-name = "EMBLEM"
+name = "Emblem"
 uuid = "e49deed7-5017-4b50-b5cc-fd2763974161"
 version = "0.1.0-DEV"
 authors = ["Nickolas Moccetti Bardi <99484637+Nickmotb@users.noreply.github.com>"]
@@ -7,6 +7,7 @@ authors = ["Nickolas Moccetti Bardi <99484637+Nickmotb@users.noreply.github.com>
 Adapt = "79e6a3ab-5dfb-504d-930d-738a2a938a0e"
 ForwardDiff = "f6369f11-7733-5829-9624-2563aa707210"
 Mmap = "a63ad114-7e13-5084-954f-fe012c677804"
+PrecompileTools = "aea7be01-6a6a-4083-8856-8a6e6704d82a"
 StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
 TOML = "fa267f1f-6049-4f14-aa54-33bafae1ed76"
 
@@ -15,13 +16,16 @@ KernelAbstractions = "63c18a36-062a-441e-b654-da1e3ab1ce7c"
 MAGEMin_C = "e5d170eb-415a-4524-987b-12f1bce1ddab"
 
 [extensions]
-EMBLEMKernelAbstractionsExt = "KernelAbstractions"
-EMBLEMMAGEMinExt = "MAGEMin_C"
+EmblemKernelAbstractionsExt = "KernelAbstractions"
+EmblemMAGEMinExt = "MAGEMin_C"
 
 [compat]
 Adapt = "4"
 ForwardDiff = "1"
 KernelAbstractions = "0.10"
 MAGEMin_C = "2.4"
+Mmap = "1"
+PrecompileTools = "1"
 StaticArrays = "1"
+TOML = "1"
 julia = "1.10"

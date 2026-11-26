@@ -1,4 +1,4 @@
-using EMBLEM: solve_fO2, resolve_deferred, solve_inner, oxygen_demand, point_terms, point_constants, InnerTrial,
+using Emblem: solve_fO2, resolve_deferred, solve_inner, oxygen_demand, point_terms, point_constants, InnerTrial,
               InnerResult, Settings, SolidFeCurve, SolidWaterCurve, Composition, Point, SVector, N_SPECIES,
               CPUDevice, GPUDevice, CONVERGED, DEFERRED, _solve
 

@@ -1,5 +1,5 @@
 using ForwardDiff
-using EMBLEM: point_terms, InnerTrial, InnerResult, solve_inner, oxygen_partition, species, carbon, hydrogen,
+using Emblem: point_terms, InnerTrial, InnerResult, solve_inner, oxygen_partition, species, carbon, hydrogen,
               ln_aw, aCcap, _balances, _refresh, _fallback, _coupled, tol_for, point_constants, Settings,
               SolidFeCurve, SolidWaterCurve, SP, N_SPECIES, ATOMIC_MASS, SPECIES_MASS, LN10,
               Composition, Point, SVector

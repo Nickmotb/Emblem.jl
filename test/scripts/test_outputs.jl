@@ -1,4 +1,4 @@
-using EMBLEM: logfO2_FMQ, logfO2_IW, reference_buffers, select_outputs, check_extras, Extra, Settings, CPUDevice,
+using Emblem: logfO2_FMQ, logfO2_IW, reference_buffers, select_outputs, check_extras, Extra, Settings, CPUDevice,
               GPUDevice
 
 @testset "Outputs: buffers and selection" begin

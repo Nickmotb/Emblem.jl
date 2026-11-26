@@ -1,4 +1,4 @@
-using EMBLEM: table_spec, table_sizes, table_arrays, nodes_sb24, nodes_um, grid_P, grid_T, um_P, um_T, table_solid,
+using Emblem: table_spec, table_sizes, table_arrays, nodes_sb24, nodes_um, grid_P, grid_T, um_P, um_T, table_solid,
               pack_deep, unpack_deep, pack_um, unpack_um, _write_header, _read_header, _same_axes, generate_tables,
               load_tables, list_tables, clear_tables,
               solid_record, TableSource, solve_point, water_curve, fe_curve, NAMRecord, N_NAM, NAM_SLOT, Settings,

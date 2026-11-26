@@ -16,8 +16,8 @@ struct Composition{F<:Real}
     w::SVector{N_OXIDES,F}
     function Composition{F}(w::SVector{N_OXIDES,<:Real}) where {F<:Real}
         s = sum(w)
-        (all(x -> x >= 0, w) && s > 0) ||
-            throw(ArgumentError("Composition: mass fractions must be ≥ 0 with a positive sum, got $w"))
+        (all(x -> isfinite(x) && x >= 0, w) && s > 0) ||
+            throw(ArgumentError("Composition: mass fractions must be finite, ≥ 0, with a positive sum, got $w"))
         return new{F}(SVector{N_OXIDES,F}(w ./ s))
     end
 end
@@ -152,6 +152,8 @@ struct Point{F<:Real}
     solid::Composition{F}   # solid oxide composition
     melt::Composition{F}    # melt oxide composition
     function Point{F}(P, T, phi, Oex, C, H, solid::Composition, melt::Composition) where {F<:Real}
+        all(isfinite, (P, T, phi, Oex, C, H)) ||
+            throw(ArgumentError("Point: P, T, phi, Oex, C, H must be finite, got $((P, T, phi, Oex, C, H))"))
         P >= 0        || throw(ArgumentError("Point: P must be ≥ 0 GPa, got $P"))
         T > 0         || throw(ArgumentError("Point: T must be > 0 K, got $T"))
         0 <= phi <= 1 || throw(ArgumentError("Point: phi must be in [0, 1], got $phi"))

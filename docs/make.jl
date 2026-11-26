@@ -1,12 +1,12 @@
 using Documenter
-using EMBLEM
+using Emblem
 
-DocMeta.setdocmeta!(EMBLEM, :DocTestSetup, :(using EMBLEM); recursive = true)
+DocMeta.setdocmeta!(Emblem, :DocTestSetup, :(using Emblem); recursive = true)
 
 makedocs(;
-    modules  = [EMBLEM],
+    modules  = [Emblem],
     authors  = "Nickolas Moccetti Bardi",
-    sitename = "EMBLEM.jl",
+    sitename = "Emblem.jl",
     format   = Documenter.HTML(;
         prettyurls = get(ENV, "CI", "false") == "true",
         edit_link  = "main",
@@ -17,6 +17,6 @@ makedocs(;
 )
 
 deploydocs(;
-    repo      = "github.com/Nickmotb/EMBLEM.git",
+    repo      = "github.com/Nickmotb/Emblem.jl.git",
     devbranch = "main",
 )

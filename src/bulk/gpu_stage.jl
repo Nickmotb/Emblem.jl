@@ -33,6 +33,7 @@ struct GPUBatch{T,F,RT}
     idx::Vector{Int}                        # point index of each slot
     ok::Vector{Bool}                        # staged (false: the host stage threw)
     R::Vector{Float64}                      # Fe³⁺/ΣFe the slot's water curve was built at [-]
+    oog::Vector{Bool}                       # (P, T) outside the table grid (set in the results on the host)
     # Kernel inputs
     pts::Vector{Point{T}}
     pcs::Vector{PointConstants{T}}
@@ -61,7 +62,7 @@ function GPUBatch(::Type{T}, ::Type{F}, sT::Settings, sp::TableSpec, B::Integer)
     RT   = typeof(cold.result)
     v(E) = Vector{E}(undef, B)
     m(E, k) = Matrix{E}(undef, B, k)
-    return GPUBatch{T,F,RT}(zeros(Int, B), falses(B), v(Float64), v(Point{T}), v(PointConstants{T}),
+    return GPUBatch{T,F,RT}(zeros(Int, B), falses(B), v(Float64), falses(B), v(Point{T}), v(PointConstants{T}),
                             fill(cold.result, B), fill(cold.inner, B), m(T, nfe), m(T, nfe), m(T, nfe), v(T), v(T),
                             m(T, nwm), m(T, nwm), zeros(Int32, B), m(T, nc), fill(cold.result, B), fill(cold.inner, B),
                             cold.result, cold.inner)
@@ -101,7 +102,7 @@ function _stage!(b::GPUBatch{T}, k, ws, i, p::Point, src::TableSource, s::Settin
     R == cs.Rsol || (rec = _refresh(ws, rec, p, R, src))
     wc  = _water_curve(ws, nothing, rec, R, cs)
     length(fe.w) == size(b.W, 2) || throw(DimensionMismatch("Fe curve of $(length(fe.w)) nodes for $(size(b.W, 2)) slots"))
-    b.idx[k], b.R[k] = i, R
+    b.idx[k], b.R[k], b.oog[k] = i, R, _out_of_grid(src, rec)
     b.pts[k], b.pcs[k] = _to(T, p), _to(T, pc)
     for j in eachindex(fe.w)
         b.W[k, j], b.Fv[k, j], b.M[k, j] = fe.w[j], fe.f[j], fe.metal[j]
@@ -200,10 +201,11 @@ function _stage_slot!(b::GPUBatch, k, ws, i, out, state, pts, src, s, errs, node
     return nothing
 end
 
-# --- Results of slot k in the points' precision (CPU re-solved slots are written by the re-solve instead)
-function _write_slot!(out, state, b::GPUBatch{T,F}, k) where {T,F}
+# --- Results of slot k in the points' precision, with the host-side fields (out_of_grid) among the extras `tags`
+#     (CPU re-solved slots are written by the re-solve instead)
+function _write_slot!(out, state, b::GPUBatch{T,F}, k, tags::Tuple) where {T,F}
     i = b.idx[k]
-    r = _to(F, b.res[k])
+    r = _set_extra(_to(F, b.res[k]), tags, Extra{:out_of_grid}(), b.oog[k])
     out[i] = r
     state === nothing || (state[i] = PointState(r, _to(F, b.inn[k]), b.R[k]))
     return nothing

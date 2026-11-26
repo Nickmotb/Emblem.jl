@@ -66,6 +66,7 @@ struct Outputs{F<:Real,E<:Tuple}
     hfloor::Bool                    # solid water exceeds the hydrogen budget at the lowest fH2
     escalated::Bool                 # coupled (z, ln φ) Newton used
     fallback::Bool                  # nested fallback used
+    out_of_grid::Bool               # P or T outside the table grid: records taken at its edge (table sources)
 end
 
 # --- Field names: every one after `result`; the selectable ones (X_fluid by species)
@@ -138,6 +139,13 @@ end
 @inline _with_extras(r::Result{T,Tuple{}}, ex::E) where {T,E} =
     Result{T,E}(ntuple(i -> getfield(r, i), Val(fieldcount(Result{T,Tuple{}}) - 1))..., ex)
 
+# --- The extra `k`, if selected in `tags` (Settings.extras), set to v after the solve (fields only the point solve
+#     knows, e.g. out_of_grid); unchanged otherwise
+@inline function _set_extra(r::Result{F,E}, tags::Tuple, ::Extra{k}, v) where {F,E,k}
+    ex = map((t, x) -> t isa Extra{k} ? _num(F, v) : x, tags, r.extras)
+    return Result{F,E}(ntuple(i -> getfield(r, i), Val(fieldcount(Result{F,E}) - 1))..., ex)
+end
+
 """
     outputs(p::Point, sol, s = Settings()) -> Outputs
 
@@ -149,9 +157,13 @@ function outputs(p::Point, sol, s::Settings = Settings())
     pc = point_constants(p.P * GPA_TO_BAR, p.T)
     tm = point_terms(p, pc, s, sol.curves.fe, sol.curves.water)
     tr = InnerTrial(p, pc, s, tm, res.logfO2)
-    c  = (p = p, pc = pc, s = s, tm = tm, tr = tr, r = sol.inner, res = res, iters = sol.inner_iters)
-    return typeof(_nan_outputs(res))(res, map(k -> _out(Extra{k}(), c), _FIELDS)...)
+    c  = (p = p, pc = pc, s = s, tm = tm, tr = tr, r = sol.inner, res = res, iters = sol.inner_iters,
+          oog = get(sol, :out_of_grid, false))
+    return typeof(_nan_outputs(res))(res, _out_fields(c)...)
 end
+
+# --- Every report field, one _out call per field with its tag written out (no runtime dispatch on Symbols)
+@generated _out_fields(c) = Expr(:tuple, (:(_out(Extra{$(QuoteNode(k))}(), c)) for k in _FIELDS)...)
 
 # --- A failed solve: the lean result kept, unsolved regimes, NaN / false elsewhere
 function _nan_outputs(res::Result{F,E}) where {F,E}
@@ -269,6 +281,7 @@ _out(::Extra{:deep}, c)      = c.tr.deep
 _out(::Extra{:hfloor}, c)    = c.r.hfloor
 _out(::Extra{:escalated}, c) = c.r.escalated
 _out(::Extra{:fallback}, c)  = c.r.fallback
+_out(::Extra{:out_of_grid}, c) = get(c, :oog, false)       # set by the point solve (it knows the source)
 
 
 # Printing
@@ -289,5 +302,6 @@ function Base.show(io::IO, ::MIME"text/plain", o::Outputs)
     row("a_H2O $(g(o.aH2O))   fH2 $(g(o.fH2)) bar", "solid water $(g(o.Cw_solid)) / sat $(g(r.Csat_solid)) wt%")
     row("melt H2O $(g(o.S_H2O_melt))   OH $(g(o.S_OH_melt)) wt%", "melt sat $(g(r.Csat_melt)) wt%")
     isempty(r.extras) || println(io, "  extras ", map(x -> round(Float64(primal(x)); sigdigits = 4), r.extras))
+    o.out_of_grid && println(io, "  out of the table grid: solid records taken at its edge")
     return nothing
 end

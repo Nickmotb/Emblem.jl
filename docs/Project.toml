@@ -1,9 +1,9 @@
 [deps]
 Documenter = "e30172f5-a6a5-5a46-863b-614d45cd2de4"
-EMBLEM = "e49deed7-5017-4b50-b5cc-fd2763974161"
+Emblem = "e49deed7-5017-4b50-b5cc-fd2763974161"
 
 [sources]
-EMBLEM = {path = ".."}
+Emblem = {path = ".."}
 
 [compat]
 Documenter = "1"

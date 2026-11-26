@@ -1,10 +1,10 @@
 # Live MAGEMin calls for one point: the sb24 Fe scan (with its assemblages) and the aH2O-buffered ume/mbe runs.
 # ======================================================================================================
 # ======================================================================================================
-module EMBLEMMAGEMinExt
+module EmblemMAGEMinExt
 
-using EMBLEM, MAGEMin_C
-using EMBLEM: Point, Composition, SVector, CurveSettings, NAMRecord, FeScan, SolidRecord, N_NAM, NAM_SLOT,
+using Emblem, MAGEMin_C
+using Emblem: Point, Composition, SVector, CurveSettings, NAMRecord, FeScan, SolidRecord, N_NAM, NAM_SLOT,
               NAM_PHASE, DRY_PHASES, FLUID_PHASES, MSH_PHASES, METAL_PHASES, MAGEMIN_MASS, SB24_OXIDES, UM_OXIDES,
               H2O_EXCESS, sb24_bulk, um_bulk, excess_O, metal_floor, rasinh_space, um_database, deep_weight,
               TableSpec, N_DEEP, N_UMREC, nodes_sb24, nodes_um, grid_P, grid_T, um_P, um_T, table_solid,
@@ -95,7 +95,7 @@ _metal(o) = sum(o.ph_frac_wt[i] for i in eachindex(o.ph) if lowercase(o.ph[i]) i
 # ======================================================================================================
 
 # --- Buffered upper-mantle records along the activity nodes, at Fe³⁺/ΣFe R
-function EMBLEM._um_records(p::Point, db::Symbol, pb, R, cs::CurveSettings)
+function Emblem._um_records(p::Point, db::Symbol, pb, R, cs::CurveSettings)
     h2o = H2O_EXCESS[1] + (H2O_EXCESS[2] - H2O_EXCESS[1]) * pb
     x, ox = collect(um_bulk(p.solid, R, h2o)), collect(UM_OXIDES)
     if db === :mbe # mbe has no Cr2O3
@@ -109,7 +109,7 @@ function EMBLEM._um_records(p::Point, db::Symbol, pb, R, cs::CurveSettings)
 end
 
 # --- Full record: sb24 scan over R (assemblages kept) + the buffered runs at Rsol where they apply
-function EMBLEM._solid_record(p::Point, cs::CurveSettings)
+function Emblem._solid_record(p::Point, cs::CurveSettings)
     c   = p.solid
     Rs  = sort!(unique!(vcat(rasinh_space(cs.Rmin, cs.Rmax, cs.nR; R0 = cs.R0), cs.Rsol)))
     n   = length(Rs)
@@ -122,7 +122,7 @@ function EMBLEM._solid_record(p::Point, cs::CurveSettings)
                   [_metal(o) for o in out[ok]], metal_floor(c), isempty(qfm) ? NaN : qfm[(length(qfm) + 1) ÷ 2])
     deep = [_nam_record(o) for o in out[ok]]
     db, pb = um_database(c, cs)
-    um  = deep_weight(db, p.P, cs) < 1 ? EMBLEM._um_records(p, db, pb, cs.Rsol, cs) : NAMRecord[]
+    um  = deep_weight(db, p.P, cs) < 1 ? Emblem._um_records(p, db, pb, cs.Rsol, cs) : NAMRecord[]
     return SolidRecord(p.P, p.T, scan, copy(scan.R), deep, db, pb, isempty(um) ? Float64[] : copy(cs.la), um, cs.Rsol)
 end
 
@@ -211,7 +211,7 @@ function _gen_um!(sp::TableSpec, path, pr, chunk, unknown)
         c   = table_solid(sp.X[iX])
         db  = um_database(c, sp.cs)[1]
         h2o = H2O_EXCESS[1] + (H2O_EXCESS[2] - H2O_EXCESS[1]) * sp.X[iX]
-        ox  = collect(EMBLEM.UM_OXIDES); keep = db === :mbe ? ox .!= "Cr2O3" : trues(length(ox))
+        ox  = collect(Emblem.UM_OXIDES); keep = db === :mbe ? ox .!= "Cr2O3" : trues(length(ox))
         bk  = [collect(um_bulk(c, R, h2o))[keep] for R in sp.Ru]
         Pv = Float64[]; Tv = Float64[]; Xv = Vector{Vector{Float64}}(); Bv = Float64[]
         for I in CI[c0:c1], ia in 1:na, iR in 1:nRu
@@ -302,7 +302,7 @@ function _fill!(sp::TableSpec, path, tables)
     return n
 end
 
-function EMBLEM._generate(sp::TableSpec, path, tables, chunk)
+function Emblem._generate(sp::TableSpec, path, tables, chunk)
     pr = _read_header(path)[2]
     unknown = Set{String}()
     t0 = time()
@@ -319,4 +319,4 @@ function EMBLEM._generate(sp::TableSpec, path, tables, chunk)
     return nothing
 end
 
-end # module EMBLEMMAGEMinExt
+end # module EmblemMAGEMinExt

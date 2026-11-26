@@ -1,6 +1,6 @@
 # Real-GPU check of the lean profile on the backend found by runtests.jl (GPU_BACKEND: :Metal, :CUDA or :AMDGPU)
 using KernelAbstractions
-using EMBLEM: solve_fO2, resolve_deferred, solve_inner, oxygen_demand, point_terms, point_constants, InnerTrial,
+using Emblem: solve_fO2, resolve_deferred, solve_inner, oxygen_demand, point_terms, point_constants, InnerTrial,
               Settings, SolidFeCurve, SolidWaterCurve, Composition, Point, SVector, GPUDevice, CONVERGED, DEFERRED,
               GPA_TO_BAR, TableSource, PointState, solve_points, select_outputs
 @isdefined(synthetic_set) || include("synthetic_set.jl")
@@ -74,8 +74,8 @@ end
     end
 
     # Whole Result out of the kernel: C-O-H hosts, ceilings and consumer-selected extras (kernel-safe fields)
-    sx  = Settings{F}(extras = EMBLEM.select_outputs(:FeR_solid, :aH2O, :H_solid, :C_fluid, :X_H2O, :carbon_regime))
-    res = KernelAbstractions.allocate(backend, typeof(EMBLEM.Result{F}(sx)), N)
+    sx  = Settings{F}(extras = Emblem.select_outputs(:FeR_solid, :aH2O, :H_solid, :C_fluid, :X_H2O, :carbon_regime))
+    res = KernelAbstractions.allocate(backend, typeof(Emblem.Result{F}(sx)), N)
     _gpu_res!(backend)(res, A(p32), sx, fe32, wc32; ndrange = N)
     KernelAbstractions.synchronize(backend)
     res = Array(res)

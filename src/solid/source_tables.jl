@@ -409,6 +409,19 @@ end
 
 _sector(sp::TableSpec, P) = P < sp.sectors[2][1] ? 1 : P < sp.sectors[3][1] ? 2 : 3
 
+"""
+    out_of_grid(sp::TableSpec, rec::SolidRecord) -> Bool
+
+Whether the record's (P, T) lies outside the table grid, where the interpolation takes the grid's edge values: the
+sb24 sector of its P, and the upper-mantle grid where the buffered records are used.
+"""
+function out_of_grid(sp::TableSpec, rec::SolidRecord)
+    sec = sp.sectors[_sector(sp, rec.P)]
+    out = !(sp.sectors[1][1] <= rec.P <= sp.sectors[3][2] && sec[3] <= rec.T <= sec[4])
+    deep_weight(rec.db, rec.P, sp.cs) < 1 && (out |= !(sp.um[1] <= rec.P <= sp.um[2] && sp.um[3] <= rec.T <= sp.um[4]))
+    return out
+end
+
 # --- X nodes whose buffered records ran on database db (a contiguous range: the db rule is monotone in X)
 function _um_xrange(sp::TableSpec, db::Symbol)
     cs = sp.cs

@@ -1,6 +1,6 @@
 # GPU bulk solves, host side (no KernelAbstractions: runs in CI). The kernel's code is run on the host
 # (_slot_solve via host_bulk); the launches themselves are checked in test_gpu.jl on a real backend.
-using EMBLEM: GPUDevice, CPUDevice, GPUBatch, _precision, _tag, _full, _to, csat_nodes, _stage!, _R_guess, _record,
+using Emblem: GPUDevice, CPUDevice, GPUBatch, _precision, _tag, _full, _to, csat_nodes, _stage!, _R_guess, _record,
               _fe_curve, _refresh, _curves, workspace, point_constants, point_terms, solve_fO2, _csat_at_root,
               top_capacity, _um_top, water_pt, _interp, _slot_solve, _cpu_redo, solve_point, solve_points, PointState,
               Result, InnerResult, Settings, LiveSource, TableSource, Point, CONVERGED, DEFERRED, CLOSURE_FAILED,
@@ -33,7 +33,7 @@ _alloc_stage(hb, ws, p, src, s, prev, nodes) = @allocated _stage!(hb, 1, ws, 1, 
         @test_throws ArgumentError solve_points(pts, LiveSource(), s, fake)                  # tables only
         @test_throws ArgumentError solve_points(pts, src, s, fake; batch = 0)
         @test_throws ArgumentError solve_points(pts, src, Settings(extras = select_outputs(:dIW)), fake)   # CPU-only output
-        Base.get_extension(EMBLEM, :EMBLEMKernelAbstractionsExt) === nothing &&
+        Base.get_extension(Emblem, :EmblemKernelAbstractionsExt) === nothing &&
             @test_throws ErrorException solve_points(pts, src, s, fake)                      # no backend package loaded
     end
 
@@ -126,8 +126,8 @@ _alloc_stage(hb, ws, p, src, s, prev, nodes) = @allocated _stage!(hb, 1, ws, 1, 
         @test _alloc_stage(hb, ws, moved[2], src, s, prev, nodes) == 0
         @static if RUN_JET
             # EMBLEM code only: the Point constructor's error message (throw path) dispatches inside Base's show
-            JET.@test_opt target_modules = (EMBLEM,) _stage!(hb, 1, ws, 1, pts[1], src, s, nothing, nodes)
-            JET.@test_opt target_modules = (EMBLEM,) _stage!(hb, 2, ws, 2, moved[2], src, s, prev, nodes)
+            JET.@test_opt target_modules = (Emblem,) _stage!(hb, 1, ws, 1, pts[1], src, s, nothing, nodes)
+            JET.@test_opt target_modules = (Emblem,) _stage!(hb, 2, ws, 2, moved[2], src, s, prev, nodes)
             JET.@test_opt _slot_solve(1, hb.pts, hb.pcs, s32, hb.seedr, hb.seedi, hb.W, hb.Fv, hb.M, hb.wfl, hb.qfm,
                                       hb.LA, hb.LC, hb.nw, Float32.(sp.R), Float32.(nodes), hb.CT)
         end

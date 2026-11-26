@@ -1,5 +1,5 @@
 using ForwardDiff
-using EMBLEM: solve_fO2, _solve_fO2, oxygen_demand, oxygen_partition, oxygen, Result, CONVERGED,
+using Emblem: solve_fO2, _solve_fO2, oxygen_demand, oxygen_partition, oxygen, Result, CONVERGED,
               point_terms, point_constants, InnerTrial, solve_inner, Settings, SolidFeCurve, SolidWaterCurve,
               Composition, Point, SVector
 

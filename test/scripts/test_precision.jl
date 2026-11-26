@@ -1,5 +1,5 @@
-using EMBLEM: Composition, Point, SVector
-using EMBLEM: zd09, deng20_dV_integral, melt_iron_dV_integral, DENG20_FE12_FIT, DENG20_INTERP,
+using Emblem: Composition, Point, SVector
+using Emblem: zd09, deng20_dV_integral, melt_iron_dV_integral, DENG20_FE12_FIT, DENG20_INTERP,
               point_constants, PointConstants, MeltIronTerm, SolidIronTerm, SolidFeCurve,
               MeltCarbonTerm, SolidCarbonTerm, oxygen, logfO2, Settings,
               WaterActivity, ln_aw, MeltH2Term, MeltWaterTerm, SolidWaterTerm, SolidWaterCurve, hydrogen

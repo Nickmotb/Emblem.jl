@@ -1,6 +1,6 @@
 using ForwardDiff
-using EMBLEM: Composition, Point, SVector
-using EMBLEM: WaterActivity, ln_aw, MeltH2Term, XH2, MeltWaterTerm, solubility, SolidWaterTerm, SolidWaterCurve,
+using Emblem: Composition, Point, SVector
+using Emblem: WaterActivity, ln_aw, MeltH2Term, XH2, MeltWaterTerm, solubility, SolidWaterTerm, SolidWaterCurve,
               capacity, hydrogen, oxygen, point_constants, Settings, H2_BASALT, H2_ANDESITE, H2_PERIDOTITE,
               HIRSCHMANN12_H2, SUNYAO26, R_GAS, ATOMIC_MASS, LN10
 
@@ -38,7 +38,7 @@ using EMBLEM: WaterActivity, ln_aw, MeltH2Term, XH2, MeltWaterTerm, solubility, 
         @test d(la -> log(solubility(t, la).H2O), -1.0) ≈ SUNYAO26.a[1]
         @test d(la -> log(solubility(t, la).OH),  -1.0) ≈ SUNYAO26.a[6]
         S = solubility(t, -1.0)
-        @test hydrogen(t, -1.0) ≈ 0.1 * 2e-2 * (S.H2O + S.OH) / EMBLEM.SPECIES_MASS.H2O
+        @test hydrogen(t, -1.0) ≈ 0.1 * 2e-2 * (S.H2O + S.OH) / Emblem.SPECIES_MASS.H2O
         @test mw(pt(P = 3.0)).kSm == mw(pt(P = 5.0)).kSm       # P clamp at 2 GPa
         @test mw(pt(T = 800.0)).kSo == mw(pt(T = 900.0)).kSo   # T clamp at 933.15 K
         @test hydrogen(mw(pt(phi = 0.0)), -1.0) == 0
@@ -51,7 +51,7 @@ using EMBLEM: WaterActivity, ln_aw, MeltH2Term, XH2, MeltWaterTerm, solubility, 
         @test d(a -> log(capacity(t, a)), -2.0) ≈ (lC[3] - lC[2]) / (la[3] - la[2])
         @test d(a -> log(capacity(t, a)), -9.0) ≈ (lC[2] - lC[1]) / (la[2] - la[1])   # extrapolated
         @test capacity(t, 0.5) == exp(lC[end]) && d(a -> capacity(t, a), 0.5) == 0     # a ≥ 1
-        @test hydrogen(t, -2.0) ≈ 0.9 * 2e-2 * capacity(t, -2.0) / EMBLEM.SPECIES_MASS.H2O
+        @test hydrogen(t, -2.0) ≈ 0.9 * 2e-2 * capacity(t, -2.0) / Emblem.SPECIES_MASS.H2O
         @test hydrogen(SolidWaterTerm(pt(phi = 1.0), pc, s, SolidWaterCurve(la, lC)), -2.0) == 0
     end
 

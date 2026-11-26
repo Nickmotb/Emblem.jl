@@ -1,5 +1,6 @@
-using EMBLEM
+using Emblem
 using Test
+using Aqua
 
 # JET: Run static analysis only for Julia versions that released.
 const RUN_JET = isempty(VERSION.prerelease)
@@ -21,18 +22,28 @@ function _detect_gpu()
     return nothing
 end
 
-@testset "EMBLEM.jl" begin
+@testset "Emblem.jl" begin
 
     @testset "Loading" begin
-        @test EMBLEM isa Module
+        @test Emblem isa Module
     end
 
     # JET first, before any GPU package is loaded: with one loaded, JET follows generic broadcasts in the
     # CPU setup code (fits, table specs) into GPUArrays/KernelAbstractions internals and reports those
     @static if RUN_JET
         @testset "JET static analysis" begin
-            JET.test_package(EMBLEM)
+            JET.test_package(Emblem)
+            # The KernelAbstractions extension (test_package does not see extensions): KA alone, no GPU package
+            @eval import KernelAbstractions
+            ext = Base.get_extension(Emblem, :EmblemKernelAbstractionsExt)
+            @test ext isa Module
+            JET.test_package(ext; target_modules = (ext,))
         end
+    end
+
+    # Package QA: ambiguities, unbound type parameters, exports, stale deps, compat, piracy, persistent tasks
+    @testset "Aqua" begin
+        Aqua.test_all(Emblem)
     end
 
     # Skipped (semi-redundant: the end-to-end files below solve through all of them; run locally when changed)
@@ -55,6 +66,8 @@ end
     include("scripts/test_tables.jl")
     include("scripts/test_bulk.jl")
     include("scripts/test_gpu_bulk.jl")    # host side of GPU bulk (launches: test_gpu.jl)
+    include("scripts/test_contract.jl")    # inference, 0 B, JET per entry point, precision and profile
+    include("scripts/test_fuzz.jl")        # random and extreme inputs
 
     gpu = _detect_gpu() # loads the GPU package (after JET)
     @eval const GPU_BACKEND = $(QuoteNode(gpu))

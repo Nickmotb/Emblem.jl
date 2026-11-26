@@ -1,9 +1,9 @@
 ```@meta
-CurrentModule = EMBLEM
+CurrentModule = Emblem
 ```
 
-# EMBLEM.jl
+# Emblem.jl
 
 ```@autodocs
-Modules = [EMBLEM]
+Modules = [Emblem]
 ```

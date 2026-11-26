@@ -3,10 +3,10 @@
 # ======================================================================================================
 # ======================================================================================================
 
-module EMBLEMKernelAbstractionsExt
+module EmblemKernelAbstractionsExt
 
-using EMBLEM
-using EMBLEM: GPUBatch, TableSource, Settings, GPUDevice, CPUDevice, workspace, csat_nodes, _precision, _to, _pfloat,
+using Emblem
+using Emblem: GPUBatch, TableSource, Settings, GPUDevice, CPUDevice, workspace, csat_nodes, _precision, _to, _pfloat,
               _threaded!, _stage_slot!, _write_slot!, _bulk_point!, _slot_solve, _cpu_redo
 import KernelAbstractions as KA
 using KernelAbstractions: @kernel, @index
@@ -29,7 +29,7 @@ end
 # Launcher
 # ======================================================================================================
 
-function EMBLEM._gpu_bulk!(out, pts, src::TableSource, s::Settings, dev::GPUDevice, state, ntasks, batch, errs)
+function Emblem._gpu_bulk!(out, pts, src::TableSource, s::Settings, dev::GPUDevice, state, ntasks, batch, errs)
     backend = dev.backend
     T = _precision(dev)
     T === Float64 && !KA.supports_float64(backend) &&
@@ -173,7 +173,7 @@ function _finish!(set::_BufSet, wss, out, state, pts, src, s, errs)
     act = set.act
     _threaded!((ws, q) -> _bulk_point!(out, state, ws, pts, hb.idx[act[q]], src, s, CPUDevice(), errs), nr, wss)
     for k in 1:m
-        hb.ok[k] && !_cpu_redo(hb.res[k].status) && _write_slot!(out, state, hb, k)
+        hb.ok[k] && !_cpu_redo(hb.res[k].status) && _write_slot!(out, state, hb, k, s.extras)
     end
     @debug "GPU batch" points = m cpu_resolved = nr stage_ms = set.t_stage wait_ms = set.t_wait finish_ms = (time_ns() - t0) / 1e6
     return nothing
@@ -190,4 +190,4 @@ function _select!(act, pred::P, ks) where {P}
     return c
 end
 
-end # module EMBLEMKernelAbstractionsExt
+end # module EmblemKernelAbstractionsExt

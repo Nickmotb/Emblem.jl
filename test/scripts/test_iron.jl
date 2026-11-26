@@ -1,6 +1,6 @@
 using ForwardDiff
-using EMBLEM: Composition, Point, SVector
-using EMBLEM: deng20_dV_integral, melt_iron_dV_integral, _deng_volume, DENG20_FE12_FIT, DENG20_FE25_FIT,
+using Emblem: Composition, Point, SVector
+using Emblem: deng20_dV_integral, melt_iron_dV_integral, _deng_volume, DENG20_FE12_FIT, DENG20_FE25_FIT,
               DENG20_TO_J, DENG20_INTERP, DENG20_FE12, DENG20_FE25, MeltIronTerm, SolidIronTerm, SolidFeCurve,
               oxygen, logfO2, FeMg, HIRSCHMANN22, point_constants, Settings
 

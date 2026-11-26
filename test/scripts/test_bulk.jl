@@ -1,4 +1,4 @@
-using EMBLEM: TableSource, Workspace, workspace, solid_record, solid_record!, fe_curve, fe_curve!, water_curve,
+using Emblem: TableSource, Workspace, workspace, solid_record, solid_record!, fe_curve, fe_curve!, water_curve,
               water_curve!, um_refresh, um_refresh!, _solve_point, solve_point, solve_points, solve_points!, PointState,
               Settings, CPUDevice, CONVERGED, NOT_SOLVED, select_outputs
 @isdefined(synthetic_set) || include("synthetic_set.jl")

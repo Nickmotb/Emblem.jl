@@ -1,5 +1,5 @@
 using ForwardDiff
-using EMBLEM: OX, N_OXIDES, oxide_slots, Composition, Point, Settings, Result, Status, NOT_SOLVED, SVector,
+using Emblem: OX, N_OXIDES, oxide_slots, Composition, Point, Settings, Result, Status, NOT_SOLVED, SVector,
               SP, N_SPECIES, SPECIES_MASS, ALL_SPECIES, DEFAULT_SPECIES
 
 @testset "Types" begin
@@ -72,7 +72,7 @@ using EMBLEM: OX, N_OXIDES, oxide_slots, Composition, Point, Settings, Result, S
             @test isbitstype(Settings{F,Tuple{}})
             @test isbitstype(Result{F,Tuple{}})
             # Selected extras stay isbits: tags in Settings, numbers in Result
-            sx = Settings{F}(extras = EMBLEM.select_outputs(:aH2O, :dFMQ))
+            sx = Settings{F}(extras = Emblem.select_outputs(:aH2O, :dFMQ))
             @test isbits(sx) && isbits(Result{F}(sx)) && length(Result{F}(sx).extras) == 2
         end
         @test isbitstype(Status)

@@ -6,8 +6,8 @@
 #   4. Single point, seeded (next time step)
 
 push!(LOAD_PATH, @__DIR__)
-using EMBLEM
-using EMBLEM: HARZBURGITE, BASALT, table_solid, select_outputs, list_tables
+using Emblem
+using Emblem: HARZBURGITE, BASALT, table_solid, select_outputs, list_tables
 
 const RUN_LIVE = true          # live MAGEMin calls: needs MAGEMin_C installed, ~0.1-0.3 s per point
 const RUN_GPU  = false          # GPU bulk: needs a backend package (Metal on Apple silicon; CUDA or AMDGPU elsewhere)

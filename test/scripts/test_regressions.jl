@@ -1,4 +1,4 @@
-using EMBLEM: point_terms, point_constants, InnerTrial, solve_inner, solve_fO2, Settings, SolidFeCurve, SolidWaterCurve,
+using Emblem: point_terms, point_constants, InnerTrial, solve_inner, solve_fO2, Settings, SolidFeCurve, SolidWaterCurve,
               Composition, Point, SVector, GPUDevice, table_solid, OVER_BUDGET, UNDER_BUDGET
 
 # Points that failed before their fixes (kept in CI while test_inner / test_outer run locally only)
