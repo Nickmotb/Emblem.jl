@@ -43,15 +43,7 @@ Fe³⁺/ΣFe at the root and the point re-solved until it settles. Returns the `
 """
 function solve_point(p::Point, src::RecordSource, s::Settings = Settings(), dev::Device = CPUDevice())
     check_extras(s, dev)
-    cs  = settings(src)
-    pc  = point_constants(p.P * GPA_TO_BAR, p.T)
-    rec = record(p, src)
-    fe  = fe_curve(rec.scan)
-    R   = cs.Rsol
-    wc  = water_curve(rec, R, cs)
-    tm  = point_terms(p, pc, s, fe, wc)
-    o   = solve_fO2(p, pc, s, tm, dev)
-    return _R_passes(p, src, s, dev, cs, pc, rec, fe, R, wc, tm, o)
+    return _solve_point(workspace(src), p, src, s, dev)
 end
 
 """
@@ -62,28 +54,51 @@ step: the water curve is built at its Fe³⁺/ΣFe and the solve starts at its r
 that did not converge is ignored (cold solve).
 """
 function solve_point(p::Point, src::RecordSource, s::Settings, dev::Device, prev)
-    prev.result.status == CONVERGED || return solve_point(p, src, s, dev)
     check_extras(s, dev)
+    return _solve_point(workspace(src), p, src, s, dev, prev)
+end
+
+# --- The point solve, records and curves built in ws (a Workspace, or nothing: allocating path)
+function _solve_point(ws, p::Point, src::RecordSource, s::Settings, dev::Device)
+    cs  = settings(src)
+    pc  = point_constants(p.P * GPA_TO_BAR, p.T)
+    rec = _record(ws, p, src)
+    fe  = _fe_curve(ws, rec.scan)
+    R   = cs.Rsol
+    wc  = _water_curve(ws, nothing, rec, R, cs)
+    tm  = point_terms(p, pc, s, fe, wc)
+    o   = solve_fO2(p, pc, s, tm, dev)
+    return _R_passes(ws, p, src, s, dev, cs, pc, rec, fe, R, wc, tm, o)
+end
+
+function _solve_point(ws, p::Point, src::RecordSource, s::Settings, dev::Device, prev)
+    prev.result.status == CONVERGED || return _solve_point(ws, p, src, s, dev)
     cs  = settings(src)
     pc  = point_constants(p.P * GPA_TO_BAR, p.T)
     R   = prev.R
-    rec = record(p, src)
-    R == cs.Rsol || (rec = refresh(rec, p, R, src))
-    fe  = fe_curve(rec.scan)
-    wc  = water_curve(rec, R, cs)
+    rec = _record(ws, p, src)
+    R == cs.Rsol || (rec = _refresh(ws, rec, p, R, src))
+    fe  = _fe_curve(ws, rec.scan)
+    wc  = _water_curve(ws, nothing, rec, R, cs)
     tm  = point_terms(p, pc, s, fe, wc)
     o   = solve_fO2(p, pc, s, tm, dev, prev)
-    return _R_passes(p, src, s, dev, cs, pc, rec, fe, R, wc, tm, o)
+    return _R_passes(ws, p, src, s, dev, cs, pc, rec, fe, R, wc, tm, o)
 end
 
+# --- Allocating path, the default (no workspace: live and custom sources); table-mode workspace methods in source_tables_workspace.jl
+_record(_, p::Point, src::RecordSource)                    = record(p, src)
+_refresh(_, rec::SolidRecord, p::Point, R, src::RecordSource) = refresh(rec, p, R, src)
+_fe_curve(_, scan::FeScan)                                 = fe_curve(scan)
+_water_curve(_, _, rec::SolidRecord, R, cs::CurveSettings)  = water_curve(rec, R, cs)
+
 # --- R-consistency passes after the first solve
-function _R_passes(p::Point, src::RecordSource, s::Settings, dev::Device, cs, pc, rec, fe, R, wc, tm, o)
+function _R_passes(ws, p::Point, src::RecordSource, s::Settings, dev::Device, cs, pc, rec, fe, R, wc, tm, o)
     for _ in 2:(cs.R_consistent ? cs.R_maxpass : 1)
         o.result.status == CONVERGED || break
         Rn = solid_R(rec.scan, tm.iron_solid, o.result.logfO2)
         abs(Rn - R) <= cs.R_tol && break
-        recn = refresh(rec, p, Rn, src)
-        wcn  = water_curve(recn, Rn, cs)
+        recn = _refresh(ws, rec, p, Rn, src)
+        wcn  = _water_curve(ws, wc, recn, Rn, cs)
         tmn  = point_terms(p, pc, s, fe, wcn)
         # Solid water at the solution barely changes (saturated: the ingassed amount): keep this pass
         _water_change(p, s, tm, tmn, o) <= cs.R_skip && break

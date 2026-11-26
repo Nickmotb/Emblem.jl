@@ -67,8 +67,11 @@ function rasinh_space(lo, hi, n; R0 = 2e-3)
 end
 
 # --- Least-squares non-decreasing fit (pool adjacent violators), plus a 1e-6 span ramp so ties are strictly ordered
-function isotonic(y::AbstractVector)
-    v = Float64[]; w = Int[]
+isotonic(y::AbstractVector) = isotonic!(Vector{Float64}(undef, length(y)), y, Float64[], Int[])
+
+# --- Non-allocating called. v, w are the pool buffers
+function isotonic!(out::Vector{Float64}, y::AbstractVector, v::Vector{Float64}, w::Vector{Int})
+    empty!(v); empty!(w)
     for yi in y
         push!(v, yi); push!(w, 1)
         while length(v) > 1 && v[end-1] > v[end]
@@ -77,7 +80,7 @@ function isotonic(y::AbstractVector)
             pop!(v); pop!(w); v[end] = nv; w[end] = nw
         end
     end
-    out = Vector{Float64}(undef, length(y)); k = 1
+    resize!(out, length(y)); k = 1
     for (vi, wi) in zip(v, w), _ in 1:wi
         out[k] = vi; k += 1
     end

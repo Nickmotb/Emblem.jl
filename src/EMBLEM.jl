@@ -13,41 +13,24 @@ include("utils.jl")
 # === Types
 include("types.jl")
 
-# === Equations of state
-include("eos/zd09.jl")
-include("eos/deng20.jl")
-
-# === Thermodynamics
-include("thermo/gibbs.jl")
-include("thermo/equilibria.jl")
-include("thermo/slb.jl")
-
-# === Oxygen-balance terms
-include("terms/iron.jl")
-include("terms/carbon.jl")
-include("terms/hydrogen.jl")
+# === Physics
+include("eos/wrap_eos.jl")
+include("thermo/wrap_thermo.jl")
+include("terms/wrap_terms.jl")
 
 # === Solver
-include("solver/inner.jl")
-include("solver/outer.jl")
+include("solver/wrap_solver.jl")
 
 # === Solid curves
-include("solid/eos_h2o.jl")
-include("solid/msh.jl")
-include("NAMfits/NAMfits.jl")
-include("solid/water_laws.jl")
-include("solid/bulk.jl")
-include("solid/records.jl")
-include("solid/curves.jl")
-include("solid/live.jl")
-include("solid/tables.jl")
-include("solid/source.jl")
+include("solid/wrap_solid.jl")
 
-# === Outputs
+# === Outputs and bulk solves
 include("outputs.jl")
+include("bulk/wrap_bulk.jl")
 
 # === Public API
-export solve_point, outputs, Point, Composition, Settings, LiveSource, TableSource
+export solve_point, solve_points, solve_points!, PointState, outputs, Point, Composition, Settings, LiveSource,
+       TableSource
 
 # === Exports
 

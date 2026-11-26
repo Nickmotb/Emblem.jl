@@ -77,7 +77,7 @@ function _nam_record(o; unknown = nothing)
             end
         elseif !(ph in DRY_PHASES)
             unknown === nothing || (push!(unknown, ph); return nothing)
-            error("MAGEMin phase \"$ph\" is neither a NAM, hydrous, dry nor fluid phase: classify it in water_laws.jl")
+            error("MAGEMin phase \"$ph\" is neither a NAM, hydrous, dry nor fluid phase: classify it in water_nam_laws.jl")
         end
         if msh
             nM += x * (cwt[iMg] / MAGEMIN_MASS.MgO + cwt[iFe] / mFe); nS += x * cwt[iSi] / MAGEMIN_MASS.SiO2; mMS += x
@@ -315,7 +315,7 @@ function EMBLEM._generate(sp::TableSpec, path, tables, chunk)
     println("filled: $(filled.fe_R) fe R-values, $(filled.fe_node) fe nodes, $(filled.qfm) QFM, $(filled.deep) sb24 ",
             "records, $(filled.um) buffered records")
     isempty(unknown) || @warn "unclassified MAGEMin phases (nodes filled from neighbours): $(collect(unknown)); " *
-                              "classify them in water_laws.jl"
+                              "classify them in water_nam_laws.jl"
     return nothing
 end
 

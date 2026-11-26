@@ -129,8 +129,8 @@ function deep_record(rec::SolidRecord, R)
 end
 
 # --- Exact DHMS pair changes between adjacent nodes, as ramp nodes la* ± dhms_ramp
-function _dhms_breaks(r::NAMRecord, wp::WaterPT, la, cs::CurveSettings)
-    out = Float64[]
+function _dhms_breaks!(out::Vector{Float64}, r::NAMRecord, wp::WaterPT, la, cs::CurveSettings)
+    empty!(out)
     key(l) = (p = _msh_pair(r, wp, exp(l), cs); _has_dhms(p...) ? (p[1], p[2]) : (0, 0))
     for k in 1:length(la)-1
         lo, hi = la[k], la[k+1]
@@ -148,31 +148,69 @@ function _dhms_breaks(r::NAMRecord, wp::WaterPT, la, cs::CurveSettings)
     return out
 end
 
+# --- Sorts a short vector in place (insertion sort, no scratch)
+function _isort!(v::Vector{Float64})
+    for i in 2:length(v)
+        x = v[i]; j = i - 1
+        while j >= 1 && v[j] > x
+            v[j+1] = v[j]; j -= 1
+        end
+        v[j+1] = x
+    end
+    return v
+end
+
+# --- Buffers of one water curve: its nodes and values, the DHMS break nodes, the buffered capacity on its nodes
+struct WaterBuffers
+    la::Vector{Float64}             # ln a_H2O nodes of the curve
+    lC::Vector{Float64}             # ln capacity at the nodes
+    brk::Vector{Float64}            # DHMS ramp nodes
+    lCu::Vector{Float64}            # ln buffered capacity on the record's activity nodes
+end
+function WaterBuffers(n::Integer)  # n activity nodes
+    m = n + 2(n - 1)               # at most 2 ramp nodes per interval
+    return WaterBuffers(sizehint!(Float64[], m), sizehint!(Float64[], m), sizehint!(Float64[], 2(n - 1)),
+                        sizehint!(Float64[], n))
+end
+
 """
     water_curve(rec::SolidRecord, R, cs::CurveSettings) -> SolidWaterCurve
 
 Solid water capacity C(a_H2O) at the record's (P, T) with the sb24 assemblage taken at Fe³⁺/ΣFe `R`.
 """
-function water_curve(rec::SolidRecord, R, cs::CurveSettings)
+water_curve(rec::SolidRecord, R, cs::CurveSettings) = water_curve!(WaterBuffers(length(cs.la)), rec, R, cs)
+
+# --- Same, built in the buffers wb (the curve's vectors are wb.la and wb.lC)
+function water_curve!(wb::WaterBuffers, rec::SolidRecord, R, cs::CurveSettings)
     wp = water_pt(rec.P, rec.T)
     wd = deep_weight(rec.db, rec.P, cs)
     wd < 1 && rec.la != cs.la && throw(ArgumentError("record activity nodes differ from the settings"))
     r  = deep_record(rec, R)
-    la = copy(cs.la)
+    la = copyto!(resize!(wb.la, length(cs.la)), cs.la)
     if wd > 0 && cs.dhms && cs.dhms_breaks
-        la = sort!(vcat(la, _dhms_breaks(r, wp, la, cs)))
+        _isort!(append!(la, _dhms_breaks!(wb.brk, r, wp, cs.la, cs)))
     end
     # Buffered capacity on its own nodes, log-log in between
-    lCu = wd < 1 ? [log(max(um_capacity(rec.um[k], wp, exp(rec.la[k]), cs), 1e-10)) for k in eachindex(rec.la)] : Float64[]
-    C = map(la) do l
+    lCu = resize!(wb.lCu, wd < 1 ? length(rec.la) : 0)
+    for k in eachindex(lCu)
+        lCu[k] = log(max(um_capacity(rec.um[k], wp, exp(rec.la[k]), cs), 1e-10))
+    end
+    C = resize!(wb.lC, length(la))
+    for (i, l) in enumerate(la)
         Cd = wd > 0 ? deep_capacity(r, wp, exp(l), cs) : 0.0
-        wd >= 1 && return Cd
-        k  = clamp(searchsortedlast(rec.la, l), 1, length(rec.la) - 1)
-        Cu = exp(lCu[k] + (lCu[k+1] - lCu[k]) * (l - rec.la[k]) / (rec.la[k+1] - rec.la[k]))
-        return (1 - wd) * Cu + wd * Cd
+        if wd >= 1
+            C[i] = Cd
+        else
+            k  = clamp(searchsortedlast(rec.la, l), 1, length(rec.la) - 1)
+            Cu = exp(lCu[k] + (lCu[k+1] - lCu[k]) * (l - rec.la[k]) / (rec.la[k+1] - rec.la[k]))
+            C[i] = (1 - wd) * Cu + wd * Cd
+        end
     end
     for k in length(C)-1:-1:1                                           # never rises as a falls
         C[k] = min(C[k], C[k+1])
     end
-    return SolidWaterCurve(la, log.(max.(C, 1e-10)))
+    for k in eachindex(C)
+        C[k] = log(max(C[k], 1e-10))
+    end
+    return SolidWaterCurve(la, C)
 end

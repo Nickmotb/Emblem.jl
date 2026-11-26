@@ -1,0 +1,165 @@
+# Bulk solves on CPU threads: many points per call, dynamic scheduling, per-cell seeds if cyclic calls.
+# Table mode: Dynamically scheduled chunks per-task.
+# Live mode: Serialized with internal MAGEMin parallelism.
+# ======================================================================================================
+# ======================================================================================================
+
+
+# Per-cell state
+# ======================================================================================================
+
+"""
+    PointState{F,E}
+
+State of one cell between calls (isbits): its last result and what seeds the next solve of the same cell.
+Accepted as `prev` by `solve_point` and as `state` entries by `solve_points!`.
+"""
+struct PointState{F<:Real,E<:Tuple}
+    result::Result{F,E}             # last solve
+    inner::InnerResult{F}           # inner state at its root (warm start)
+    R::Float64                      # Fe³⁺/ΣFe the water curve was built at [-]
+end
+
+PointState(o) = PointState(o.result, o.inner, Float64(o.R))
+
+# --- Unsolved placeholder (the next solve of the cell is cold)
+function PointState{F}(s::Settings = Settings()) where {F<:Real}
+    n = convert(F, NaN); v = SVector(ntuple(_ -> n, Val(N_SPECIES)))
+    return PointState(Result{F}(s), InnerResult{F}(n, n, n, n, v, v, Int32(0), false, false, false, false, false), NaN)
+end
+
+
+# Bulk solve
+# ======================================================================================================
+
+"""
+    solve_points!(out, pts, src, s = Settings(), dev = CPUDevice(); state = nothing, ntasks = Threads.nthreads(),
+                  chunk = 0) -> out
+
+Solves every point of `pts` with the solid curves of `src`, writing `out[i]` (`Result`). Table sources run on
+`ntasks` tasks that take chunks of `chunk` points (0: automatic) as they finish; live sources solve one point at a
+time. With `state` (one `PointState` per point), each point is seeded from its entry when that converged and the
+entry is overwritten. A point that throws is reported `NOT_SOLVED` (one warning per call). Element types:
+`typeof(Result{F}(s))` and `typeof(PointState{F}(s))`, with `F` the points' float type.
+"""
+function solve_points!(out::AbstractVector{<:Result}, pts::AbstractVector{<:Point}, src::RecordSource,
+                       s::Settings = Settings(), dev::Device = CPUDevice(); state = nothing,
+                       ntasks::Integer = Threads.nthreads(), chunk::Integer = 0)
+    dev isa GPUDevice && throw(ArgumentError("solve_points! runs on CPU threads: use CPUDevice() (GPU bulk launches " *
+                                             "are not available yet)"))
+    Base.require_one_based_indexing(out, pts)
+    n = length(pts)
+    length(out) == n || throw(DimensionMismatch("out has $(length(out)) entries for $n points"))
+    if state !== nothing
+        Base.require_one_based_indexing(state)
+        length(state) == n || throw(DimensionMismatch("state has $(length(state)) entries for $n points"))
+    end
+    check_extras(s, dev)
+    _check_eltypes(out, state, pts, s)
+    errs = _BulkErrors()
+    if _bulk_threaded(src) && ntasks > 1 && n > 1
+        ch   = chunk > 0 ? Int(chunk) : clamp(n ÷ (8ntasks), 1, 64)
+        next = Threads.Atomic{Int}(1)
+        tasks = [Threads.@spawn(_bulk_worker!(out, state, pts, src, s, dev, next, ch, errs))
+                 for _ in 1:min(Int(ntasks), cld(n, ch))]
+        foreach(wait, tasks)
+    else
+        _bulk_threaded(src) || _live_bulk_warn(src)
+        ws = workspace(src)
+        for i in 1:n
+            _bulk_point!(out, state, ws, pts, i, src, s, dev, errs)
+        end
+    end
+    _bulk_report(errs, n)
+    return out
+end
+
+"""
+    solve_points(pts, src, s = Settings(), dev = CPUDevice(); kw...) -> Vector{Result}
+
+As `solve_points!`, allocating the results.
+"""
+function solve_points(pts::AbstractVector{<:Point}, src::RecordSource, s::Settings = Settings(),
+                      dev::Device = CPUDevice(); kw...)
+    out = Vector{typeof(Result{_pfloat(eltype(pts))}(s))}(undef, length(pts))
+    return solve_points!(out, pts, src, s, dev; kw...)
+end
+
+# --- One task: its own workspace, chunks of points from the shared counter until none are left
+function _bulk_worker!(out, state, pts, src, s, dev, next, ch, errs)
+    ws, n = workspace(src), length(pts)
+    while true
+        i0 = Threads.atomic_add!(next, ch)              # first index of the chunk (old value)
+        i0 > n && return nothing
+        for i in i0:min(i0 + ch - 1, n)
+            _bulk_point!(out, state, ws, pts, i, src, s, dev, errs)
+        end
+    end
+end
+
+# --- One point: cold or seeded; a throw marks it unsolved and is recorded
+function _bulk_point!(out, state, ws, pts, i, src, s, dev, errs)
+    try
+        o = state === nothing ? _solve_point(ws, pts[i], src, s, dev) : _solve_point(ws, pts[i], src, s, dev, state[i])
+        out[i] = o.result
+        state === nothing || (state[i] = PointState(o))
+    catch err
+        err isa InterruptException && rethrow()
+        out[i] = _unsolved(eltype(out), s)
+        state === nothing || (state[i] = _unsolved(eltype(state), s))
+        _bulk_error!(errs, i, err)
+    end
+    return nothing
+end
+
+_unsolved(::Type{<:Result{F}}, s::Settings) where {F}     = Result{F}(s)
+_unsolved(::Type{<:PointState{F}}, s::Settings) where {F} = PointState{F}(s)
+
+# --- Float type of a point type; element types checked on the host (a mismatch would fail every point)
+_pfloat(::Type{<:Point{F}}) where {F} = F
+function _check_eltypes(out, state, pts, s::Settings)
+    isconcretetype(eltype(pts)) || return nothing
+    F = _pfloat(eltype(pts))
+    R = typeof(Result{F}(s))
+    eltype(out) === R || throw(ArgumentError("out must hold $R for these points and Settings, got $(eltype(out))"))
+    S = typeof(PointState{F}(s))
+    state === nothing || eltype(state) === S ||
+        throw(ArgumentError("state must hold $S for these points and Settings, got $(eltype(state))"))
+    return nothing
+end
+
+# --- Threaded only where the source is thread-safe and per-point cheap (tables)
+_bulk_threaded(::TableSource)  = true
+_bulk_threaded(::RecordSource) = false
+
+_live_bulk_warn(::LiveSource) = @warn "solve_points! with a LiveSource solves the points one at a time (MAGEMin runs " *
+    "each point's minimizations in parallel): ~0.1-0.3 s per point against ~0.1 ms in table mode. For bulk work use " *
+    "TableSource(:default) or another generated set (list_tables())." maxlog = 1
+_live_bulk_warn(::RecordSource) = nothing
+
+
+# Errors
+# ======================================================================================================
+
+mutable struct _BulkErrors
+    const lock::ReentrantLock
+    count::Int                      # points that threw
+    index::Int                      # lowest such point
+    first::Any                      # its exception
+end
+_BulkErrors() = _BulkErrors(ReentrantLock(), 0, 0, nothing)
+
+function _bulk_error!(e::_BulkErrors, i, err)
+    lock(e.lock) do
+        e.count += 1
+        (e.first === nothing || i < e.index) && (e.index = i; e.first = err)
+    end
+    return nothing
+end
+
+function _bulk_report(e::_BulkErrors, n)
+    e.count == 0 && return nothing
+    @warn "solve_points!: $(e.count) of $n points threw and are reported NOT_SOLVED; first (point $(e.index)): " *
+          sprint(showerror, e.first)
+    return nothing
+end

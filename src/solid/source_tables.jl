@@ -391,23 +391,32 @@ function _um_xrange(sp::TableSpec, db::Symbol)
     return lo, findlast(on, sp.X)::Int
 end
 
-# --- Buffered records along the activity nodes at Fe³⁺/ΣFe R (UM grid; linear in P, T, X, Ru).
+# --- One packed record (first array dimension) as a Float64 SVector
+@inline _um_col(A, I...)   = SVector{N_UMREC,Float64}(ntuple(k -> Float64(A[k, I...]), Val(N_UMREC)))
+@inline _deep_col(A, I...) = SVector{N_DEEP,Float64}(ntuple(k -> Float64(A[k, I...]), Val(N_DEEP)))
+
+# --- Buffered records along the activity nodes at Fe³⁺/ΣFe R into buf (UM grid; linear in P, T, X, Ru).
 #     X only between nodes of the point's own database: the ume/mbe switch stays sharp, as in live mode
-function table_um(ts::TableSet, P, T, db::Symbol, pb, R)
+table_um(ts::TableSet, P, T, db::Symbol, pb, R) =
+    table_um!(Vector{NAMRecord}(undef, length(ts.spec.la)), ts, P, T, db, pb, R)
+
+function table_um!(buf::Vector{NAMRecord}, ts::TableSet, P, T, db::Symbol, pb, R)
     sp = ts.spec
     iP, tP = _uaxis(P, sp.um[1], sp.um[2], sp.nP); iT, tT = _uaxis(T, sp.um[3], sp.um[4], sp.nT)
     x0, x1 = _um_xrange(sp, db)
     iX, tX = x0 == x1 ? (x0, 0.0) : (i = _vaxis(pb, view(sp.X, x0:x1)); (x0 + i[1] - 1, i[2]))
     iR, tR = _vaxis(clamp(R, 0.0, 1.0), sp.Ru)
-    return map(eachindex(sp.la)) do ia
-        v = zeros(N_UMREC)
+    resize!(buf, length(sp.la))
+    for ia in eachindex(sp.la)
+        v = zero(SVector{N_UMREC,Float64})
         for (r, wr) in ((0, 1 - tR), (1, tR)), (a, wa) in ((0, 1 - tX), (1, tX)),
             (b, wb) in ((0, 1 - tT), (1, tT)), (c, wc) in ((0, 1 - tP), (1, tP))
             w = wr * wa * wb * wc
-            w > 0 && (v .+= w .* @view ts.um[:, iR+r, ia, iX+a, iT+b, iP+c])
+            w > 0 && (v += w * _um_col(ts.um, iR + r, ia, iX + a, iT + b, iP + c))
         end
-        unpack_um(v)
+        buf[ia] = unpack_um(v)
     end
+    return buf
 end
 
 """
@@ -416,31 +425,7 @@ end
 The point's record interpolated from a table set: linear in P, T (within the sector) and basalt fraction; the
 Fe scan's loads w(R) and metal floor from the point's own solid. Buffered records at `Rsol` (see `um_refresh`).
 """
-function solid_record(p::Point, ts::TableSet)
-    sp, cs = ts.spec, ts.spec.cs
-    P, T = Float64(p.P), Float64(p.T)
-    db, pb = um_database(p.solid, cs)
-    s = _sector(sp, P)
-    iP, tP = _uaxis(P, sp.sectors[s][1], sp.sectors[s][2], sp.nP)
-    iT, tT = _uaxis(T, sp.sectors[s][3], sp.sectors[s][4], sp.nT)
-    iX, tX = _vaxis(pb, sp.X)
-    nR = length(sp.R); f = zeros(nR); m = zeros(nR); q = 0.0
-    deep = [zeros(N_DEEP) for _ in sp.Rw]
-    for (a, wa) in ((0, 1 - tX), (1, tX)), (b, wb) in ((0, 1 - tT), (1, tT)), (c, wc) in ((0, 1 - tP), (1, tP))
-        w = wa * wb * wc
-        a == 0 && (q += wb * wc * ts.qfm[iT+b, iP+c, s])
-        w > 0 || continue
-        f .+= w .* @view ts.f[:, iX+a, iT+b, iP+c, s]
-        m .+= w .* @view ts.metal[:, iX+a, iT+b, iP+c, s]
-        for j in eachindex(sp.Rw)
-            deep[j] .+= w .* @view ts.deep[:, j, iX+a, iT+b, iP+c, s]
-        end
-    end
-    scan = FeScan(copy(sp.R), [excess_O(sb24_bulk(p.solid, R), R) for R in sp.R], f, m, metal_floor(p.solid), q)
-    um   = deep_weight(db, P, cs) < 1 ? table_um(ts, P, T, db, pb, cs.Rsol) : NAMRecord[]
-    return SolidRecord(P, T, scan, copy(sp.Rw), unpack_deep.(deep), db, pb, isempty(um) ? Float64[] : copy(sp.la),
-                       um, cs.Rsol)
-end
+solid_record(p::Point, ts::TableSet) = solid_record!(Workspace(ts.spec), p, ts)
 
 # --- Buffered records at another Fe³⁺/ΣFe (table counterpart of the live rerun)
 function um_refresh(rec::SolidRecord, p::Point, R, ts::TableSet)

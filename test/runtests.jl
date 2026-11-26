@@ -52,6 +52,7 @@ end
     include("scripts/test_solid.jl")
     include("scripts/test_outputs.jl")
     include("scripts/test_tables.jl")
+    include("scripts/test_bulk.jl")
 
     gpu = _detect_gpu() # loads the GPU package (after JET)
     @eval const GPU_BACKEND = $(QuoteNode(gpu))
