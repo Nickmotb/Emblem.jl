@@ -11,7 +11,7 @@
 
 Oxybarometer curve per gram of solid; log10 fO2 repaired to non-decreasing (isotonic) where MAGEMin dips.
 """
-fe_curve(s::FeScan) = SolidFeCurve(copy(s.w), issorted(s.f) ? copy(s.f) : isotonic(s.f), copy(s.metal), s.w_floor)
+fe_curve(s::FeScan) = SolidFeCurve(copy(s.w), issorted(s.f) ? copy(s.f) : isotonic(s.f), copy(s.metal), s.w_floor, s.qfm)
 
 """
     solid_R(scan::FeScan, t::SolidIronTerm, f) -> R

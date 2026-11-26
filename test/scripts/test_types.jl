@@ -69,15 +69,18 @@ using EMBLEM: OX, N_OXIDES, oxide_slots, Composition, Point, Settings, Result, S
         for F in (Float64, Float32)
             @test isbitstype(Composition{F})
             @test isbitstype(Point{F})
-            @test isbitstype(Settings{F})
-            @test isbitstype(Result{F})
+            @test isbitstype(Settings{F,Tuple{}})
+            @test isbitstype(Result{F,Tuple{}})
+            # Selected extras stay isbits: tags in Settings, numbers in Result
+            sx = Settings{F}(extras = EMBLEM.select_outputs(:aH2O, :dFMQ))
+            @test isbits(sx) && isbits(Result{F}(sx)) && length(Result{F}(sx).extras) == 2
         end
         @test isbitstype(Status)
         # Test AD compatibility on GPU kernels
         D = ForwardDiff.Dual{Nothing,Float64,1}
         @test isbitstype(Composition{D})
         @test isbitstype(Point{D})
-        @test isbitstype(Result{D})
+        @test isbitstype(Result{D,Tuple{}})
     end
 
     @testset "Dual compatibility" begin

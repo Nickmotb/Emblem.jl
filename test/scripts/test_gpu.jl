@@ -22,6 +22,13 @@ const GPU_KA, GPU_ARRAY = GPU_BACKEND === :Metal ? (Metal.MetalBackend(), Metal.
     st_out[i] = o.result.status
 end
 
+@kernel function _gpu_res!(out, pts, s, fe, wc)
+    i  = @index(Global)
+    p  = pts[i]
+    pc = point_constants(p.P * oftype(p.P, GPA_TO_BAR), p.T)
+    out[i] = solve_fO2(p, pc, s, point_terms(p, pc, s, fe, wc), GPUDevice()).result
+end
+
 @testset "GPU: $GPU_BACKEND (lean profile, Float32)" begin
     N   = 64
     s64 = Settings()
@@ -67,5 +74,21 @@ end
         p  = p64[i]; pc = point_constants(1e4p.P, p.T); tm = point_terms(p, pc, s64, fe, wc)
         o  = resolve_deferred((result = (status = DEFERRED,),), p, pc, s64, tm)
         @test o.result.status == CONVERGED && isapprox(o.result.logfO2, fs[i]; atol = 1e-6)
+    end
+
+    # Whole Result out of the kernel: C-O-H hosts, ceilings and consumer-selected extras (kernel-safe fields)
+    sx  = Settings{F}(extras = EMBLEM.select_outputs(:FeR_solid, :aH2O, :H_solid, :C_fluid, :X_H2O, :carbon_regime))
+    res = KernelAbstractions.allocate(backend, typeof(EMBLEM.Result{F}(sx)), N)
+    _gpu_res!(backend)(res, A(p32), sx, fe32, wc32; ndrange = N)
+    KernelAbstractions.synchronize(backend)
+    res = Array(res)
+    s64x = Settings(extras = sx.extras)
+    for i in findall(==(CONVERGED), st)
+        r = res[i]
+        @test isfinite(r.Csat_solid) && isfinite(r.Csat_melt) && all(isfinite, r.extras)
+        @test r.H_solid + r.H_melt + r.H_meltH2 + r.H_fluid ≈ p32[i].H rtol = 1e-3
+        p  = p64[i]; pc = point_constants(1e4p.P, p.T)
+        c  = solve_fO2(p, pc, s64x, point_terms(p, pc, s64x, fe, wc), GPUDevice()).result
+        @test all(isapprox(a, b; rtol = 5e-2, atol = 1e-4) for (a, b) in zip(r.extras, c.extras))
     end
 end

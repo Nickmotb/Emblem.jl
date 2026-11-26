@@ -42,6 +42,7 @@ Fe³⁺/ΣFe at the root and the point re-solved until it settles. Returns the `
 `record` and the final `R`.
 """
 function solve_point(p::Point, src::RecordSource, s::Settings = Settings(), dev::Device = CPUDevice())
+    check_extras(s, dev)
     cs  = settings(src)
     pc  = point_constants(p.P * GPA_TO_BAR, p.T)
     rec = record(p, src)
@@ -62,6 +63,7 @@ that did not converge is ignored (cold solve).
 """
 function solve_point(p::Point, src::RecordSource, s::Settings, dev::Device, prev)
     prev.result.status == CONVERGED || return solve_point(p, src, s, dev)
+    check_extras(s, dev)
     cs  = settings(src)
     pc  = point_constants(p.P * GPA_TO_BAR, p.T)
     R   = prev.R

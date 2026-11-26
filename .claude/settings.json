@@ -10,7 +10,25 @@
       "Bash(julia --project=. -e 'using Pkg; Pkg.test\\(\\)')",
       "Bash(julia --project=test -e 'push!\\(LOAD_PATH, \"/Users/nmotb/Desktop/EMBLEM\"\\); using EMBLEM, Test, Metal; const GPU_BACKEND = :Metal; include\\(\"test/scripts/test_gpu.jl\"\\)')",
       "Bash(ps -axo etime,command)",
-      "Bash(grep -n \"yref}+20\\\\|Escalation rule\\\\|starts \\\\\\\\\\\\\\\\emph{damping}\\\\|The fixed damping\\\\|Ends are not evaluated\\\\|test suite &\\\\|\\\\\\\\\\\\\\\\code{species} &\\\\|outer\\\\\\\\\\\\\\\\_step} & 10\\\\|phi\\\\\\\\\\\\\\\\_tol} &\\\\|fluid point, whole outer\" SolverStructure.tex)"
+      "Bash(grep -n \"yref}+20\\\\|Escalation rule\\\\|starts \\\\\\\\\\\\\\\\emph{damping}\\\\|The fixed damping\\\\|Ends are not evaluated\\\\|test suite &\\\\|\\\\\\\\\\\\\\\\code{species} &\\\\|outer\\\\\\\\\\\\\\\\_step} & 10\\\\|phi\\\\\\\\\\\\\\\\_tol} &\\\\|fluid point, whole outer\" SolverStructure.tex)",
+      "Bash(curl -sL https://raw.githubusercontent.com/JuliaRegistries/General/master/Registry.toml)",
+      "Bash(echo \"exit:$?\")",
+      "WebSearch",
+      "Bash(julia --project=test -e 'push!\\(LOAD_PATH, \".\"\\); using EMBLEM, Test; include\\(\"test/scripts/test_outputs.jl\"\\)')",
+      "Bash(time julia --project=. -e 'using MAGEMin_C; println\\(\"ok \", pkgversion\\(MAGEMin_C\\)\\)')",
+      "Bash(ps -o pid,etime,command -ax)",
+      "Bash(git check-ignore *)",
+      "Bash(time julia --project=/Users/nmotb/Desktop/StagPP.jl caller.jl)",
+      "Bash(git -C .. stash list)",
+      "Bash(ps -ax)",
+      "Bash(grep -v '^\\\\s*$')",
+      "Bash(awk 'NR>1180 && NR<1475 && /out &&|if out|return \\\\\\(;|out \\\\?/{print NR\": \"$0}' TOex.jl)",
+      "Bash(awk '/^function solid_curve/,/^end/' TOex_opt.jl)",
+      "Bash(awk '/^function fe_curve/,/^end/' src/solid/curves.jl)",
+      "Bash(time julia --project=. -t 8 /private/tmp/claude-501/-Users-nmotb-Desktop-EMBLEM/7416b0d1-dacf-499a-b3cc-5a31127d8048/scratchpad/step13/vs_toex.jl)",
+      "Bash(grep -v '^\\\\[ Info\\\\|^Using\\\\|^\\\\s*$')",
+      "Bash(julia --project=. /private/tmp/claude-501/-Users-nmotb-Desktop-EMBLEM/7416b0d1-dacf-499a-b3cc-5a31127d8048/scratchpad/step13/analyse.jl)",
+      "Bash(julia --project=. -t 8 /private/tmp/claude-501/-Users-nmotb-Desktop-EMBLEM/7416b0d1-dacf-499a-b3cc-5a31127d8048/scratchpad/step13/decompose.jl)"
     ]
   }
 }

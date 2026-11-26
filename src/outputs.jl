@@ -1,0 +1,293 @@
+# Outputs of a solved point: buffers, iron redox, C-O-H shares, fluid and water state, regimes.
+# One definition per field (`_out`), used by `outputs` (every field, CPU) and by Result.extras (the fields
+# selected in Settings.extras, evaluated inside the solve on either device).
+# ======================================================================================================
+# ======================================================================================================
+
+# --- Regimes of the converged state: iron/oxygen sinks, solid carbon
+@enum RedoxRegime::UInt8 REDOX_UNSOLVED IRON_BUFFERED SOLID_SATURATED MELT_SATURATED OXIDANT_EXHAUSTED SOLID_METAL_SATURATED MELT_DEPLETED
+@enum CarbonRegime::UInt8 CARBON_UNSOLVED NO_CARBON CARBON_UNDERSATURATED GRAPHITE_BUFFERED CARBONATE_SATURATED CARBONATE_GRAPHITE_BUFFERED
+
+const _SAT     = 0.999          # fraction of a sink's capacity counted as saturated
+const _PRESENT = 1e-3           # share of the C budget for a solid carbon host to count as present
+
+"""
+    Outputs{F,E}
+
+Report of one solved point (see `outputs`): the lean `Result` plus every derived field. Each field below
+can also be carried in `Result.extras` by selecting it in `Settings(extras = select_outputs(...))`.
+"""
+struct Outputs{F<:Real,E<:Tuple}
+    result::Result{F,E}             # lean result: C-O-H masses per host, water ceilings, extras
+    # Solve
+    redox_regime::RedoxRegime       # iron/oxygen sinks
+    carbon_regime::CarbonRegime     # solid carbon
+    inner_iters::Int32              # inner iterations at the root
+    # Buffers
+    FMQ::F                          # log10 fO2 of FMQ (MAGEMin QFM, SLB Gibbs where unavailable)
+    IW::F                           # log10 fO2 of IW (SLB Gibbs)
+    dFMQ::F                         # log10 fO2 − FMQ
+    dIW::F                          # log10 fO2 − IW
+    # Iron redox
+    FeR_solid::F                    # solid Fe³⁺/ΣFe (metal-aware) [-]
+    FeR_melt::F                     # melt Fe³⁺/ΣFe [-]
+    metal_wt::F                     # native Fe mass fraction of the solid [-]
+    FeM_solid::F                    # solid Fe⁰/ΣFe, total [-]
+    FeM_net::F                      # solid Fe⁰/ΣFe from the net oxygen alone (lower bound) [-]
+    FeM_diss::F                     # metal paid for by oxygen leaving the solid [-]
+    FeM_disp::F                     # metal made by disproportionation at constant oxygen [-]
+    fe_clipped::Bool                # disproportionated metal clipped to the iron balance
+    # Shares of the budgets per phase [-] (0 when the budget is 0; O signed)
+    C_solid::F                      # graphite + carbonate
+    C_melt::F
+    C_fluid::F
+    H_solid::F
+    H_melt::F                       # water + H2
+    H_fluid::F
+    O_solid::F                      # iron + carbonate
+    O_melt::F                       # iron + CO2 + H2
+    O_fluid::F
+    # Fluid
+    n_fluid::F                      # fluid amount [mol / g point]
+    X_fluid::SVector{N_SPECIES,F}   # mole fractions, SP order (incipient composition when n = 0); extras: X_CH4 …
+    fH2::F                          # H2 fugacity [bar] (NaN above fluid_Pmax)
+    V_fluid::F                      # fluid volume [cm³ / g point]
+    # Water
+    aH2O::F                         # water activity [-]
+    Cw_solid::F                     # solid water content [wt% H2O of the solid]
+    S_H2O_melt::F                   # melt molecular H2O [wt%]
+    S_OH_melt::F                    # melt OH, as H2O [wt%]
+    # Flags
+    graphite::Bool                  # graphite / diamond present
+    carbonate::Bool                 # carbonate present
+    has_fluid::Bool                 # free fluid present
+    pinned::Bool                    # a sink at one of its ends (or absent): fO2 equality may not hold
+    deep::Bool                      # above fluid_Pmax (ideal pure water)
+    hfloor::Bool                    # solid water exceeds the hydrogen budget at the lowest fH2
+    escalated::Bool                 # coupled (z, ln φ) Newton used
+    fallback::Bool                  # nested fallback used
+end
+
+# --- Field names: every one after `result`; the selectable ones (X_fluid by species)
+const _FIELDS     = fieldnames(Outputs)[2:end]
+const _SELECTABLE = (Tuple(k for k in _FIELDS if k !== :X_fluid)..., (Symbol(:X_, k) for k in keys(SP))...)
+const _CPU_ONLY   = (:IW, :dIW)                 # SLB Gibbs energies: never compiled into a kernel
+const _QFM_ONLY   = (:FMQ, :dFMQ)               # on the GPU: MAGEMin QFM only (no Gibbs fallback)
+
+
+# Selection
+# ======================================================================================================
+
+"""
+    select_outputs(names::Symbol...) -> Tuple
+
+Output fields to carry in `Result.extras`, in this order: `Settings(extras = select_outputs(:dFMQ, :aH2O))`.
+Any `Outputs` field except `result`; the fluid composition by species (`:X_H2O`, …). Bool and enum fields are
+stored as numbers.
+"""
+function select_outputs(names::Symbol...)
+    foreach(_check_name, names)
+    return map(k -> Extra{k}(), names)
+end
+
+"""
+    check_extras(s::Settings, dev::Device)
+
+Validates `s.extras` for a device (called by `solve_point`; bulk launchers call it once before a launch).
+GPU: `IW`/`dIW` are refused (SLB Gibbs, CPU only); `FMQ`/`dFMQ` warn (MAGEMin QFM only, NaN where missing).
+"""
+function check_extras(s::Settings, dev::Device)
+    foreach(e -> _check_name(_name(e)), s.extras)
+    _full(dev) && return nothing
+    for e in s.extras
+        _name(e) in _CPU_ONLY && throw(ArgumentError("output :$(_name(e)) is CPU-only (SLB Gibbs energies): drop " *
+            "it from Settings.extras on GPUDevice and compute it with outputs(p, sol) on the CPU"))
+    end
+    any(e -> _name(e) in _QFM_ONLY, s.extras) && @warn "FMQ/dFMQ on GPUDevice use the MAGEMin QFM of the " *
+        "curve only: NaN where it is unavailable (the SLB Gibbs fallback is CPU-only)" maxlog = 1
+    return nothing
+end
+
+_name(::Extra{S}) where {S} = S
+_name(e) = throw(ArgumentError("Settings.extras: $e is not an output tag (build the tuple with select_outputs)"))
+
+function _check_name(k::Symbol)
+    k === :X_fluid && throw(ArgumentError("output :X_fluid is a vector: select its species instead (" *
+                                          join((Symbol(:X_, s) for s in keys(SP)), ", ") * ")"))
+    k in _SELECTABLE || throw(ArgumentError("unknown output :$k; selectable: " * join(_SELECTABLE, ", ")))
+    return nothing
+end
+
+
+# Evaluation
+# ======================================================================================================
+
+# --- Result.extras at the end of the solve (NaN when there is no root)
+@inline function _extras(ex::Tuple, c, dev::Device, ::Type{T}) where {T}
+    isfinite(c.res.logfO2) || return map(_ -> convert(T, NaN), ex)
+    return map(e -> _num(T, _extra(e, c, dev)), ex)
+end
+
+@inline _extra(e::Extra, c, ::CPUDevice) = _out(e, c)
+@inline _extra(e::Extra, c, ::GPUDevice) = _out_lean(e, c)
+
+@inline _num(::Type{T}, x::Enum) where {T} = convert(T, Integer(x))
+@inline _num(::Type{T}, x) where {T}       = convert(T, x)
+
+# --- The lean result with its extras attached
+@inline _with_extras(r::Result{T,Tuple{}}, ex::E) where {T,E} =
+    Result{T,E}(ntuple(i -> getfield(r, i), Val(fieldcount(Result{T,Tuple{}}) - 1))..., ex)
+
+"""
+    outputs(p::Point, sol, s = Settings()) -> Outputs
+
+Full report of a point solved by `solve_point(p, src, s, …)` (`sol` is its return value). CPU.
+"""
+function outputs(p::Point, sol, s::Settings = Settings())
+    res = sol.result
+    isfinite(res.logfO2) || return _nan_outputs(res)
+    pc = point_constants(p.P * GPA_TO_BAR, p.T)
+    tm = point_terms(p, pc, s, sol.curves.fe, sol.curves.water)
+    tr = InnerTrial(p, pc, s, tm, res.logfO2)
+    c  = (p = p, pc = pc, s = s, tm = tm, tr = tr, r = sol.inner, res = res, iters = sol.inner_iters)
+    return typeof(_nan_outputs(res))(res, map(k -> _out(Extra{k}(), c), _FIELDS)...)
+end
+
+# --- A failed solve: the lean result kept, unsolved regimes, NaN / false elsewhere
+function _nan_outputs(res::Result{F,E}) where {F,E}
+    v(::Type{T}) where {T} = T === Bool ? false : T <: Enum ? T(0) : T <: Integer ? zero(T) :
+                             T <: SVector ? T(ntuple(_ -> NaN, N_SPECIES)) : convert(T, NaN)
+    return Outputs{F,E}(res, map(v, fieldtypes(Outputs{F,E})[2:end])...)
+end
+
+
+# Fields
+# ======================================================================================================
+
+@inline _ftype(c) = typeof(c.res.logfO2)
+
+# --- Solve
+_out(::Extra{:redox_regime}, c)  = _state(c).redox
+_out(::Extra{:carbon_regime}, c) = _state(c).carbon
+_out(::Extra{:inner_iters}, c)   = Int32(c.iters)
+
+# --- Buffers: FMQ from the curve's MAGEMin QFM, SLB Gibbs where it is missing; IW from SLB Gibbs
+function _out(::Extra{:FMQ}, c)
+    q = c.tm.iron_solid.curve.qfm
+    return isfinite(q) ? convert(_ftype(c), q) : convert(_ftype(c), logfO2_FMQ(primal(c.tr.Pbar), primal(c.tr.T)))
+end
+_out(::Extra{:IW}, c)   = convert(_ftype(c), logfO2_IW(primal(c.tr.Pbar), primal(c.tr.T)))
+_out(::Extra{:dFMQ}, c) = c.res.logfO2 - _out(Extra{:FMQ}(), c)
+_out(::Extra{:dIW}, c)  = c.res.logfO2 - _out(Extra{:IW}(), c)
+
+# --- GPU: no Gibbs energies in the kernel (check_extras refuses IW/dIW, warns on FMQ/dFMQ)
+@inline _out_lean(e::Extra, c)          = _out(e, c)
+@inline _out_lean(::Extra{:FMQ}, c)     = convert(_ftype(c), c.tm.iron_solid.curve.qfm)
+@inline _out_lean(::Extra{:dFMQ}, c)    = c.res.logfO2 - _out_lean(Extra{:FMQ}(), c)
+@inline _out_lean(::Extra{:IW}, c)      = convert(_ftype(c), NaN)
+@inline _out_lean(::Extra{:dIW}, c)     = convert(_ftype(c), NaN)
+
+# --- Iron redox (TOex rules): metal from MAGEMin's assemblage, net oxygen from the solve
+@inline function _iron(c)
+    F, res = _ftype(c), c.res
+    si, mi = c.tm.iron_solid, c.tm.iron_melt
+    Z    = zero(F)
+    nFe  = si.Ms * iron_moles(c.p.solid)                              # Fe in the solid [mol / g point]
+    Rnet = nFe > 0 ? 2res.O_solid / convert(F, ATOMIC_MASS.O) / nFe : Z
+    metal = si.Ms > 0 ? convert(F, _lin(si.curve.w, si.curve.metal, res.O_solid / si.Ms)) : Z
+    FeM  = nFe > 0 ? metal * si.Ms / convert(F, ATOMIC_MASS.Fe) / nFe : Z
+    FeMn = max(Z, -Rnet / 2)
+    diss = min(FeMn, FeM)
+    disp = max(Z, FeM - diss)
+    dcap = max(Z, (1 - max(Rnet, Z) - diss) / 3)                      # 3 Fe²⁺ → 2 Fe³⁺ + Fe⁰
+    clip = disp - min(disp, dcap) > convert(F, 1e-9)
+    disp = min(disp, dcap)
+    FeM  = diss + disp
+    return (FeR_solid = clamp(Rnet + 2FeM, Z, one(F)), FeR_melt = mi.cap > 0 ? res.O_melt / mi.cap : Z,
+            metal_wt = metal, FeM_solid = FeM, FeM_net = FeMn, FeM_diss = diss, FeM_disp = disp, fe_clipped = clip)
+end
+for k in (:FeR_solid, :FeR_melt, :metal_wt, :FeM_solid, :FeM_net, :FeM_diss, :FeM_disp, :fe_clipped)
+    @eval _out(::Extra{$(QuoteNode(k))}, c) = _iron(c).$k
+end
+
+# --- Shares per phase
+@inline _share(x, b) = b != 0 ? x / b : zero(x)
+_out(::Extra{:C_solid}, c) = _share(c.res.C_graphite + c.res.C_carbonate, c.p.C)
+_out(::Extra{:C_melt}, c)  = _share(c.res.C_melt, c.p.C)
+_out(::Extra{:C_fluid}, c) = _share(c.res.C_fluid, c.p.C)
+_out(::Extra{:H_solid}, c) = _share(c.res.H_solid, c.p.H)
+_out(::Extra{:H_melt}, c)  = _share(c.res.H_melt + c.res.H_meltH2, c.p.H)
+_out(::Extra{:H_fluid}, c) = _share(c.res.H_fluid, c.p.H)
+_out(::Extra{:O_solid}, c) = _share(c.res.O_solid + c.res.O_carbonate, c.p.Oex)
+_out(::Extra{:O_melt}, c)  = _share(c.res.O_melt + c.res.O_meltCO2 + c.res.O_meltH2, c.p.Oex)
+_out(::Extra{:O_fluid}, c) = _share(c.res.O_fluid, c.p.Oex)
+
+# --- Fluid
+_out(::Extra{:n_fluid}, c) = c.r.n
+_out(::Extra{:X_fluid}, c) = c.r.X
+for (k, i) in pairs(SP)
+    @eval _out(::Extra{$(QuoteNode(Symbol(:X_, k)))}, c) = c.r.X[$i]
+end
+_out(::Extra{:fH2}, c)     = c.tr.hasH && !c.tr.deep ? exp(c.r.y) : convert(_ftype(c), NaN)
+_out(::Extra{:V_fluid}, c) = c.r.n > 0 ? c.r.n * zd09(c.r.X, c.tr.Pbar, c.tr.T).V : zero(_ftype(c))
+
+# --- Water
+@inline function _la(c)
+    F, tr = _ftype(c), c.tr
+    return !tr.hasH ? -convert(F, Inf) : tr.deep ? min(c.r.y, zero(F)) : ln_aw(c.tm.water, c.r.y, tr.f)
+end
+_out(::Extra{:aH2O}, c)       = exp(_la(c))
+_out(::Extra{:Cw_solid}, c)   = c.tr.hasH ? capacity(c.tm.water_solid, _la(c)) : zero(_ftype(c))
+_out(::Extra{:S_H2O_melt}, c) = c.tr.hasH ? solubility(c.tm.water_melt, _la(c)).H2O : zero(_ftype(c))
+_out(::Extra{:S_OH_melt}, c)  = c.tr.hasH ? solubility(c.tm.water_melt, _la(c)).OH : zero(_ftype(c))
+
+# --- Regimes and flags: solid at its ferric cap / metal floor, melt at its cap / near empty, carbon hosts
+@inline function _state(c)
+    F, res, p = _ftype(c), c.res, c.p
+    si, mi = c.tm.iron_solid, c.tm.iron_melt
+    sat  = convert(F, _SAT)
+    solid_absent = si.Ms <= 0 || si.stoich <= 0
+    melt_absent  = mi.cap <= 0
+    solid_sat    = !solid_absent && res.O_solid >= sat * si.stoich
+    solid_metal  = !solid_absent && si.floor > 0 && res.O_solid <= -sat * si.floor
+    melt_sat     = !melt_absent && res.O_melt >= sat * mi.cap
+    melt_floor   = !melt_absent && res.O_melt <= (1 - sat) * mi.cap
+    gph = p.C > 0 && res.C_graphite  >= convert(F, _PRESENT) * p.C
+    cbn = p.C > 0 && res.C_carbonate >= convert(F, _PRESENT) * p.C
+    redox  = solid_sat && melt_sat ? OXIDANT_EXHAUSTED : solid_sat ? SOLID_SATURATED : melt_sat ? MELT_SATURATED :
+             solid_metal ? SOLID_METAL_SATURATED : melt_floor ? MELT_DEPLETED : IRON_BUFFERED
+    carbon = p.C <= 0 ? NO_CARBON : cbn && gph ? CARBONATE_GRAPHITE_BUFFERED : cbn ? CARBONATE_SATURATED :
+             gph ? GRAPHITE_BUFFERED : CARBON_UNDERSATURATED
+    pinned = solid_sat || solid_metal || melt_sat || melt_floor || solid_absent || melt_absent
+    return (redox = redox, carbon = carbon, graphite = gph, carbonate = cbn, pinned = pinned)
+end
+_out(::Extra{:graphite}, c)  = _state(c).graphite
+_out(::Extra{:carbonate}, c) = _state(c).carbonate
+_out(::Extra{:pinned}, c)    = _state(c).pinned
+_out(::Extra{:has_fluid}, c) = c.r.n > 0
+_out(::Extra{:deep}, c)      = c.tr.deep
+_out(::Extra{:hfloor}, c)    = c.r.hfloor
+_out(::Extra{:escalated}, c) = c.r.escalated
+_out(::Extra{:fallback}, c)  = c.r.fallback
+
+
+# Printing
+# ======================================================================================================
+
+function Base.show(io::IO, ::MIME"text/plain", o::Outputs)
+    g(x) = string(round(Float64(primal(x)); sigdigits = 4))
+    r = o.result
+    row(a, b) = println(io, "  ", rpad(a, 46), b)
+    println(io, "Outputs: ", r.status, " / ", o.redox_regime, " / ", o.carbon_regime,
+            "  (", r.iters, " outer, ", o.inner_iters, " inner)")
+    row("log fO2 $(g(r.logfO2))", "ΔFMQ $(g(o.dFMQ))   ΔIW $(g(o.dIW))")
+    row("Fe³⁺/ΣFe solid $(g(o.FeR_solid))   melt $(g(o.FeR_melt))", "metal $(g(o.metal_wt))   Fe⁰/ΣFe $(g(o.FeM_solid))")
+    row("C shares: solid $(g(o.C_solid))   melt $(g(o.C_melt))", "fluid $(g(o.C_fluid))")
+    row("H shares: solid $(g(o.H_solid))   melt $(g(o.H_melt))", "fluid $(g(o.H_fluid))")
+    row("O shares: solid $(g(o.O_solid))   melt $(g(o.O_melt))", "fluid $(g(o.O_fluid))")
+    row("fluid n $(g(o.n_fluid)) mol/g   V $(g(o.V_fluid)) cm³/g", "X " * join(("$k $(g(o.X_fluid[i]))" for (k, i) in pairs(SP)), "  "))
+    row("a_H2O $(g(o.aH2O))   fH2 $(g(o.fH2)) bar", "solid water $(g(o.Cw_solid)) / sat $(g(r.Csat_solid)) wt%")
+    row("melt H2O $(g(o.S_H2O_melt))   OH $(g(o.S_OH_melt)) wt%", "melt sat $(g(r.Csat_melt)) wt%")
+    isempty(r.extras) || println(io, "  extras ", map(x -> round(Float64(primal(x)); sigdigits = 4), r.extras))
+    return nothing
+end

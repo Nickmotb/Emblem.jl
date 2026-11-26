@@ -50,6 +50,7 @@ end
     include("scripts/test_devices.jl")
     include("scripts/test_precision.jl")
     include("scripts/test_solid.jl")
+    include("scripts/test_outputs.jl")
     include("scripts/test_tables.jl")
 
     gpu = _detect_gpu() # loads the GPU package (after JET)

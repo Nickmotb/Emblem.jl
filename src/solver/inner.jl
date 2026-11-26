@@ -691,3 +691,26 @@ end
 
 # --- Total excess oxygen held at the inner solution: the oxygen demand D_O [g O / g point]
 @inline oxygen_demand(tr::InnerTrial, tm, r::InnerResult) = sum(values(oxygen_partition(tr, tm, r)))
+
+
+# Carbon and hydrogen
+# ======================================================================================================
+
+# --- Carbon [g C / g point] and hydrogen [g H2O-eq / g point] held by every host at the inner solution
+function volatile_partition(tr::InnerTrial{F}, tm, r::InnerResult) where {F}
+    f   = tr.f
+    Z   = zero(promote_type(F, typeof(r.x)))
+    mC  = convert(F, ATOMIC_MASS.C)
+    mH  = convert(F, SPECIES_MASS.H2O) / 2                              # g H2O-eq per mol H
+    Cs  = tr.hasC ? carbon(tm.C_solid, r.x, f) + Z : Z
+    Ccb = tr.hasC ? carbonate(tm.C_solid, r.x, f) + Z : Z
+    la  = !tr.hasH ? Z : tr.deep ? (primal(r.y) > 0 ? zero(r.y) : r.y) + Z : ln_aw(tm.water, r.y, f) + Z
+    return (C_graphite  = mC * (Cs - Ccb),
+            C_carbonate = mC * Ccb,
+            C_melt      = tr.hasC ? mC * carbon(tm.C_melt, r.x, f) + Z : Z,
+            C_fluid     = mC * r.n * sum(SVector{N_SPECIES,F}(NU_C) .* r.X) + Z,
+            H_solid     = tr.hasH ? mH * hydrogen(tm.water_solid, la) + Z : Z,
+            H_melt      = tr.hasH ? mH * hydrogen(tm.water_melt, la) + Z : Z,
+            H_meltH2    = tr.hasH && !tr.deep ? mH * hydrogen(tm.H2_melt, r.y) + Z : Z,
+            H_fluid     = mH * r.n * sum(2 .* SVector{N_SPECIES,F}(NU_H2) .* r.X) + Z)
+end

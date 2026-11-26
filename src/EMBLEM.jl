@@ -20,6 +20,7 @@ include("eos/deng20.jl")
 # === Thermodynamics
 include("thermo/gibbs.jl")
 include("thermo/equilibria.jl")
+include("thermo/slb.jl")
 
 # === Oxygen-balance terms
 include("terms/iron.jl")
@@ -41,6 +42,12 @@ include("solid/curves.jl")
 include("solid/live.jl")
 include("solid/tables.jl")
 include("solid/source.jl")
+
+# === Outputs
+include("outputs.jl")
+
+# === Public API
+export solve_point, outputs, Point, Composition, Settings, LiveSource, TableSource
 
 # === Exports
 

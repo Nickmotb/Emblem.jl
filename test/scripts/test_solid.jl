@@ -100,4 +100,49 @@ EMBLEM.refresh(rec::SolidRecord, ::Point, R, ::_FixedSource) = rec
         bad  = merge(prev, (result = EMBLEM.Result{Float64}(),))        # failed previous step: cold solve
         @test solve_point(pt(15.0, 1800.0, 2e-2), src, Settings(), CPUDevice(), bad).result.logfO2 ≈ prev.result.logfO2
     end
+
+    # C-O-H masses per host close the budgets; ceilings at a = 1; Result.extras == outputs() on the CPU
+    @testset "C-O-H hosts, ceilings, outputs and extras" begin
+        src = _FixedSource(rec(15.0, 1800.0), CurveSettings())
+        pt(; phi = 0.0, Oex = 2e-3, C = 1e-3, H = 2e-2) = Point(P = 15.0, T = 1800.0, phi = phi, Oex = Oex, C = C, H = H,
+                                                               solid = harz, melt = bas)
+        for p in (pt(), pt(phi = 0.05, Oex = 5e-4), pt(Oex = -1e-3, C = 2e-4, H = 1e-3), pt(phi = 0.02, Oex = 0.0, C = 0.0))
+            sol = solve_point(p, src); r = sol.result
+            @test r.status == CONVERGED
+            @test r.C_graphite + r.C_carbonate + r.C_melt + r.C_fluid ≈ p.C atol = 1e-12 * max(p.C, 1e-3)
+            @test r.H_solid + r.H_melt + r.H_meltH2 + r.H_fluid ≈ p.H rtol = 1e-10
+            @test r.O_solid + r.O_melt + r.O_meltCO2 + r.O_carbonate + r.O_fluid + r.O_meltH2 ≈ p.Oex atol = 1e-10
+            # Ceilings: top node of the water curve, Sun & Yao at a = 1; the content never above them
+            S1 = EMBLEM.solubility(EMBLEM.MeltWaterTerm(p, point_constants(1e4 * p.P, p.T), Settings()), 0.0)
+            @test r.Csat_solid ≈ exp(sol.curves.water.lC[end]) && r.Csat_melt ≈ S1.H2O + S1.OH
+            o = outputs(p, sol)
+            @test o.Cw_solid <= r.Csat_solid * (1 + 1e-12)
+            @test o.C_solid + o.C_melt + o.C_fluid ≈ (p.C > 0 ? 1 : 0) atol = 1e-10
+            @test o.H_solid + o.H_melt + o.H_fluid ≈ 1 atol = 1e-10
+            # Carbon regime follows the side of EMOG; no carbon is its own regime
+            fE = point_constants(1e4 * p.P, p.T).logfO2_EMOG
+            p.C == 0 && @test o.carbon_regime == EMBLEM.NO_CARBON
+            r.logfO2 < fE - 0.2 && @test !o.carbonate
+            r.logfO2 > fE + 0.2 && @test !o.graphite
+            @test o.redox_regime != EMBLEM.REDOX_UNSOLVED
+            # Every selectable field carried in Result.extras equals outputs(); the root is unchanged
+            sel = EMBLEM.select_outputs(EMBLEM._SELECTABLE...)
+            x = solve_point(p, src, Settings(extras = sel)).result
+            @test x.logfO2 == r.logfO2
+            ref = map(EMBLEM._SELECTABLE) do k
+                v = startswith(string(k), "X_") ? o.X_fluid[getfield(EMBLEM.SP, Symbol(string(k)[3:end]))] : getfield(o, k)
+                v isa Enum ? Float64(Integer(v)) : Float64(v)
+            end
+            @test all(isequal(a, b) || isapprox(a, b; rtol = 1e-12) for (a, b) in zip(x.extras, ref))
+            # Lean (GPU) profile: same values for the kernel-safe fields
+            ks = EMBLEM.select_outputs(:FeR_solid, :aH2O, :C_fluid, :H_solid, :X_H2O, :carbon_regime)
+            g  = solve_point(p, src, Settings(extras = ks), GPUDevice()).result
+            c  = solve_point(p, src, Settings(extras = ks)).result
+            @test all(isapprox(a, b; rtol = 1e-6, atol = 1e-12) for (a, b) in zip(g.extras, c.extras))
+        end
+        # A failed solve keeps its status, NaN extras
+        bad = merge(solve_point(pt(), src), (result = EMBLEM.Result{Float64}(),))
+        o   = outputs(pt(), bad)
+        @test o.redox_regime == EMBLEM.REDOX_UNSOLVED && isnan(o.dIW) && o.result.status == EMBLEM.NOT_SOLVED
+    end
 end

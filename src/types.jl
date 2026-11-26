@@ -111,7 +111,11 @@ struct SolidFeCurve{F<:Real,V<:AbstractVector{F}}
     f::V                    # log10 fO2 at each load, monotone non-decreasing
     metal::V                # metal mass fraction of the solid at each load
     w_floor::F              # load with all Fe as metal (≤ 0)
+    qfm::F                  # log10 fO2 of QFM at (P, T) from the same sb24 runs (NaN if unavailable)
 end
+SolidFeCurve{F,V}(w, f, metal, w_floor) where {F,V} = SolidFeCurve{F,V}(w, f, metal, w_floor, convert(F, NaN))
+SolidFeCurve(w::V, f::V, metal::V, w_floor::F, qfm = NaN) where {F,V<:AbstractVector{F}} =
+    SolidFeCurve{F,V}(w, f, metal, w_floor, convert(F, qfm))
 
 # --- Structurally bound water capacity curve for a given point
 struct SolidWaterCurve{F<:Real,V<:AbstractVector{F}}
@@ -160,8 +164,11 @@ function Point(; P, T, phi, Oex, C, H, solid::Composition, melt::Composition)
     return Point{F}(P, T, phi, Oex, C, H, solid, melt)
 end
 
+# --- Output field tag (an `Outputs` field name), carried by Settings.extras into Result.extras
+struct Extra{S} end
+
 # --- Solver default arguments
-Base.@kwdef struct Settings{F<:AbstractFloat}
+Base.@kwdef struct Settings{F<:AbstractFloat,X<:Tuple}
     species::NTuple{N_SPECIES,Bool} = DEFAULT_SPECIES   # active fluid species
     melt_dV::MeltVolumeModel = DENG20_INTERP        # melt oxybarometer volume term
     melt_H2::MeltH2Model     = H2_BASALT            # melt H2 solubility constants
@@ -184,7 +191,9 @@ Base.@kwdef struct Settings{F<:AbstractFloat}
     logfO2_lo::F   = -120.0    # outer bracket, lower end
     logfO2_hi::F   = 40.0      # outer bracket, upper end
     T_floor::F     = 298.15    # K, lowest temperature solved
+    extras::X      = ()        # outputs carried in Result.extras (select_outputs); none by default
 end
+Settings{F}(; extras::Tuple = (), kw...) where {F<:AbstractFloat} = Settings{F,typeof(extras)}(; extras, kw...)
 
 # --- Type-based selection of the solver profile at compile time (CPU: full solver, GPU: lean solver)
 #     Points needing the ideality escalations are DEFERRED to the CPU on a subsequent pass
@@ -200,7 +209,7 @@ struct GPUDevice <: Device end
 @enum Status::UInt8 NOT_SOLVED CONVERGED BRACKET_FAILED MAXITER_REACHED CLOSURE_FAILED DEFERRED
 
 # --- Solver output
-struct Result{F<:Real}
+struct Result{F<:Real,E<:Tuple}
     status::Status
     iters::Int32
     logfO2::F               # equilibrium log10 fO2
@@ -210,10 +219,26 @@ struct Result{F<:Real}
     O_carbonate::F          # solid carbonate
     O_fluid::F              # C-O-H fluid, signed
     O_meltH2::F             # H2 dissolved in the melt
+    # Carbon by host [g C / g point], sums to the C budget
+    C_graphite::F           # graphite / diamond
+    C_carbonate::F          # solid carbonate
+    C_melt::F               # CO2 dissolved in the melt
+    C_fluid::F              # C-O-H fluid
+    # Hydrogen by host [g H2O-equivalent / g point], sums to the H budget
+    H_solid::F              # solid water
+    H_melt::F               # melt water (H2O + OH)
+    H_meltH2::F             # H2 dissolved in the melt
+    H_fluid::F              # C-O-H fluid
+    # Water ceilings at a_H2O = 1, on the water curve of the solve
+    Csat_solid::F           # solid water capacity [wt% H2O of the solid]
+    Csat_melt::F            # melt water solubility, H2O + OH [wt% H2O of the melt]
+    # Consumer-selected outputs (Settings.extras order; Bool/enum as numbers)
+    extras::E
 end
 
-# --- Placeholder for a failed solve
-function Result{F}() where {F<:Real}
+# --- Placeholder for a failed solve (NaN extras for the selection of `s`)
+function Result{F}(s::Settings = Settings()) where {F<:Real}
     n = convert(F, NaN)
-    return Result{F}(NOT_SOLVED, Int32(0), n, n, n, n, n, n, n)
+    return Result{F,NTuple{length(s.extras),F}}(NOT_SOLVED, Int32(0), n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, n,
+                                                ntuple(_ -> n, Val(length(s.extras))))
 end

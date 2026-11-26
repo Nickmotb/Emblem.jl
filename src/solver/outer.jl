@@ -234,6 +234,13 @@ function _solve_fO2(p::Point, pc::PointConstants, s::Settings, tm, newton::Bool,
              !o.converged   ? (o.it >= s.maxiter ? MAXITER_REACHED : isfinite(o.F) ? BRACKET_FAILED : CLOSURE_FAILED) :
              closed         ? CONVERGED : CLOSURE_FAILED
     O = oxygen_partition(tr, tm, r)
-    res = Result{T}(status, Int32(o.it), f, O.O_solid, O.O_melt, O.O_meltCO2, O.O_carbonate, O.O_fluid, O.O_meltH2)
-    return (result = res, inner = r, inner_iters = iters)
+    V   = volatile_partition(tr, tm, r)
+    Sm  = solubility(tm.water_melt, zero(T))
+    res = Result{T,Tuple{}}(status, Int32(o.it), f, O.O_solid, O.O_melt, O.O_meltCO2, O.O_carbonate, O.O_fluid,
+                            O.O_meltH2, V.C_graphite, V.C_carbonate, V.C_melt, V.C_fluid, V.H_solid, V.H_melt,
+                            V.H_meltH2, V.H_fluid, convert(T, capacity(tm.water_solid, zero(T))),
+                            convert(T, Sm.H2O + Sm.OH), ())
+    # Consumer-selected outputs, on the same root state
+    ex  = _extras(s.extras, (p = p, pc = pc, s = s, tm = tm, tr = tr, r = r, res = res, iters = iters), dev, T)
+    return (result = _with_extras(res, ex), inner = r, inner_iters = iters)
 end
