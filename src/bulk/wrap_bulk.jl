@@ -1,5 +1,6 @@
-# Bulk solves: many points per call (CPU threads; GPU launches at step 15)
+# Bulk solves: many points per call (CPU threads; GPU batches, launched by the KernelAbstractions extension)
 # ======================================================================================================
 # ======================================================================================================
 
 include("cpu_threads.jl")
+include("gpu_stage.jl")

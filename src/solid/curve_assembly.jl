@@ -18,13 +18,16 @@ fe_curve(s::FeScan) = SolidFeCurve(copy(s.w), issorted(s.f) ? copy(s.f) : isoton
 
 Signed Fe³⁺/ΣFe of the solid at log10 fO2 `f`: inverse of the scan inside it, O/stoich on the continuation above.
 """
-function solid_R(scan::FeScan, t::SolidIronTerm, f)
+solid_R(scan::FeScan, t::SolidIronTerm, f) = solid_R(scan.R, scan.w, t, f)
+
+# --- On the scan's nodes R and loads w (any vectors: also a GPU batch's host copy of the curve)
+function solid_R(Rn::AbstractVector, wn::AbstractVector, t::SolidIronTerm, f)
     s = oxygen(t, f)                                     # [g O g⁻¹ point]
     w = s / t.Ms
-    w > scan.w[end] && return clamp(s / t.stoich, scan.R[end], 1.0)
-    w <= scan.w[1] && return scan.R[1]
-    k = searchsortedlast(scan.w, w)
-    return scan.R[k] + (scan.R[k+1] - scan.R[k]) * (w - scan.w[k]) / (scan.w[k+1] - scan.w[k])
+    w > wn[end] && return clamp(s / t.stoich, Rn[end], one(w))       # no Float64 literal: also runs in kernels
+    w <= wn[1] && return Rn[1]
+    k = searchsortedlast(wn, w)
+    return Rn[k] + (Rn[k+1] - Rn[k]) * (w - wn[k]) / (wn[k+1] - wn[k])
 end
 
 
@@ -126,6 +129,15 @@ function deep_record(rec::SolidRecord, R)
     R >= Rs[end] && return rec.deep[end]
     k = searchsortedlast(Rs, R)
     return _mix(rec.deep[k], rec.deep[k+1], (R - Rs[k]) / (Rs[k+1] - Rs[k]))
+end
+
+# --- Solid water capacity at a_H2O = 1 [wt%], the assemblage at Fe³⁺/ΣFe R: the top node of water_curve
+#     (um: the buffered record at a = 1 and R, unused above the hand-over)
+function top_capacity(rec::SolidRecord, um::NAMRecord, R, cs::CurveSettings, wp::WaterPT = water_pt(rec.P, rec.T))
+    wd = deep_weight(rec.db, rec.P, cs)
+    Cd = wd > 0 ? deep_capacity(deep_record(rec, R), wp, 1.0, cs) : 0.0
+    C  = wd >= 1 ? Cd : (1 - wd) * max(um_capacity(um, wp, 1.0, cs), 1e-10) + wd * Cd
+    return max(C, 1e-10)
 end
 
 # --- Exact DHMS pair changes between adjacent nodes, as ramp nodes la* ± dhms_ramp

@@ -62,10 +62,8 @@ end
 function _solve_point(ws, p::Point, src::RecordSource, s::Settings, dev::Device)
     cs  = settings(src)
     pc  = point_constants(p.P * GPA_TO_BAR, p.T)
-    rec = _record(ws, p, src)
-    fe  = _fe_curve(ws, rec.scan)
     R   = cs.Rsol
-    wc  = _water_curve(ws, nothing, rec, R, cs)
+    rec, fe, wc = _curves(ws, p, src, R)
     tm  = point_terms(p, pc, s, fe, wc)
     o   = solve_fO2(p, pc, s, tm, dev)
     return _R_passes(ws, p, src, s, dev, cs, pc, rec, fe, R, wc, tm, o)
@@ -76,13 +74,20 @@ function _solve_point(ws, p::Point, src::RecordSource, s::Settings, dev::Device,
     cs  = settings(src)
     pc  = point_constants(p.P * GPA_TO_BAR, p.T)
     R   = prev.R
+    rec, fe, wc = _curves(ws, p, src, R)
+    tm  = point_terms(p, pc, s, fe, wc)
+    o   = solve_fO2(p, pc, s, tm, dev, prev)
+    return _R_passes(ws, p, src, s, dev, cs, pc, rec, fe, R, wc, tm, o)
+end
+
+# --- Record and curves of a point, the water curve at Fe³⁺/ΣFe R (cold: Rsol; seeded: the previous step's)
+function _curves(ws, p::Point, src::RecordSource, R)
+    cs  = settings(src)
     rec = _record(ws, p, src)
     R == cs.Rsol || (rec = _refresh(ws, rec, p, R, src))
     fe  = _fe_curve(ws, rec.scan)
     wc  = _water_curve(ws, nothing, rec, R, cs)
-    tm  = point_terms(p, pc, s, fe, wc)
-    o   = solve_fO2(p, pc, s, tm, dev, prev)
-    return _R_passes(ws, p, src, s, dev, cs, pc, rec, fe, R, wc, tm, o)
+    return rec, fe, wc
 end
 
 # --- Allocating path, the default (no workspace: live and custom sources); table-mode workspace methods in source_tables_workspace.jl
@@ -94,18 +99,46 @@ _water_curve(_, _, rec::SolidRecord, R, cs::CurveSettings)  = water_curve(rec, R
 # --- R-consistency passes after the first solve
 function _R_passes(ws, p::Point, src::RecordSource, s::Settings, dev::Device, cs, pc, rec, fe, R, wc, tm, o)
     for _ in 2:(cs.R_consistent ? cs.R_maxpass : 1)
-        o.result.status == CONVERGED || break
-        Rn = solid_R(rec.scan, tm.iron_solid, o.result.logfO2)
-        abs(Rn - R) <= cs.R_tol && break
-        recn = _refresh(ws, rec, p, Rn, src)
-        wcn  = _water_curve(ws, wc, recn, Rn, cs)
-        tmn  = point_terms(p, pc, s, fe, wcn)
-        # Solid water at the solution barely changes (saturated: the ingassed amount): keep this pass
-        _water_change(p, s, tm, tmn, o) <= cs.R_skip && break
-        R, rec, wc, tm = Rn, recn, wcn, tmn
-        o   = solve_fO2(p, pc, s, tm, dev, o)                        # warm: from the previous pass's root
+        st = _R_step(ws, p, src, s, cs, pc, rec, fe, R, wc, tm, o)
+        st.go || break
+        R, rec, wc, tm = st.R, st.rec, st.wc, st.tm
+        o = solve_fO2(p, pc, s, tm, dev, o)                          # warm: from the previous pass's root
     end
+    o = merge(o, (result = _csat_at_root(ws, p, src, cs, rec, tm, o.result),))
     return merge(o, (curves = (fe = fe, water = wc), record = rec, R = R))
+end
+
+# --- Result with the solid water solubility (a_H2O = 1) at the solid's Fe³⁺/ΣFe at the root, not at the R the
+#     water curve was built at (the curve's capacity barely moves the root, the ceiling can move a lot)
+function _csat_at_root(ws, p::Point, src::RecordSource, cs, rec, tm, r::Result)
+    r.status == CONVERGED || return r
+    Rs = solid_R(rec.scan, tm.iron_solid, r.logfO2)
+    return _with_csat(r, top_capacity(rec, _um_top(ws, rec, p, Rs, src), Rs, cs))
+end
+
+# --- Buffered record at a_H2O = 1 and Fe³⁺/ΣFe R (any record from rec where none is used: the deep-only range)
+function _um_top(ws, rec::SolidRecord, p::Point, R, src::RecordSource)
+    isempty(rec.um) && return rec.deep[1]
+    return _refresh(ws, rec, p, R, src).um[end]
+end
+
+const _CSAT = Base.fieldindex(Result, :Csat_solid)
+@inline _with_csat(r::Result{F,E}, C) where {F,E} =
+    Result{F,E}(ntuple(i -> i == _CSAT ? convert(F, C) : getfield(r, i), Val(fieldcount(Result{F,E})))...)
+
+# --- One R-consistency decision after a solve `o` (shared by the CPU passes and the GPU host stage):
+#     go = re-solve with the record, water curve and terms rebuilt at the solid's Fe³⁺/ΣFe at the root
+function _R_step(ws, p::Point, src::RecordSource, s::Settings, cs, pc, rec, fe, R, wc, tm, o)
+    stay = (go = false, R = R, rec = rec, wc = wc, tm = tm)
+    o.result.status == CONVERGED || return stay
+    Rn = solid_R(rec.scan, tm.iron_solid, o.result.logfO2)
+    abs(Rn - R) <= cs.R_tol && return stay
+    recn = _refresh(ws, rec, p, Rn, src)
+    wcn  = _water_curve(ws, wc, recn, Rn, cs)
+    tmn  = point_terms(p, pc, s, fe, wcn)
+    # Solid water at the solution barely changes (saturated: the ingassed amount): keep this pass
+    _water_change(p, s, tm, tmn, o) <= cs.R_skip && return stay
+    return (go = true, R = Rn, rec = recn, wc = wcn, tm = tmn)
 end
 
 # --- Relative change of the solid water capacity at the solution's ln a_H2O between two sets of terms

@@ -34,19 +34,20 @@ end
 
 """
     solve_points!(out, pts, src, s = Settings(), dev = CPUDevice(); state = nothing, ntasks = Threads.nthreads(),
-                  chunk = 0) -> out
+                  chunk = 0, batch = 2^16) -> out
 
 Solves every point of `pts` with the solid curves of `src`, writing `out[i]` (`Result`). Table sources run on
 `ntasks` tasks that take chunks of `chunk` points (0: automatic) as they finish; live sources solve one point at a
 time. With `state` (one `PointState` per point), each point is seeded from its entry when that converged and the
 entry is overwritten. A point that throws is reported `NOT_SOLVED` (one warning per call). Element types:
 `typeof(Result{F}(s))` and `typeof(PointState{F}(s))`, with `F` the points' float type.
+
+With `dev = GPUDevice(backend; ...)` (table sources; the backend package loaded), the curves are built on `ntasks`
+CPU tasks and the points solved on the GPU in batches of `batch`; DEFERRED points are re-solved on the CPU.
 """
 function solve_points!(out::AbstractVector{<:Result}, pts::AbstractVector{<:Point}, src::RecordSource,
                        s::Settings = Settings(), dev::Device = CPUDevice(); state = nothing,
-                       ntasks::Integer = Threads.nthreads(), chunk::Integer = 0)
-    dev isa GPUDevice && throw(ArgumentError("solve_points! runs on CPU threads: use CPUDevice() (GPU bulk launches " *
-                                             "are not available yet)"))
+                       ntasks::Integer = Threads.nthreads(), chunk::Integer = 0, batch::Integer = 2^16)
     Base.require_one_based_indexing(out, pts)
     n = length(pts)
     length(out) == n || throw(DimensionMismatch("out has $(length(out)) entries for $n points"))
@@ -56,6 +57,7 @@ function solve_points!(out::AbstractVector{<:Result}, pts::AbstractVector{<:Poin
     end
     check_extras(s, dev)
     _check_eltypes(out, state, pts, s)
+    dev isa GPUDevice && return _gpu_points!(out, pts, src, s, dev, state, ntasks, batch)
     errs = _BulkErrors()
     if _bulk_threaded(src) && ntasks > 1 && n > 1
         ch   = chunk > 0 ? Int(chunk) : clamp(n ÷ (8ntasks), 1, 64)
@@ -83,6 +85,19 @@ function solve_points(pts::AbstractVector{<:Point}, src::RecordSource, s::Settin
                       dev::Device = CPUDevice(); kw...)
     out = Vector{typeof(Result{_pfloat(eltype(pts))}(s))}(undef, length(pts))
     return solve_points!(out, pts, src, s, dev; kw...)
+end
+
+# --- GPU bulk: host checks, then the launcher of the KernelAbstractions extension
+function _gpu_points!(out, pts, src::RecordSource, s::Settings, dev::GPUDevice, state, ntasks, batch)
+    dev.backend === nothing && throw(ArgumentError("GPU bulk solves need a backend: GPUDevice(MetalBackend()), " *
+                                                   "GPUDevice(CUDABackend()) or GPUDevice(ROCBackend())"))
+    src isa TableSource || throw(ArgumentError("GPU bulk solves need a TableSource (curves interpolated on the host): " *
+                                               "use TableSource(:default) or another generated set (list_tables())"))
+    (batch > 0 && ntasks > 0) || throw(ArgumentError("batch and ntasks must be positive"))
+    errs = _BulkErrors()
+    isempty(pts) || _gpu_bulk!(out, pts, src, s, dev, state, Int(ntasks), Int(batch), errs)
+    _bulk_report(errs, length(pts))
+    return out
 end
 
 # --- One task: its own workspace, chunks of points from the shared counter until none are left

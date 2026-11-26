@@ -1,12 +1,9 @@
 # Real-GPU check of the lean profile on the backend found by runtests.jl (GPU_BACKEND: :Metal, :CUDA or :AMDGPU)
-using KernelAbstractions, Adapt
+using KernelAbstractions
 using EMBLEM: solve_fO2, resolve_deferred, solve_inner, oxygen_demand, point_terms, point_constants, InnerTrial,
               Settings, SolidFeCurve, SolidWaterCurve, Composition, Point, SVector, GPUDevice, CONVERGED, DEFERRED,
-              GPA_TO_BAR
-
-# Device arrays inside the curves (moves to a package extension at step 15)
-Adapt.@adapt_structure SolidFeCurve
-Adapt.@adapt_structure SolidWaterCurve
+              GPA_TO_BAR, TableSource, PointState, solve_points, select_outputs
+@isdefined(synthetic_set) || include("synthetic_set.jl")
 
 # KernelAbstractions backend and device array of the detected package (loaded by runtests.jl)
 const GPU_KA, GPU_ARRAY = GPU_BACKEND === :Metal ? (Metal.MetalBackend(), Metal.MtlArray) :
@@ -91,4 +88,42 @@ end
         c  = solve_fO2(p, pc, s64x, point_terms(p, pc, s64x, fe, wc), GPUDevice()).result
         @test all(isapprox(a, b; rtol = 5e-2, atol = 1e-4) for (a, b) in zip(r.extras, c.extras))
     end
+end
+
+# Bulk launches (solve_points with GPUDevice(backend)) against the kernel's code run on the host (host_bulk)
+@testset "GPU bulk: $GPU_BACKEND launches" begin
+    ts  = synthetic_set(mktempdir()); src = TableSource(ts); s = Settings()
+    pts, moved = synthetic_points(100)
+    dev = GPUDevice(GPU_KA)
+
+    # KernelAbstractions CPU backend in Float64: the same code compiled for a device = its host run
+    h64, _ = host_bulk(pts, src, s, Float64)
+    g64 = solve_points(pts, src, s, GPUDevice(KernelAbstractions.CPU(); precision = Float64); batch = 32)
+    @test all(k -> g64[k].status == h64[k].status, eachindex(pts))
+    @test all(k -> isequal(g64[k], h64[k]) || isapprox(g64[k].logfO2, h64[k].logfO2; atol = 1e-12), eachindex(pts))
+
+    # The GPU in Float32: several batches (double buffering), = the host run in Float32 to Float32 resolution
+    h32, _ = host_bulk(pts, src, s, Float32)
+    g = solve_points(pts, src, s, dev; batch = 32)
+    @test all(k -> g[k].status == h32[k].status, eachindex(pts))
+    ok = [k for k in eachindex(pts) if g[k].status == CONVERGED]
+    @test length(ok) >= 90
+    @test maximum(k -> abs(g[k].logfO2 - h32[k].logfO2), ok) < 1e-2
+    @test maximum(k -> abs(g[k].Csat_solid / h32[k].Csat_solid - 1), ok) < 1e-3
+    # Two drivers on one device, other batch size: the same results
+    g2 = solve_points(pts, src, s, GPUDevice(GPU_KA; devices = (1, 1)); batch = 16)
+    @test all(k -> isequal(g2[k], g[k]), eachindex(pts))
+
+    # Seeded step: state written by the first call seeds the second (as on the host). The device and host Float32
+    # round differently, so a point may be handed back to the CPU on one side only -> a few such points are allowed
+    st, sh = fill(PointState{Float64}(s), length(pts)), fill(PointState{Float64}(s), length(pts))
+    solve_points(pts, src, s, dev; state = st); host_bulk(pts, src, s, Float32; state = sh)
+    @test count(k -> st[k].R != sh[k].R, eachindex(pts)) <= 3
+    o2 = solve_points(moved, src, s, dev; state = st); oh, _ = host_bulk(moved, src, s, Float32; state = sh)
+    @test all(k -> o2[k].status == oh[k].status, eachindex(pts))
+    @test maximum(k -> o2[k].status == CONVERGED ? abs(o2[k].logfO2 - oh[k].logfO2) : 0.0, eachindex(pts)) < 1e-2
+
+    # Float64 only where the backend has it
+    KernelAbstractions.supports_float64(GPU_KA) ||
+        @test_throws ArgumentError solve_points(pts, src, s, GPUDevice(GPU_KA; precision = Float64))
 end

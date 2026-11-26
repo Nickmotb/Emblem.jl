@@ -93,12 +93,15 @@ using EMBLEM: table_spec, table_sizes, table_arrays, nodes_sb24, nodes_um, grid_
     end
 
     @testset "List and clear" begin
-        io = devnull                                                      # no listing / removal lines in the test log
-        @test length(list_tables(; dir, io)) == 1
+        io = devnull                                                      # no removal lines in the test log
+        l  = list_tables(; dir)
+        @test length(l) == 1 && l[1].tag == "synthetic" && l[1].fe == "complete" && l[1].nR == length(sp.R)
+        shown = sprint(show, MIME("text/plain"), l)
+        @test occursin("synthetic", shown) && occursin("P×T per sector", shown) && count(==('\n'), shown) == 2
         clear_tables("synthetic"; tables = :water, dir, io)
         @test !isfile(joinpath(path, "water_deep.bin")) && isfile(joinpath(path, "fe_f.bin"))
         @test_throws ErrorException load_tables("synthetic"; dir) # water incomplete now
         clear_tables(:all; dir, io)
-        @test isempty(list_tables(; dir, io))
+        @test isempty(list_tables(; dir)) && occursin("No table sets", sprint(show, MIME("text/plain"), list_tables(; dir)))
     end
 end

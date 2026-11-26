@@ -1,0 +1,135 @@
+# GPU bulk solves, host side (no KernelAbstractions: runs in CI). The kernel's code is run on the host
+# (_slot_solve via host_bulk); the launches themselves are checked in test_gpu.jl on a real backend.
+using EMBLEM: GPUDevice, CPUDevice, GPUBatch, _precision, _tag, _full, _to, csat_nodes, _stage!, _R_guess, _record,
+              _fe_curve, _refresh, _curves, workspace, point_constants, point_terms, solve_fO2, _csat_at_root,
+              top_capacity, _um_top, water_pt, _interp, _slot_solve, _cpu_redo, solve_point, solve_points, PointState,
+              Result, InnerResult, Settings, LiveSource, TableSource, Point, CONVERGED, DEFERRED, CLOSURE_FAILED,
+              OVER_BUDGET, NOT_SOLVED, GPA_TO_BAR, select_outputs
+@isdefined(synthetic_set) || include("synthetic_set.jl")
+
+struct _FakeBackend end  # stands in for a KA backend (host checks)
+
+# --- Function barriers for @allocated
+_alloc_stage(hb, ws, p, src, s, prev, nodes) = @allocated _stage!(hb, 1, ws, 1, p, src, s, prev, nodes)
+
+@testset "GPU bulk: host side" begin
+
+    ts = synthetic_set(mktempdir()); sp = ts.spec; src = TableSource(ts); cs = sp.cs
+    pts, moved = synthetic_points(80)
+    s     = Settings()
+    nodes = csat_nodes(sp)
+    ref   = [solve_point(p, src, s) for p in pts]
+
+    @testset "Device type" begin
+        d0 = GPUDevice()
+        @test isbits(d0) && d0.backend === nothing && _precision(d0) === Float32 && _tag(d0) === d0 && !_full(d0)
+        d = GPUDevice(_FakeBackend(); devices = (1, 2), precision = Float64)
+        @test isbits(d) && _precision(d) === Float64 && d.devices == (1, 2) && _tag(d) === GPUDevice() && !_full(d)
+    end
+
+    @testset "Host checks" begin
+        fake = GPUDevice(_FakeBackend())
+        @test_throws ArgumentError solve_points(pts, src, s, GPUDevice())                    # no backend
+        @test_throws ArgumentError solve_points(pts, LiveSource(), s, fake)                  # tables only
+        @test_throws ArgumentError solve_points(pts, src, s, fake; batch = 0)
+        @test_throws ArgumentError solve_points(pts, src, Settings(extras = select_outputs(:dIW)), fake)   # CPU-only output
+        Base.get_extension(EMBLEM, :EMBLEMKernelAbstractionsExt) === nothing &&
+            @test_throws ErrorException solve_points(pts, src, s, fake)                      # no backend package loaded
+    end
+
+    @testset "Conversions" begin
+        o   = ref[1]
+        p32 = _to(Float32, pts[1])
+        @test p32 isa Point{Float32} && p32.P ≈ pts[1].P && p32.solid.w ≈ pts[1].solid.w
+        r32, i32 = _to(Float32, o.result), _to(Float32, o.inner)
+        @test r32 isa Result{Float32} && r32.status == o.result.status && r32.logfO2 ≈ o.result.logfO2
+        @test i32 isa InnerResult{Float32} && i32.converged == o.inner.converged
+        sx  = Settings(extras = select_outputs(:aH2O, :dFMQ)); s32 = _to(Float32, sx)
+        @test s32 isa Settings{Float32} && s32.extras === sx.extras && s32.maxiter == sx.maxiter && s32.tol == Float32(sx.tol)
+        @test _to(Float64, o.result) === o.result
+    end
+
+    @testset "Solubility nodes and helpers" begin
+        @test issorted(nodes) && allunique(nodes) && maximum(diff(nodes)) <= 0.2 + 1e-12
+        @test all(x -> any(y -> abs(x - y) < 1e-9, nodes), vcat(sp.Rw, sp.Ru))              # every record node
+        @test _interp([0.0, 1.0, 3.0], [1.0, 3.0, 4.0], 2.0) == 3.5
+        @test _interp([0.0, 1.0], [1.0, 3.0], -1.0) == 1.0 && _interp([0.0, 1.0], [1.0, 3.0], 5.0) == 3.0
+        @test _cpu_redo(DEFERRED) && _cpu_redo(CLOSURE_FAILED) && !_cpu_redo(CONVERGED) && !_cpu_redo(OVER_BUDGET)
+    end
+
+    # Each slot = the CPU pieces: curves at the R guess (cold) or the previous step's R (seeded), table, seed
+    @testset "Host stage = CPU pieces" begin
+        ws, ws2 = workspace(src), workspace(src)
+        hb = GPUBatch(Float64, Float64, s, sp, length(pts))
+        for (k, p) in enumerate(pts)
+            prev = isodd(k) ? nothing : PointState(ref[k])
+            _stage!(hb, k, ws, k, p, src, s, prev, nodes)
+            seeded = prev !== nothing && prev.result.status == CONVERGED
+            pc  = point_constants(p.P * GPA_TO_BAR, p.T)
+            rec = _record(ws2, p, src); fe = _fe_curve(ws2, rec.scan)
+            R   = seeded ? prev.R : _R_guess(p, pc, s, rec, fe)
+            @test hb.ok[k] && hb.idx[k] == k && hb.R[k] == R
+            @test hb.W[k, :] == fe.w && hb.Fv[k, :] == fe.f && hb.M[k, :] == fe.metal && hb.wfl[k] == fe.w_floor
+            rec, _, wc = _curves(ws2, p, src, R)
+            m = hb.nw[k]
+            @test m == length(wc.la) && hb.LA[k, 1:m] == wc.la && hb.LC[k, 1:m] == wc.lC
+            wp = water_pt(rec.P, rec.T)
+            @test all(hb.CT[k, j] == top_capacity(rec, _um_top(ws2, rec, p, nodes[j], src), nodes[j], cs, wp)
+                      for j in eachindex(nodes))
+            @test seeded ? hb.seedr[k] === prev.result : hb.seedr[k].status == NOT_SOLVED
+        end
+    end
+
+    # The kernel's code (Float64, on the host) = an independent single pass at the slot's R: same root and hosts,
+    # the solubility looked up on the table = its exact value at the root's Fe³⁺/ΣFe; re-solves = CPU full solve
+    @testset "Kernel code = single corrected pass" begin
+        out, hb = host_bulk(pts, src, s, Float64)
+        ws = workspace(src); nk = 0
+        for (k, p) in enumerate(pts)
+            hb.ok[k] || continue
+            if _cpu_redo(hb.res[k].status)
+                @test same(out[k], ref[k].result)
+                continue
+            end
+            pc = point_constants(p.P * GPA_TO_BAR, p.T)
+            rec, fe, wc = _curves(ws, p, src, hb.R[k]); tm = point_terms(p, pc, s, fe, wc)
+            r  = _csat_at_root(ws, p, src, cs, rec, tm, solve_fO2(p, pc, s, tm, GPUDevice()).result)
+            @test out[k].status == r.status && isapprox(out[k].logfO2, r.logfO2; atol = 1e-12) &&
+                  isapprox(out[k].H_solid, r.H_solid; rtol = 1e-10)                       # views vs vectors: round-off
+            @test isapprox(out[k].Csat_solid, r.Csat_solid; rtol = 1e-2)
+            nk += out[k].status == CONVERGED
+        end
+        @test nk >= 70
+        # Forced hand-back (the lean profile cannot converge the fluid cases): those re-solved on the CPU
+        hard = Settings(inner_maxiter = 2)
+        oh, hh = host_bulk(pts[1:20], src, hard, Float64)
+        redo = filter(k -> _cpu_redo(hh.res[k].status), 1:20)
+        @test length(redo) >= 5
+        @test all(same(oh[k], solve_point(pts[k], src, hard).result) for k in redo)
+        # Seeded step: state carries the slot's R and results
+        st = [PointState(o) for o in ref]
+        o2, h2 = host_bulk(moved, src, s, Float64; state = st)
+        @test all(k -> same(st[k].result, o2[k]), eachindex(pts))
+        @test all(k -> _cpu_redo(h2.res[k].status) || st[k].R == h2.R[k], eachindex(pts))
+        # Float32 kernel: same statuses (non-converged ones go to the CPU), roots to Float32 resolution
+        o32, _ = host_bulk(pts, src, s, Float32)
+        @test all(k -> o32[k].status == out[k].status, eachindex(pts))
+        @test maximum(abs(o32[k].logfO2 - out[k].logfO2) for k in eachindex(pts) if out[k].status == CONVERGED) < 1e-2
+    end
+
+    @testset "Allocations and inference" begin
+        ws = workspace(src); s32 = _to(Float32, s)
+        hb = GPUBatch(Float32, Float64, s32, sp, 2)
+        prev = PointState(ref[2])
+        _alloc_stage(hb, ws, pts[1], src, s, nothing, nodes); _alloc_stage(hb, ws, moved[2], src, s, prev, nodes)
+        @test _alloc_stage(hb, ws, pts[1], src, s, nothing, nodes) == 0
+        @test _alloc_stage(hb, ws, moved[2], src, s, prev, nodes) == 0
+        @static if RUN_JET
+            # EMBLEM code only: the Point constructor's error message (throw path) dispatches inside Base's show
+            JET.@test_opt target_modules = (EMBLEM,) _stage!(hb, 1, ws, 1, pts[1], src, s, nothing, nodes)
+            JET.@test_opt target_modules = (EMBLEM,) _stage!(hb, 2, ws, 2, moved[2], src, s, prev, nodes)
+            JET.@test_opt _slot_solve(1, hb.pts, hb.pcs, s32, hb.seedr, hb.seedi, hb.W, hb.Fv, hb.M, hb.wfl, hb.qfm,
+                                      hb.LA, hb.LC, hb.nw, Float32.(sp.R), Float32.(nodes), hb.CT)
+        end
+    end
+end

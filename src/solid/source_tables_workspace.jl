@@ -106,3 +106,5 @@ _record(ws::Workspace, p::Point, src::TableSource)                    = solid_re
 _refresh(ws::Workspace, rec::SolidRecord, ::Point, R, src::TableSource)  = um_refresh!(ws, rec, R, src.ts)
 _fe_curve(ws::Workspace, scan::FeScan)                                = fe_curve!(ws, scan)
 _water_curve(ws::Workspace, cur, rec::SolidRecord, R, cs::CurveSettings) = water_curve!(ws, cur, rec, R, cs)
+_um_top(::Workspace, rec::SolidRecord, ::Point, R, src::TableSource) =
+    isempty(rec.um) ? rec.deep[1] : table_um_top(src.ts, rec.P, rec.T, rec.db, rec.p, R)

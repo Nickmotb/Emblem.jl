@@ -123,6 +123,10 @@ struct SolidWaterCurve{F<:Real,V<:AbstractVector{F}}
     lC::V                   # ln capacity [wt% H2O] at the nodes
 end
 
+# --- Device arrays inside the curves (adapt(backend_array, curve) moves its vectors)
+Adapt.@adapt_structure SolidFeCurve
+Adapt.@adapt_structure SolidWaterCurve
+
 
 # Melt
 # ======================================================================================================
@@ -199,7 +203,26 @@ Settings{F}(; extras::Tuple = (), kw...) where {F<:AbstractFloat} = Settings{F,t
 #     Points needing the ideality escalations are DEFERRED to the CPU on a subsequent pass
 abstract type Device end
 struct CPUDevice <: Device end
-struct GPUDevice <: Device end
+
+"""
+    GPUDevice()
+    GPUDevice(backend; devices = nothing, precision = Float32)
+
+Lean solver profile. `GPUDevice()` is the profile tag (as inside kernels); with a KernelAbstractions `backend`
+(e.g. `MetalBackend()`, `CUDABackend()`) it selects GPU bulk solves in `solve_points!`: on the device ids `devices`
+(`nothing`: all of the backend's), with kernels in `precision` (Float64 only where the backend supports it).
+"""
+struct GPUDevice{B,T<:AbstractFloat,D} <: Device
+    backend::B              # KernelAbstractions backend (nothing: profile tag only)
+    devices::D              # device ids for multi-GPU (nothing: all of the backend's)
+end
+GPUDevice() = GPUDevice{Nothing,Float32,Nothing}(nothing, nothing)
+GPUDevice(backend; devices = nothing, precision::Type{<:AbstractFloat} = Float32) =
+    GPUDevice{typeof(backend),precision,typeof(devices)}(backend, devices)
+
+# --- Kernel float type; the plain profile tag handed to kernels (one compiled lean tree for every backend)
+@inline _precision(::GPUDevice{B,T}) where {B,T} = T
+@inline _tag(::GPUDevice) = GPUDevice()
 
 # --- Full profile: coupled (z, ln φ) escalation and nested fallback compiled in
 @inline _full(::CPUDevice) = true
@@ -230,7 +253,7 @@ struct Result{F<:Real,E<:Tuple}
     H_melt::F               # melt water (H2O + OH)
     H_meltH2::F             # H2 dissolved in the melt
     H_fluid::F              # C-O-H fluid
-    # Water ceilings at a_H2O = 1, on the water curve of the solve
+    # Water ceilings at a_H2O = 1 (solid: assemblage at the solid's Fe³⁺/ΣFe at the root, from solve_point(s))
     Csat_solid::F           # solid water capacity [wt% H2O of the solid]
     Csat_melt::F            # melt water solubility, H2O + OH [wt% H2O of the melt]
     # Consumer-selected outputs (Settings.extras order; Bool/enum as numbers)

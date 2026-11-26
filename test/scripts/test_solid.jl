@@ -112,11 +112,14 @@ EMBLEM.refresh(rec::SolidRecord, ::Point, R, ::_FixedSource) = rec
             @test r.C_graphite + r.C_carbonate + r.C_melt + r.C_fluid ≈ p.C atol = 1e-12 * max(p.C, 1e-3)
             @test r.H_solid + r.H_melt + r.H_meltH2 + r.H_fluid ≈ p.H rtol = 1e-10
             @test r.O_solid + r.O_melt + r.O_meltCO2 + r.O_carbonate + r.O_fluid + r.O_meltH2 ≈ p.Oex atol = 1e-10
-            # Ceilings: top node of the water curve, Sun & Yao at a = 1; the content never above them
-            S1 = EMBLEM.solubility(EMBLEM.MeltWaterTerm(p, point_constants(1e4 * p.P, p.T), Settings()), 0.0)
-            @test r.Csat_solid ≈ exp(sol.curves.water.lC[end]) && r.Csat_melt ≈ S1.H2O + S1.OH
+            # Ceilings: solid = top node of a water curve built at the solid's Fe³⁺/ΣFe at the root, melt = Sun & Yao
+            # at a = 1; the content never above its own curve's ceiling
+            pc = point_constants(1e4 * p.P, p.T)
+            Rs = solid_R(sol.record.scan, point_terms(p, pc, Settings(), sol.curves.fe, sol.curves.water).iron_solid, r.logfO2)
+            S1 = EMBLEM.solubility(EMBLEM.MeltWaterTerm(p, pc, Settings()), 0.0)
+            @test r.Csat_solid ≈ exp(water_curve(sol.record, Rs, CurveSettings()).lC[end]) && r.Csat_melt ≈ S1.H2O + S1.OH
             o = outputs(p, sol)
-            @test o.Cw_solid <= r.Csat_solid * (1 + 1e-12)
+            @test o.Cw_solid <= exp(sol.curves.water.lC[end]) * (1 + 1e-12)
             @test o.C_solid + o.C_melt + o.C_fluid ≈ (p.C > 0 ? 1 : 0) atol = 1e-10
             @test o.H_solid + o.H_melt + o.H_fluid ≈ 1 atol = 1e-10
             # Carbon regime follows the side of EMOG; no carbon is its own regime

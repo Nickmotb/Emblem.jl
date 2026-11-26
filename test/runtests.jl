@@ -54,6 +54,7 @@ end
     include("scripts/test_outputs.jl")
     include("scripts/test_tables.jl")
     include("scripts/test_bulk.jl")
+    include("scripts/test_gpu_bulk.jl")    # host side of GPU bulk (launches: test_gpu.jl)
 
     gpu = _detect_gpu() # loads the GPU package (after JET)
     @eval const GPU_BACKEND = $(QuoteNode(gpu))

@@ -1,48 +1,12 @@
-using EMBLEM: table_spec, table_arrays, nodes_sb24, nodes_um, grid_P, _write_header, load_tables, pack_deep, pack_um,
-              NAMRecord, N_NAM, NAM_SLOT, SVector, TableSource, Workspace, workspace, solid_record, solid_record!,
-              fe_curve, fe_curve!, water_curve, water_curve!, um_refresh, um_refresh!, _solve_point, solve_point,
-              solve_points, solve_points!, PointState, Settings, Point, Composition, BASALT, table_solid, CPUDevice,
-              CONVERGED, NOT_SOLVED, select_outputs
+using EMBLEM: TableSource, Workspace, workspace, solid_record, solid_record!, fe_curve, fe_curve!, water_curve,
+              water_curve!, um_refresh, um_refresh!, _solve_point, solve_point, solve_points, solve_points!, PointState,
+              Settings, CPUDevice, CONVERGED, NOT_SOLVED, select_outputs
+@isdefined(synthetic_set) || include("synthetic_set.jl")
 
 @testset "Bulk solves" begin
 
-    # Synthetic set: non-monotone f (isotonic repair), records varying with R (R passes run), DHMS-capable records
-    dir  = mktempdir()
-    sp   = table_spec((nP = 4, nT = 4, nX = 3); fe = (nR = 10,), water = (na = 4, nRw = 3, nRu = 3))
-    path = joinpath(dir, "bulk"); mkpath(path)
-    W(ol, opx) = SVector{N_NAM}(ntuple(k -> k == NAM_SLOT.ol ? ol : k == NAM_SLOT.opx ? opx : k == NAM_SLOT.pv ? 0.1 : 0.0, N_NAM))
-    rec(ol, opx, hyd) = NAMRecord(W(ol, opx), W(ol, opx), 4.0, 0.0, 0.0, hyd, 2ol / 140.7 + opx / 100.4,
-                                  ol / 140.7 + opx / 100.4, ol + opx)
-    f, metal, ok, qfm = table_arrays(path, sp, :fe; write = true)
-    deep, um, umok    = table_arrays(path, sp, :water; write = true)
-    for s in 1:3, iP in 1:sp.nP, iT in 1:sp.nT, iX in eachindex(sp.X)
-        P = grid_P(sp, s)[iP]
-        f[:, iX, iT, iP, s] .= -8 .+ 20 .* sp.R .+ 0.1P .- 3 .* (eachindex(sp.R) .== 7)     # dip at node 7
-        ok[:, iX, iT, iP, s] .= 1
-        qfm[iT, iP, s] = -6 + 0.1P
-        for j in eachindex(sp.Rw)
-            deep[:, j, iX, iT, iP, s] .= pack_deep(rec(0.6 + 0.1iT / sp.nT - 0.15j / length(sp.Rw), 0.3 + 0.1j / length(sp.Rw), 0.0))
-        end
-    end
-    for iP in 1:sp.nP, iT in 1:sp.nT, iX in eachindex(sp.X), ia in eachindex(sp.la), iR in eachindex(sp.Ru)
-        um[:, iR, ia, iX, iT, iP] .= pack_um(rec(0.7, 0.3, 0.01 * iX * (1 + iR) * exp(sp.la[ia])))
-        umok[iR, ia, iX, iT, iP] = 1
-    end
-    _write_header(path, sp, Dict(:fe => nodes_sb24(sp), :water_deep => nodes_sb24(sp), :water_um => nodes_um(sp)))
-    ts  = load_tables("bulk"; dir); src = TableSource(ts); cs = sp.cs
-
-    # Reproducible points without a Random dependency (xorshift64, uniform in [0, 1))
-    rstate = Ref(0x9e3779b97f4a7c15)
-    u()    = (x = rstate[]; x ⊻= x << 13; x ⊻= x >> 7; x ⊻= x << 17; rstate[] = x; (x >> 11) * 2.0^-53)
-    pts = map(1:120) do _
-        P = (0.5 + 6u(), 7 + 18u(), 25 + 100u())[1 + floor(Int, 3u())]
-        Point(P = P, T = 1000 + 2000u(), phi = u() < 0.4 ? 0.0 : 0.1u(),
-              Oex = 10.0^(-4 + 2u()) * (u() < 0.5 ? -1 : 1), C = 10.0^(-4 + 1.5u()), H = 10.0^(-3.5 + 2u()),
-              solid = table_solid(u()), melt = Composition(BASALT))
-    end
-    moved = [Point(P = 1.002p.P, T = p.T + 2, phi = p.phi, Oex = p.Oex, C = p.C, H = p.H, solid = p.solid, melt = p.melt)
-             for p in pts]
-    same(a, b) = all(isequal(getfield(a, k), getfield(b, k)) for k in fieldnames(typeof(a)))
+    ts  = synthetic_set(mktempdir()); sp = ts.spec; src = TableSource(ts); cs = sp.cs
+    pts, moved = synthetic_points(120)
 
     @testset "Workspace builders" begin
         ws = Workspace(sp)

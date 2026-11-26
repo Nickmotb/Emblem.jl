@@ -246,12 +246,13 @@ function load_tables(tag; dir::AbstractString = GEN_DIR)
 end
 
 """
-    list_tables(; dir = GEN_DIR, io = stdout)
+    list_tables(; dir = GEN_DIR) -> TableList
 
-Table sets in `dir`: axes, tables, completeness and size on disk (one line each to `io`; `devnull` for none).
+Table sets in `dir`: axes, tables, completeness and size on disk. Shown as a table; `sets[i]` gives one set's
+fields (`tag`, `nP`, `nT`, `nX`, `nR`, `nRw`, `na`, `nRu`, `fe`, `water`, `size`).
 """
-function list_tables(; dir::AbstractString = GEN_DIR, io::IO = stdout)
-    out = NamedTuple[]
+function list_tables(; dir::AbstractString = GEN_DIR)
+    out = TableList(String(dir), NamedTuple[])
     isdir(dir) || return out
     for tag in sort(readdir(dir))
         path = joinpath(dir, tag)
@@ -259,15 +260,40 @@ function list_tables(; dir::AbstractString = GEN_DIR, io::IO = stdout)
         sp, pr = _read_header(path)
         size = sum(filesize(joinpath(path, f)) for f in readdir(path); init = 0)
         st(n, tot) = n == tot ? "complete" : n == 0 ? "absent" : "$(round(100n / tot; digits = 1)) %"
-        r = (tag = tag, nP = sp.nP, nT = sp.nT, nX = length(sp.X), nR = length(sp.R), nRw = length(sp.Rw),
-             na = length(sp.la), nRu = length(sp.Ru), fe = st(get(pr, :fe, 0), nodes_sb24(sp)),
-             water = st(min(get(pr, :water_deep, 0), nodes_sb24(sp)) + get(pr, :water_um, 0),
-                        nodes_sb24(sp) + nodes_um(sp)), size = _human(size))
-        push!(out, r)
-        println(io, rpad(tag, 16), " P×T $(r.nP)×$(r.nT), X $(r.nX), R $(r.nR) | water: Rw $(r.nRw), a $(r.na), ",
-                "Ru $(r.nRu) | fe $(r.fe), water $(r.water) | $(r.size)")
+        push!(out.sets, (tag = tag, nP = sp.nP, nT = sp.nT, nX = length(sp.X), nR = length(sp.R), nRw = length(sp.Rw),
+                         na = length(sp.la), nRu = length(sp.Ru), fe = st(get(pr, :fe, 0), nodes_sb24(sp)),
+                         water = st(min(get(pr, :water_deep, 0), nodes_sb24(sp)) + get(pr, :water_um, 0),
+                                    nodes_sb24(sp) + nodes_um(sp)), size = _human(size)))
     end
     return out
+end
+
+"""
+    TableList
+
+The table sets found by `list_tables`: shown as an aligned table, indexable and iterable over the sets' fields.
+"""
+struct TableList
+    dir::String                     # folder searched
+    sets::Vector{NamedTuple}        # one entry per set (see list_tables)
+end
+Base.length(l::TableList) = length(l.sets)
+Base.getindex(l::TableList, i) = l.sets[i]
+Base.iterate(l::TableList, st...) = iterate(l.sets, st...)
+Base.show(io::IO, l::TableList) =
+    print(io, "TableList(", length(l), length(l) == 1 ? " set in " : " sets in ", Base.contractuser(l.dir), ")")
+
+function Base.show(io::IO, ::MIME"text/plain", l::TableList)
+    isempty(l.sets) && return print(io, "No table sets in ", Base.contractuser(l.dir), " (see generate_tables)")
+    head = ("set", "P×T per sector", "X", "R", "Rw", "a", "Ru", "fe", "water", "size")
+    rows = [(r.tag, "$(r.nP)×$(r.nT)", r.nX, r.nR, r.nRw, r.na, r.nRu, r.fe, r.water, r.size) for r in l.sets]
+    w = [maximum(length ∘ string, (h, (r[k] for r in rows)...)) for (k, h) in enumerate(head)]
+    line(c) = join((k == length(c) ? lpad(string(x), w[k]) : rpad(string(x), w[k]) for (k, x) in enumerate(c)), "  ")
+    println(io, "Table sets in ", Base.contractuser(l.dir))
+    println(io, "  ", line(head))
+    for (i, r) in enumerate(rows)
+        print(io, "  ", line(r)); i < length(rows) && println(io)
+    end
 end
 
 """
@@ -402,22 +428,34 @@ table_um(ts::TableSet, P, T, db::Symbol, pb, R) =
     table_um!(Vector{NAMRecord}(undef, length(ts.spec.la)), ts, P, T, db, pb, R)
 
 function table_um!(buf::Vector{NAMRecord}, ts::TableSet, P, T, db::Symbol, pb, R)
-    sp = ts.spec
+    c = _um_coords(ts.spec, P, T, db, pb, R)
+    resize!(buf, length(ts.spec.la))
+    for ia in eachindex(ts.spec.la)
+        buf[ia] = _um_node(ts, ia, c)
+    end
+    return buf
+end
+
+# --- The buffered record at the top activity node alone (a_H2O = 1)
+table_um_top(ts::TableSet, P, T, db::Symbol, pb, R) = _um_node(ts, length(ts.spec.la), _um_coords(ts.spec, P, T, db, pb, R))
+
+# --- Cell and weights of (P, T, basalt fraction, Fe³⁺/ΣFe) in the UM grid; one activity node interpolated there
+function _um_coords(sp::TableSpec, P, T, db::Symbol, pb, R)
     iP, tP = _uaxis(P, sp.um[1], sp.um[2], sp.nP); iT, tT = _uaxis(T, sp.um[3], sp.um[4], sp.nT)
     x0, x1 = _um_xrange(sp, db)
     iX, tX = x0 == x1 ? (x0, 0.0) : (i = _vaxis(pb, view(sp.X, x0:x1)); (x0 + i[1] - 1, i[2]))
     iR, tR = _vaxis(clamp(R, 0.0, 1.0), sp.Ru)
-    resize!(buf, length(sp.la))
-    for ia in eachindex(sp.la)
-        v = zero(SVector{N_UMREC,Float64})
-        for (r, wr) in ((0, 1 - tR), (1, tR)), (a, wa) in ((0, 1 - tX), (1, tX)),
-            (b, wb) in ((0, 1 - tT), (1, tT)), (c, wc) in ((0, 1 - tP), (1, tP))
-            w = wr * wa * wb * wc
-            w > 0 && (v += w * _um_col(ts.um, iR + r, ia, iX + a, iT + b, iP + c))
-        end
-        buf[ia] = unpack_um(v)
+    return (iP = iP, tP = tP, iT = iT, tT = tT, iX = iX, tX = tX, iR = iR, tR = tR)
+end
+
+function _um_node(ts::TableSet, ia, c)
+    v = zero(SVector{N_UMREC,Float64})
+    for (r, wr) in ((0, 1 - c.tR), (1, c.tR)), (a, wa) in ((0, 1 - c.tX), (1, c.tX)),
+        (b, wb) in ((0, 1 - c.tT), (1, c.tT)), (d, wd) in ((0, 1 - c.tP), (1, c.tP))
+        w = wr * wa * wb * wd
+        w > 0 && (v += w * _um_col(ts.um, c.iR + r, ia, c.iX + a, c.iT + b, c.iP + d))
     end
-    return buf
+    return unpack_um(v)
 end
 
 """

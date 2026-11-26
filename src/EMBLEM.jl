@@ -3,7 +3,7 @@ module EMBLEM
 
 # === Dependencies
 using StaticArrays
-import ForwardDiff
+import Adapt, ForwardDiff
 import Mmap, TOML
 
 # === Constants

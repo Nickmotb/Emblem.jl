@@ -148,6 +148,21 @@ end
 @inline _keep_value(z::SVector{N,D}, zs::SVector{N,D}) where {N,D} =
     SVector(ntuple(i -> D(ForwardDiff.value(z[i]), ForwardDiff.partials(zs[i])), Val(N)))
 
+# --- Outer tolerances and bracket: O residual (relative, with a floor), root position, bounds, longest step
+function _outer_tols(p::Point, s::Settings, si, mi, ::Type{T}) where {T}
+    cap  = max(si.stoich + si.floor, mi.cap)
+    atol = max(tol_for(s.tol, T) * max(abs(convert(T, p.Oex)), cap / 10^6, floatmin(T)),
+               tol_for(s.tol_floor, T) * (p.C + p.H + cap))
+    return atol, tol_for(1e-14, T, 4), convert(T, s.logfO2_lo), convert(T, s.logfO2_hi), convert(T, s.outer_step)
+end
+
+# --- log10 fO2 at which the iron terms alone hold the budget (EMOG where they cannot): the cold start's point
+function iron_root(p::Point, pc::PointConstants, s::Settings, si, mi)
+    T = float_type(p.P, p.Oex, pc.lnK[1])
+    atol, xtol, lo, hi, hstep = _outer_tols(p, s, si, mi, T)
+    return first(_start(nothing, si, mi, convert(T, p.Oex), pc, lo, hi, atol, xtol, s, hstep, T))
+end
+
 # --- Start of the outer solve: cold from the iron-only root, or warm from a previous converged solve
 function _start(::Nothing, si, mi, Oex, pc, lo, hi, atol, xtol, s, hstep, ::Type{T}) where {T}
     ri = _bnewton(_IronG(si, mi, Oex), nothing, lo, hi, convert(T, pc.logfO2_EMOG), atol, xtol, s.maxiter, hstep, true)
@@ -210,12 +225,7 @@ function _solve_fO2(p::Point, pc::PointConstants, s::Settings, tm, newton::Bool,
     T    = float_type(p.P, p.Oex, pc.lnK[1])
     Oex  = convert(T, p.Oex)
     si, mi = tm.iron_solid, tm.iron_melt
-    cap  = max(si.stoich + si.floor, mi.cap)
-    atol = max(tol_for(s.tol, T) * max(abs(Oex), cap / 10^6, floatmin(T)),
-               tol_for(s.tol_floor, T) * (p.C + p.H + cap))
-    xtol = tol_for(1e-14, T, 4)
-    lo, hi = convert(T, s.logfO2_lo), convert(T, s.logfO2_hi)
-    hstep  = convert(T, s.outer_step)
+    atol, xtol, lo, hi, hstep = _outer_tols(p, s, si, mi, T)
 
     # Start: a previous solve of the point (warm), else the iron terms alone; EMOG when iron cannot hold the budget
     f0, st = _start(from, si, mi, Oex, pc, lo, hi, atol, xtol, s, hstep, T)

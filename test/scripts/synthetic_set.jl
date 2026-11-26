@@ -1,0 +1,68 @@
+# Synthetic table set and reproducible points shared by the bulk tests.
+using EMBLEM: table_spec, table_arrays, nodes_sb24, nodes_um, grid_P, _write_header, load_tables, pack_deep, pack_um,
+              NAMRecord, N_NAM, NAM_SLOT, SVector, Point, Composition, BASALT, table_solid
+
+function synthetic_set(dir)
+    sp   = table_spec((nP = 4, nT = 4, nX = 3); fe = (nR = 10,), water = (na = 4, nRw = 3, nRu = 3))
+    path = joinpath(dir, "bulk"); mkpath(path)
+    W(ol, opx) = SVector{N_NAM}(ntuple(k -> k == NAM_SLOT.ol ? ol : k == NAM_SLOT.opx ? opx : k == NAM_SLOT.pv ? 0.1 : 0.0, N_NAM))
+    rec(ol, opx, hyd) = NAMRecord(W(ol, opx), W(ol, opx), 4.0, 0.0, 0.0, hyd, 2ol / 140.7 + opx / 100.4,
+                                  ol / 140.7 + opx / 100.4, ol + opx)
+    f, metal, ok, qfm = table_arrays(path, sp, :fe; write = true)
+    deep, um, umok    = table_arrays(path, sp, :water; write = true)
+    for s in 1:3, iP in 1:sp.nP, iT in 1:sp.nT, iX in eachindex(sp.X)
+        P = grid_P(sp, s)[iP]
+        f[:, iX, iT, iP, s] .= -8 .+ 20 .* sp.R .+ 0.1P .- 3 .* (eachindex(sp.R) .== 7)     # dip at node 7
+        ok[:, iX, iT, iP, s] .= 1
+        qfm[iT, iP, s] = -6 + 0.1P
+        for j in eachindex(sp.Rw)
+            deep[:, j, iX, iT, iP, s] .= pack_deep(rec(0.6 + 0.1iT / sp.nT - 0.15j / length(sp.Rw), 0.3 + 0.1j / length(sp.Rw), 0.0))
+        end
+    end
+    for iP in 1:sp.nP, iT in 1:sp.nT, iX in eachindex(sp.X), ia in eachindex(sp.la), iR in eachindex(sp.Ru)
+        um[:, iR, ia, iX, iT, iP] .= pack_um(rec(0.7, 0.3, 0.01 * iX * (1 + iR) * exp(sp.la[ia])))
+        umok[iR, ia, iX, iT, iP] = 1
+    end
+    _write_header(path, sp, Dict(:fe => nodes_sb24(sp), :water_deep => nodes_sb24(sp), :water_um => nodes_um(sp)))
+    return load_tables("bulk"; dir)
+end
+
+# --- Points without a Random dependency (xorshift64, uniform in [0, 1)); the same cells one step later
+function synthetic_points(n; state = 0x9e3779b97f4a7c15)
+    rstate = Ref(state)
+    u() = (x = rstate[]; x ⊻= x << 13; x ⊻= x >> 7; x ⊻= x << 17; rstate[] = x; (x >> 11) * 2.0^-53)
+    pts = map(1:n) do _
+        P = (0.5 + 6u(), 7 + 18u(), 25 + 100u())[1 + floor(Int, 3u())]
+        Point(P = P, T = 1000 + 2000u(), phi = u() < 0.4 ? 0.0 : 0.1u(),
+              Oex = 10.0^(-4 + 2u()) * (u() < 0.5 ? -1 : 1), C = 10.0^(-4 + 1.5u()), H = 10.0^(-3.5 + 2u()),
+              solid = table_solid(u()), melt = Composition(BASALT))
+    end
+    moved = [Point(P = 1.002p.P, T = p.T + 2, phi = p.phi, Oex = p.Oex, C = p.C, H = p.H, solid = p.solid, melt = p.melt)
+             for p in pts]
+    return pts, moved
+end
+
+# --- Every field equal (NaN equal to NaN)
+same(a, b) = all(isequal(getfield(a, k), getfield(b, k)) for k in fieldnames(typeof(a)))
+
+# --- The GPU bulk path on the host, serially: host stage, the kernel's code per slot (_slot_solve) in precision T,
+#     CPU re-solves; returns (out, batch)
+function host_bulk(pts, src, s, ::Type{T}; state = nothing) where {T}
+    sp, n = src.ts.spec, length(pts)
+    nodes = EMBLEM.csat_nodes(sp); sT = EMBLEM._to(T, s)
+    hb  = EMBLEM.GPUBatch(T, Float64, sT, sp, n); ws = EMBLEM.workspace(src); errs = EMBLEM._BulkErrors()
+    out = Vector{typeof(EMBLEM.Result{Float64}(s))}(undef, n)
+    foreach(k -> EMBLEM._stage_slot!(hb, k, ws, k, out, state, pts, src, s, errs, nodes), 1:n)
+    Rax, RC = T.(sp.R), T.(nodes)
+    for k in 1:n
+        hb.ok[k] || continue
+        hb.res[k], hb.inn[k] = EMBLEM._slot_solve(k, hb.pts, hb.pcs, sT, hb.seedr, hb.seedi, hb.W, hb.Fv, hb.M, hb.wfl,
+                                                  hb.qfm, hb.LA, hb.LC, hb.nw, Rax, RC, hb.CT)
+    end
+    for k in 1:n
+        hb.ok[k] || continue
+        EMBLEM._cpu_redo(hb.res[k].status) ? EMBLEM._bulk_point!(out, state, ws, pts, k, src, s, EMBLEM.CPUDevice(), errs) :
+                                             EMBLEM._write_slot!(out, state, hb, k)
+    end
+    return out, hb
+end
