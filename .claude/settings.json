@@ -75,7 +75,13 @@
       "Bash(lualatex -interaction=nonstopmode SolverStructure.tex)",
       "Bash(ps -Ao pcpu,comm -r)",
       "Bash(julia -e 'm = @which 0.3^0.5; println\\(m\\); f = string\\(m.file\\); ln = m.line; lines = readlines\\(Base.find_source_file\\(f\\)\\); println\\(join\\(lines[ln:ln+25], \"\\\\n\"\\)\\)')",
-      "Bash(julia -e 'using InteractiveUtils; m = which\\(^, \\(Float64, Float64\\)\\); println\\(m\\); lines = readlines\\(Base.find_source_file\\(string\\(m.file\\)\\)\\); println\\(join\\(lines[m.line:m.line+28], \"\\\\n\"\\)\\)')"
+      "Bash(julia -e 'using InteractiveUtils; m = which\\(^, \\(Float64, Float64\\)\\); println\\(m\\); lines = readlines\\(Base.find_source_file\\(string\\(m.file\\)\\)\\); println\\(join\\(lines[m.line:m.line+28], \"\\\\n\"\\)\\)')",
+      "Bash(pdftoppm -f 1 -l 2 -r 80 -png /Users/nmotb/Desktop/EMBLEM/DevLog/TimingBenchmarks/TimingBenchmarks.pdf tb)",
+      "Bash(julia --version)",
+      "Bash(julia --project=. -t 1 /private/tmp/claude-501/-Users-nmotb-Desktop-EMBLEM/7416b0d1-dacf-499a-b3cc-5a31127d8048/scratchpad/step17b/diag.jl)",
+      "Bash(grep -v \"::InnerResult\\\\|InnerResult{F}\\\\b\\\\s*$\")",
+      "Bash(julia --project=. -t 1 /private/tmp/claude-501/-Users-nmotb-Desktop-EMBLEM/7416b0d1-dacf-499a-b3cc-5a31127d8048/scratchpad/step17b/predictor_proto.jl)",
+      "Bash(grep -n \"The slope is the analytic one on the first step\\\\|lagged first step, then secant\\\\|the lagged slope is only needed for the very first step\\\\|180 planted points: warm 49\\\\|subsection{Tried and rejected}\\\\|subsection{Convergence and status}\" SolverStructure.tex)"
     ],
     "additionalDirectories": [
       "/Users/nmotb/Desktop/EMBLEM/test/scripts",

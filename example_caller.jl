@@ -9,8 +9,8 @@ push!(LOAD_PATH, @__DIR__)
 using Emblem
 using Emblem: HARZBURGITE, BASALT, table_solid, select_outputs, list_tables
 
-const RUN_LIVE = true          # live MAGEMin calls: needs MAGEMin_C installed, ~0.1-0.3 s per point
-const RUN_GPU  = false          # GPU bulk: needs a backend package (Metal on Apple silicon; CUDA or AMDGPU elsewhere)
+const RUN_LIVE = false          # live MAGEMin calls: needs MAGEMin_C installed, ~0.1-0.3 s per point
+const RUN_GPU  = true          # GPU bulk: needs a backend package (Metal on Apple silicon; CUDA or AMDGPU elsewhere)
 
 
 
@@ -101,13 +101,12 @@ pts = [Point(P = 5.0 + 20i / n, T = 1500.0 + 300i / n, phi = isodd(i) ? 0.0 : 0.
 res = solve_points(pts, src, s; ntasks = Threads.nthreads(), chunk = 0)
 println("bulk cold on $(Threads.nthreads()) thread(s): $(count(x -> x.status == CONVERGED, res)) / $n converged")
 
-# --- Time stepping: one PointState per cell, kept between calls. Each call seeds every cell from its state
-#     (cold where the last solve failed) and overwrites it. In-place results: solve_points!(out, pts, src, s; state)
-state = fill(PointState{Float64}(s), n)                       # unsolved: the first call is cold
-out   = solve_points(pts, src, s; state)                      # step 1
+# --- Time stepping: one PointState per cell, kept between calls. Each call seeds every cell from its state.
+state = fill(PointState{Float64}(s), n)   # unsolved: the first call is cold
+out   = solve_points(pts, src, s; state)  # step 1
 moved = [Point(P = x.P * 1.002, T = x.T + 2, phi = x.phi, Oex = x.Oex, C = x.C, H = x.H, solid = x.solid,
                melt = x.melt) for x in pts]
-t = @elapsed solve_points!(out, moved, src, s; state)          # step 2, seeded
+t = @elapsed solve_points!(out, moved, src, s; state)  # step 2, seeded
 println("bulk seeded: $(count(x -> x.status == CONVERGED, out)) / $n converged, $(round(1e6t / n; digits = 1)) µs/point")
 
 # --- Live sources solve one point at a time (MAGEMin threads inside each point) and warn: use tables for bulk
@@ -116,7 +115,7 @@ RUN_LIVE && solve_points(pts[1:4], live, s)
 
 
 # ╔════════════════════════════════════════════════════════════════════════════════════╗
-# ║  7. BULK SOLVES on the GPU (tables only)                                           ║
+# ║  7. BULK SOLVES on the GPU (TableSource only)                                           ║
 # ╚════════════════════════════════════════════════════════════════════════════════════╝
 
 # --- Loading the backend package loads EMBLEM's GPU extension (a separate statement: the next one sees it)
@@ -128,8 +127,7 @@ end
 #       backend:    MetalBackend(), CUDABackend(), ROCBackend()
 #       precision:  kernel float type: Float32 (default); Float64 where the backend has it (not Metal)
 #       devices:    device ids of the backend (default: all), one driver task per device (multi-GPU)
-#     Per call: curves and P-T constants on ntasks CPU threads, the solve on the GPU in batches of `batch` points
-#     (host work of one batch overlaps the GPU work of the other). Results and state as on the CPU.
+
 if RUN_GPU
     gpu  = GPUDevice(MetalBackend())                          # first call compiles the kernel (~20-30 s on Metal)
     gres = solve_points(pts, src, s, gpu; batch = 2^16, ntasks = Threads.nthreads())

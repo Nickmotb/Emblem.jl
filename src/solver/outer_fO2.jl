@@ -9,10 +9,10 @@ struct OuterTag end
 # Bracketed Newton
 # ======================================================================================================
 
-# --- Root of an increasing g on [lo, hi]; g(x, st) -> (value, slope, st).
+# --- Root of an increasing g on [lo, hi]; g(x, st) -> (value, st), _slope(g, x, st) -> slope (on demand).
 function _bnewton(g::G, st, lo::T, hi::T, x0::T, atol, xtol, maxit::Int, hstep, newton::Bool, ftol = zero(T)) where {G,T}
     x = clamp(x0, lo, hi)
-    Fx, dF, st = g(x, st)
+    Fx, st = g(x, st)
     it    = 1
     flo, fhi     = zero(Fx), zero(Fx)
     haslo, hashi = false, false
@@ -35,12 +35,10 @@ function _bnewton(g::G, st, lo::T, hi::T, x0::T, atol, xtol, maxit::Int, hstep, 
         end
         (it >= maxit || hi - lo <= xtol * max(one(x), abs(x))) && break
         # Newton if inside, not too long, and under half the step before last (no ping-pong).
-        # Slope: secant of the last two iterates once there are two (corrects an approximate dF)
-        sl = dF
-        if it > 1
-            sc = (Fx - Fp) / (x - xp)
-            isfinite(sc) && sc > 0 && (sl = sc)
-        end
+        # Slope: secant of the last two iterates once there are two (corrects an approximate slope); the analytic
+        # one (an inner Jacobian solve) only without a usable secant
+        sl = it > 1 ? (Fx - Fp) / (x - xp) : oftype(Fx, NaN)
+        (isfinite(sl) && sl > 0) || (sl = _slope(g, x, st))
         xn = x - Fx / sl
         # Converged in x: the next Newton step is below ftol, in the fast regime (|F| fell 10x on the last step)
         newton && it > 1 && abs(xn - x) <= ftol && 10abs(Fx) < abs(Fp) && (conv = true; break)
@@ -64,7 +62,7 @@ function _bnewton(g::G, st, lo::T, hi::T, x0::T, atol, xtol, maxit::Int, hstep, 
         dx2, dx1 = dx1, xn - x
         xp, Fp, sp = x, Fx, st
         x = xn
-        Fx, dF, st = g(x, sp)
+        Fx, st = g(x, sp)
         it += 1
         # Trial failed (non-finite, e.g. deferred by the lean profile): back off halfway to the last good one
         nb = 0
@@ -72,11 +70,11 @@ function _bnewton(g::G, st, lo::T, hi::T, x0::T, atol, xtol, maxit::Int, hstep, 
             nb += 1
             x  = (x + xp) / 2
             dx1 = x - xp
-            Fx, dF, st = g(x, sp)
+            Fx, st = g(x, sp)
             it += 1
         end
     end
-    return (x = x, F = Fx, dF = dF, st = st, it = it, converged = conv)
+    return (x = x, F = Fx, st = st, it = it, converged = conv)
 end
 
 # --- Value and slope of h at f, one OuterTag dual pass
@@ -99,12 +97,10 @@ end
 
 @inline (g::_IronG)(f) = oxygen(g.si, f) + oxygen(g.mi, f) - g.Oex
 
-@inline function (g::_IronG)(f, st)
-    v, d = _valder(g, f)
-    return v, d, st
-end
+@inline (g::_IronG)(f, st) = (first(_valder(g, f)), st)
+@inline _slope(g::_IronG, f, st) = last(_valder(g, f))
 
-# --- Full residual: inner solve at f (warm from the last trial), demand and its slope
+# --- Full residual: inner solve at f (warm from the last trial) and the demand; its slope on demand
 struct _OuterG{P,C,S,M,T,D<:Device}
     p::P
     pc::C
@@ -117,12 +113,26 @@ end
 
 function (g::_OuterG)(f, st)
     tr = InnerTrial(g.p, g.pc, g.s, g.tm, f)
-    r  = g.warm && st.warm ? solve_inner(tr, g.tm, g.s, st.r, g.dev) : solve_inner(tr, g.tm, g.s, g.dev)
-    st = (r = r, warm = true, iters = st.iters + r.iters)
+    r  = g.warm && st.warm ? solve_inner(tr, g.tm, g.s, _predicted(st, f), g.dev) : solve_inner(tr, g.tm, g.s, g.dev)
+    st = (r = r, warm = true, iters = st.iters + r.iters, f = f, rprev = st.r, fprev = st.f)
     # Inner not closed (or deferred): NaN, _bnewton backs off towards the last good trial
-    (r.deferred || !r.converged) && return oftype(f, NaN), oftype(f, NaN), st
-    D, dD = _demand_slope(g, f, r)
-    return D - g.Oex, dD, st
+    (r.deferred || !r.converged) && return oftype(f, NaN), st
+    return oxygen_demand(tr, g.tm, r) - g.Oex, st
+end
+
+_slope(g::_OuterG, f, st) = last(_demand_slope(g, f, st.r))
+
+# --- Warm start of the trial at f: the last inner result moved along the secant of the last two in f, when both
+#     converged in the same regime (fluid or none, no hydrogen floor); the inner solve clamps it into its box
+@inline function _predicted(st, f::T) where {T}
+    a, b = st.rprev, st.r
+    df   = st.f - st.fprev
+    same = a.converged && b.converged && !a.hfloor && !b.hfloor && (a.n > 0) == (b.n > 0)
+    (same && isfinite(df) && !iszero(df)) || return b
+    t  = (f - st.f) / df
+    ex(u, v) = isfinite(u) && isfinite(v) ? v + (v - u) * t : v
+    return InnerResult{T}(ex(a.x, b.x), ex(a.y, b.y), ex(a.u, b.u), b.n, b.X, b.lnφ, b.iters, b.converged,
+                          b.escalated, b.fallback, b.hfloor, b.deferred)
 end
 
 # --- D_O and dD_O/df at the inner result. dz/df = −J⁻¹ ∂F/∂f from the 3×3 lagged Jacobian. The outer secant corrects the slope.
@@ -166,13 +176,16 @@ end
 # --- Start of the outer solve: cold from the iron-only root, or warm from a previous converged solve
 function _start(::Nothing, si, mi, Oex, pc, lo, hi, atol, xtol, s, hstep, ::Type{T}) where {T}
     ri = _bnewton(_IronG(si, mi, Oex), nothing, lo, hi, convert(T, pc.logfO2_EMOG), atol, xtol, s.maxiter, hstep, true)
-    return ri.converged ? ri.x : convert(T, pc.logfO2_EMOG), (r = _blank(T), warm = false, iters = Int32(0))
+    nan = convert(T, NaN)
+    return ri.converged ? ri.x : convert(T, pc.logfO2_EMOG),
+           (r = _blank(T), warm = false, iters = Int32(0), f = nan, rprev = _blank(T), fprev = nan)
 end
 
 function _start(from, si, mi, Oex, pc, lo, hi, atol, xtol, s, hstep, ::Type{T}) where {T}
     ok = from.result.status == CONVERGED
     ok || return _start(nothing, si, mi, Oex, pc, lo, hi, atol, xtol, s, hstep, T)
-    return convert(T, from.result.logfO2), (r = from.inner, warm = true, iters = Int32(0))
+    f0 = convert(T, from.result.logfO2)
+    return f0, (r = from.inner, warm = true, iters = Int32(0), f = f0, rprev = _blank(T), fprev = convert(T, NaN))
 end
 
 # --- Placeholder inner result (no warm start yet)
@@ -238,7 +251,7 @@ function _solve_fO2(p::Point, pc::PointConstants, s::Settings, tm, newton::Bool,
     if !(T <: AbstractFloat) && o.converged
         D, dD = _demand_slope(g, f, r, true)
         f = f - (D - Oex) / dD
-        _, _, sn = g(f, o.st)
+        _, sn = g(f, o.st)
         r, iters = sn.r, sn.iters
     end
 
