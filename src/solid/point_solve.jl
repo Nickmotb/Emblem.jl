@@ -43,7 +43,8 @@ refresh(rec::SolidRecord, p::Point, R, src::TableSource) = um_refresh(rec, p, R,
 
 Solid curves from `src`, then `solve_fO2`. With `R_consistent`, the water curve is rebuilt at the solid's
 Fe³⁺/ΣFe at the root and the point re-solved until it settles. Returns the `solve_fO2` output plus `curves`,
-`record` and the final `R`.
+`record`, the final `R`, `out_of_grid` and the inputs `point` and `settings` (so `report(sol)` and `outputs(sol)`
+need nothing else).
 """
 function solve_point(p::Point, src::RecordSource, s::Settings = Settings(), dev::Device = CPUDevice())
     check_extras(s, dev)
@@ -111,7 +112,8 @@ function _R_passes(ws, p::Point, src::RecordSource, s::Settings, dev::Device, cs
     end
     oog = _out_of_grid(src, rec)
     r   = _set_extra(_csat_at_root(ws, p, src, cs, rec, tm, o.result), s.extras, Extra{:out_of_grid}(), oog)
-    return merge(o, (result = r, curves = (fe = fe, water = wc), record = rec, R = R, out_of_grid = oog))
+    return merge(o, (result = r, curves = (fe = fe, water = wc), record = rec, R = R, out_of_grid = oog, point = p,
+                     settings = s))
 end
 
 # --- (P, T) outside the table grid (records at its edge); live and custom sources compute at the point itself

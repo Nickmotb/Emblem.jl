@@ -147,10 +147,14 @@ end
 end
 
 """
+    outputs(sol) -> Outputs
     outputs(p::Point, sol, s = Settings()) -> Outputs
 
-Full report of a point solved by `solve_point(p, src, s, …)` (`sol` is its return value). CPU.
+Full report of a point solved by `solve_point(p, src, s, …)` (`sol` is its return value, which carries `p` and
+`s`). CPU.
 """
+outputs(sol::NamedTuple) = outputs(sol.point, sol, sol.settings)
+
 function outputs(p::Point, sol, s::Settings = Settings())
     res = sol.result
     isfinite(res.logfO2) || return _nan_outputs(res)
@@ -283,25 +287,3 @@ _out(::Extra{:escalated}, c) = c.r.escalated
 _out(::Extra{:fallback}, c)  = c.r.fallback
 _out(::Extra{:out_of_grid}, c) = get(c, :oog, false)       # set by the point solve (it knows the source)
 
-
-# Printing
-# ======================================================================================================
-
-function Base.show(io::IO, ::MIME"text/plain", o::Outputs)
-    g(x) = string(round(Float64(primal(x)); sigdigits = 4))
-    r = o.result
-    row(a, b) = println(io, "  ", rpad(a, 46), b)
-    println(io, "Outputs: ", r.status, " / ", o.redox_regime, " / ", o.carbon_regime,
-            "  (", r.iters, " outer, ", o.inner_iters, " inner)")
-    row("log fO2 $(g(r.logfO2))", "ΔFMQ $(g(o.dFMQ))   ΔIW $(g(o.dIW))")
-    row("Fe³⁺/ΣFe solid $(g(o.FeR_solid))   melt $(g(o.FeR_melt))", "metal $(g(o.metal_wt))   Fe⁰/ΣFe $(g(o.FeM_solid))")
-    row("C shares: solid $(g(o.C_solid))   melt $(g(o.C_melt))", "fluid $(g(o.C_fluid))")
-    row("H shares: solid $(g(o.H_solid))   melt $(g(o.H_melt))", "fluid $(g(o.H_fluid))")
-    row("O shares: solid $(g(o.O_solid))   melt $(g(o.O_melt))", "fluid $(g(o.O_fluid))")
-    row("fluid n $(g(o.n_fluid)) mol/g   V $(g(o.V_fluid)) cm³/g", "X " * join(("$k $(g(o.X_fluid[i]))" for (k, i) in pairs(SP)), "  "))
-    row("a_H2O $(g(o.aH2O))   fH2 $(g(o.fH2)) bar", "solid water $(g(o.Cw_solid)) / sat $(g(r.Csat_solid)) wt%")
-    row("melt H2O $(g(o.S_H2O_melt))   OH $(g(o.S_OH_melt)) wt%", "melt sat $(g(r.Csat_melt)) wt%")
-    isempty(r.extras) || println(io, "  extras ", map(x -> round(Float64(primal(x)); sigdigits = 4), r.extras))
-    o.out_of_grid && println(io, "  out of the table grid: solid records taken at its edge")
-    return nothing
-end

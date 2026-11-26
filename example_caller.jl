@@ -20,12 +20,12 @@ const RUN_GPU  = true          # GPU bulk: needs a backend package (Metal on App
 
 # --- Budgets as mass fractions of the point (H as H2O-equivalent); oxides in OX order
 #     (SiO2 MgO FeO CaO Al2O3 Na2O Cr2O3, normalised on construction)
-p = Point(P     = 21.0,                        # pressure [GPa]
+p = Point(P     = 5.0,                        # pressure [GPa]
           T     = 1600.0,                      # temperature [K]
           phi   = 0.05,                        # melt mass fraction [-]
           Oex   = 1e-4,                        # excess oxygen [-], may be < 0
           C     = 1e-4,                        # carbon [-]
-          H     = 1e-2,                        # hydrogen as H2O [-]
+          H     = 5e-2,                        # hydrogen as H2O [-]
           solid = Composition(HARZBURGITE),    # or table_solid(x): harzburgite-basalt mix, x = basalt fraction
           melt  = Composition(BASALT))
 
@@ -59,8 +59,8 @@ r   = sol.result
 r.status == CONVERGED || @warn "not converged: $(r.status)"   # also OVER_/UNDER_BUDGET, BRACKET_FAILED, ...
 dFMQ, FeR, aH2O = r.extras                                    # Settings.extras order
 
-# --- Full report (CPU, post hoc): buffers, Fe redox, shares, fluid, water, regimes, flags
-display(outputs(p, sol, s))
+# --- Report:
+report(p, sol, s, extras=true)
 
 
 
@@ -92,7 +92,7 @@ end
 # ╚════════════════════════════════════════════════════════════════════════════════════╝
 
 # --- A batch of cells (here: cells along a P-T path, solids along the harzburgite-basalt line)
-n   = 10_000
+n   = 10000
 pts = [Point(P = 5.0 + 20i / n, T = 1500.0 + 300i / n, phi = isodd(i) ? 0.0 : 0.02, Oex = 2e-4 * cos(i),
              C = 1e-4, H = 5e-3, solid = table_solid(0.3 * (i % 10) / 10), melt = Composition(BASALT)) for i in 1:n]
 
@@ -100,6 +100,11 @@ pts = [Point(P = 5.0 + 20i / n, T = 1500.0 + 300i / n, phi = isodd(i) ? 0.0 : 0.
 #     ntasks: parallel tasks (default Threads.nthreads()); chunk: points per hand-out (0: automatic)
 res = solve_points(pts, src, s; ntasks = Threads.nthreads(), chunk = 0)
 println("bulk cold on $(Threads.nthreads()) thread(s): $(count(x -> x.status == CONVERGED, res)) / $n converged")
+
+# --- One cell of the batch. Its Result gives the lean report (inputs from its point, no re-solve). Re-solving that
+#     point alone gives the full one, equal to res[i] for a cold batch.
+i = 2
+report(pts[i], res[i], s)
 
 # --- Time stepping: one PointState per cell, kept between calls. Each call seeds every cell from its state.
 state = fill(PointState{Float64}(s), n)   # unsolved: the first call is cold

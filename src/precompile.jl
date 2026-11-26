@@ -29,6 +29,9 @@ using PrecompileTools: @setup_workload, @compile_workload
             solve_point(p, src, s, CPUDevice(), o)
             solve_point(p, src, s, GPUDevice())
             outputs(p, o, s)
+            report(devnull, o)
+            report(devnull, o; extras = false)
+            report(devnull, p, o.result, s)
         end
         st = [PointState{Float64}(s) for _ in pts]
         solve_points(pts, src, s; ntasks = 1)

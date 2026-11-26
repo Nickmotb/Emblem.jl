@@ -1,5 +1,6 @@
 using Emblem: logfO2_FMQ, logfO2_IW, reference_buffers, select_outputs, check_extras, Extra, Settings, CPUDevice,
-              GPUDevice
+              GPUDevice, Result, report, outputs, solve_point, TableSource
+@isdefined(synthetic_set) || include("synthetic_set.jl")
 
 @testset "Outputs: buffers and selection" begin
 
@@ -37,5 +38,36 @@ using Emblem: logfO2_FMQ, logfO2_IW, reference_buffers, select_outputs, check_ex
         @test_throws ArgumentError check_extras(cpu, GPUDevice())                  # SLB Gibbs: CPU only
         @test_logs (:warn,) check_extras(Settings(extras = select_outputs(:dFMQ)), GPUDevice())
         @test_logs check_extras(Settings(extras = select_outputs(:aH2O, :FeR_solid)), GPUDevice())
+    end
+
+    @testset "Report" begin
+        src = TableSource(synthetic_set(mktempdir()))
+        s   = Settings(extras = select_outputs(:dFMQ, :aH2O))
+        pt(phi) = Point(P = 3.0, T = 1500.0, phi = phi, Oex = 1e-4, C = 1e-4, H = 1e-2, solid = table_solid(0.2),
+                        melt = Composition(BASALT))
+        p   = pt(0.05); sol = solve_point(p, src, s)
+        full, lean = sprint(report, p, sol, s), sprint((io, a...) -> report(io, a...; extras = false), p, sol, s)
+        heads = ("Point", "Budgets", "Redox", "Carbon", "Hydrogen (as H2O)", "Excess oxygen", "Water", "Selected")
+        @test all(h -> occursin("\n" * h, full) && occursin("\n" * h, lean), heads)
+        @test occursin("\nFluid", full) && !occursin("\nFluid", lean)                  # post-hoc only
+        @test occursin("ΔFMQ", full) && !occursin("ΔFMQ", lean) && occursin("post-hoc fields", lean)
+        @test occursin("dFMQ ", full) && occursin("aH2O ", full)                       # extras by name
+        @test count("total", full) == 3 && !occursin("—", full)                        # three tables, melt present
+        # No melt: melt rows and the melt water line marked
+        p0 = pt(0.0); r0 = sprint(report, p0, solve_point(p0, src, s), s)
+        @test occursin("—", r0) && occursin("no melt", r0)
+        # No root: status and inputs only
+        bad = sprint(report, p, (result = Result{Float64}(s), inner_iters = 0), s)
+        @test occursin("NOT_SOLVED", bad) && occursin("Budgets", bad) && !occursin("Redox", bad)
+        # show of Outputs: same sections without the inputs, extras unnamed
+        shown = sprint(show, MIME"text/plain"(), outputs(p, sol, s))
+        @test occursin("\nRedox", shown) && occursin("\nExcess oxygen", shown) && !occursin("Budgets", shown)
+        @test occursin("extra 1", shown)
+        # The solution alone (it carries p and s); a bulk entry with and without its point
+        @test sprint(report, sol) == full && outputs(sol) == outputs(p, sol, s)
+        rb = sprint(report, p, sol.result, s)
+        @test occursin("Budgets", rb) && occursin("dFMQ ", rb) && !occursin("ΔFMQ", rb) && occursin("re-solve", rb)
+        rr = sprint(report, sol.result)
+        @test !occursin("Budgets", rr) && occursin("\nExcess oxygen", rr) && occursin("extra 1", rr)
     end
 end

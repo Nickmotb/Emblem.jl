@@ -26,10 +26,11 @@ include("solid/wrap_solid.jl")
 
 # === Outputs and bulk solves
 include("outputs.jl")
+include("report.jl")
 include("bulk/wrap_bulk.jl")
 
 # === Public API
-export solve_point, solve_points, solve_points!, PointState, outputs, Point, Composition, Settings, LiveSource,
+export solve_point, solve_points, solve_points!, PointState, outputs, report, Point, Composition, Settings, LiveSource,
        TableSource, CurveSettings, CPUDevice, GPUDevice,
        Status, NOT_SOLVED, CONVERGED, BRACKET_FAILED, MAXITER_REACHED, CLOSURE_FAILED, DEFERRED, OVER_BUDGET,
        UNDER_BUDGET
