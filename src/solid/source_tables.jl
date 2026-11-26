@@ -246,11 +246,11 @@ function load_tables(tag; dir::AbstractString = GEN_DIR)
 end
 
 """
-    list_tables(; dir = GEN_DIR)
+    list_tables(; dir = GEN_DIR, io = stdout)
 
-Table sets in `dir`: axes, tables, completeness and size on disk.
+Table sets in `dir`: axes, tables, completeness and size on disk (one line each to `io`; `devnull` for none).
 """
-function list_tables(; dir::AbstractString = GEN_DIR)
+function list_tables(; dir::AbstractString = GEN_DIR, io::IO = stdout)
     out = NamedTuple[]
     isdir(dir) || return out
     for tag in sort(readdir(dir))
@@ -264,18 +264,19 @@ function list_tables(; dir::AbstractString = GEN_DIR)
              water = st(min(get(pr, :water_deep, 0), nodes_sb24(sp)) + get(pr, :water_um, 0),
                         nodes_sb24(sp) + nodes_um(sp)), size = _human(size))
         push!(out, r)
-        println(rpad(tag, 16), " P×T $(r.nP)×$(r.nT), X $(r.nX), R $(r.nR) | water: Rw $(r.nRw), a $(r.na), ",
+        println(io, rpad(tag, 16), " P×T $(r.nP)×$(r.nT), X $(r.nX), R $(r.nR) | water: Rw $(r.nRw), a $(r.na), ",
                 "Ru $(r.nRu) | fe $(r.fe), water $(r.water) | $(r.size)")
     end
     return out
 end
 
 """
-    clear_tables(tag = :all; tables = :all, dir = GEN_DIR)
+    clear_tables(tag = :all; tables = :all, dir = GEN_DIR, io = stdout)
 
 Delete table sets (or only some of their tables, `tables = :fe` or `:water`) from `dir`; `gen/.gitignore` stays.
+What was removed is reported to `io` (`devnull` for none).
 """
-function clear_tables(tag = :all; tables = :all, dir::AbstractString = GEN_DIR)
+function clear_tables(tag = :all; tables = :all, dir::AbstractString = GEN_DIR, io::IO = stdout)
     tags = tag === :all ? [t for t in readdir(dir) if isfile(joinpath(dir, t, "set.toml"))] : [string(tag)]
     names = tables === :all ? TABLE_NAMES : Tuple(tables isa Symbol ? (tables,) : tables)
     all(n -> n in TABLE_NAMES, names) || throw(ArgumentError("tables must be :all or among $TABLE_NAMES"))
@@ -284,7 +285,7 @@ function clear_tables(tag = :all; tables = :all, dir::AbstractString = GEN_DIR)
         isfile(joinpath(path, "set.toml")) || (@warn "no table set \"$t\" in $dir"; continue)
         if all(in(names), TABLE_NAMES)
             rm(path; recursive = true)
-            println("removed set \"$t\"")
+            println(io, "removed set \"$t\"")
             continue
         end
         sp, pr = _read_header(path)
@@ -294,7 +295,7 @@ function clear_tables(tag = :all; tables = :all, dir::AbstractString = GEN_DIR)
         :fe in names && (pr[:fe] = 0)
         :water in names && (pr[:water_deep] = 0; pr[:water_um] = 0)
         _write_header(path, sp, pr)
-        println("removed $(join(names, ", ")) from set \"$t\"")
+        println(io, "removed $(join(names, ", ")) from set \"$t\"")
     end
     return nothing
 end

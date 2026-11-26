@@ -1,5 +1,5 @@
 using ForwardDiff
-using EMBLEM: solve_fO2, _solve_fO2, oxygen_demand, oxygen_partition, oxygen, Result, CONVERGED, BRACKET_FAILED,
+using EMBLEM: solve_fO2, _solve_fO2, oxygen_demand, oxygen_partition, oxygen, Result, CONVERGED,
               point_terms, point_constants, InnerTrial, solve_inner, Settings, SolidFeCurve, SolidWaterCurve,
               Composition, Point, SVector
 
@@ -70,12 +70,7 @@ using EMBLEM: solve_fO2, _solve_fO2, oxygen_demand, oxygen_partition, oxygen, Re
         o  = solve_fO2(pt(C = 0.0, H = 0.0, Oex = D), pc, s, tm)
         @test o.result.status == CONVERGED && isapprox(o.result.logfO2, -8.0; atol = 1e-6)
         @test o.result.O_fluid == 0 && o.inner.n == 0
-        # Beyond every capacity, and below the all-metal floor: no root
-        for Oex in (0.5, -0.5)
-            p = pt(Oex = Oex)
-            pc, tm = setup(p)
-            @test solve_fO2(p, pc, s, tm).result.status == BRACKET_FAILED
-        end
+        # Over and under budget: moved to test_regressions.jl (run in CI)
     end
 
     @testset "Derivatives of the root" begin

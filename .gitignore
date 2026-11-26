@@ -17,8 +17,5 @@ docs/build/
 # DevLog
 DevLog
 
-# Local caller script
-example_caller.jl
-
 # Inactive CIs
 .github/workflows-disabled/README.md

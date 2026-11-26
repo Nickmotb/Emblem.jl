@@ -93,11 +93,12 @@ using EMBLEM: table_spec, table_sizes, table_arrays, nodes_sb24, nodes_um, grid_
     end
 
     @testset "List and clear" begin
-        @test length(list_tables(; dir)) == 1
-        clear_tables("synthetic"; tables = :water, dir)
+        io = devnull                                                      # no listing / removal lines in the test log
+        @test length(list_tables(; dir, io)) == 1
+        clear_tables("synthetic"; tables = :water, dir, io)
         @test !isfile(joinpath(path, "water_deep.bin")) && isfile(joinpath(path, "fe_f.bin"))
         @test_throws ErrorException load_tables("synthetic"; dir) # water incomplete now
-        clear_tables(:all; dir)
-        @test isempty(list_tables(; dir))
+        clear_tables(:all; dir, io)
+        @test isempty(list_tables(; dir, io))
     end
 end

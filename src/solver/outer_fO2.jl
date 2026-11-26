@@ -171,6 +171,14 @@ end
 # Driver
 # ======================================================================================================
 
+# --- Why the outer solve stopped short: Oex beyond the demand at a bound, iteration cap, no bracket, no closure
+@inline function _stopped(o, lo, hi, maxiter)
+    isfinite(o.F) || return o.it >= maxiter ? MAXITER_REACHED : CLOSURE_FAILED
+    o.x == hi && o.F < 0 && return OVER_BUDGET
+    o.x == lo && o.F > 0 && return UNDER_BUDGET
+    return o.it >= maxiter ? MAXITER_REACHED : BRACKET_FAILED
+end
+
 """
     solve_fO2(p::Point, pc::PointConstants, s::Settings, tm[, dev::Device]) -> (result::Result, inner::InnerResult, inner_iters)
 
@@ -230,9 +238,9 @@ function _solve_fO2(p::Point, pc::PointConstants, s::Settings, tm, newton::Bool,
     ctol = max(convert(T, s.closure_tol), 2tol_for(s.inner_tol, T))    # never tighter than the inner closure
     closed = r.converged && !r.hfloor && (!tr.hasC || abs(FC) <= ctol) && (!tr.hasH || abs(FH) <= ctol) &&
              (r.n == 0 || abs(log(S)) <= ctol)
-    status = r.deferred     ? DEFERRED :
-             !o.converged   ? (o.it >= s.maxiter ? MAXITER_REACHED : isfinite(o.F) ? BRACKET_FAILED : CLOSURE_FAILED) :
-             closed         ? CONVERGED : CLOSURE_FAILED
+    status = r.deferred   ? DEFERRED :
+             !o.converged ? _stopped(o, lo, hi, s.maxiter) :
+             closed       ? CONVERGED : CLOSURE_FAILED
     O = oxygen_partition(tr, tm, r)
     V   = volatile_partition(tr, tm, r)
     Sm  = solubility(tm.water_melt, zero(T))

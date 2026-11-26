@@ -484,6 +484,17 @@ function _fb_xy(tr::InnerTrial{F}, tm, n, lnφ, tol) where {F}
     return SVector(xof(y), y)
 end
 
+# --- No-fluid pre-step by brackets (both profiles): at n = 0, F_H depends on y alone and F_C is monotone in x.
+#     Used when Newton cannot land on a steep stretch of the hydrogen terms (a DHMS ramp of the solid water curve)
+function _prestep_bracket(tr::InnerTrial{F}, tm, lnφ, tol) where {F}
+    nz = zero(F)
+    y  = tr.hasH ? _illinois(y -> _balances(tr, tm, zero(F), y, nz, lnφ)[2], tr.lo[2], tr.ycap, tol) : zero(F)
+    x  = tr.hasC ? _illinois(x -> _balances(tr, tm, x, y, nz, lnφ)[1], tr.lo[1], tr.hi[1], tol) : zero(F)
+    FC, FH, _, _ = _balances(tr, tm, x, y, nz, lnφ)
+    ok = (!tr.hasC || abs(FC) <= 10tol) && (!tr.hasH || abs(FH) <= 10tol)
+    return (z = SVector(x, y, nz), ok = ok)
+end
+
 # --- (x, y, u) at fixed φ: no fluid if S ≤ 1 at n = 0, else S = 1 on u
 function _fb_fixed(tr::InnerTrial{F}, tm, lnφ, tol) where {F}
     xy0 = _fb_xy(tr, tm, zero(F), lnφ, tol)
@@ -602,20 +613,26 @@ function _solve(tr::InnerTrial{F}, tm, s::Settings, x0, y0, φ0, zw, wf::Bool, i
     end
 
     # No-fluid pre-step: (x, y) at n = 0, y below the water-saturation cap
-    it = it0
+    it    = it0
+    steep = false                                              # pre-step needed brackets (steep hydrogen terms)
     if !forced
         lo = SVector(tr.lo[1], tr.lo[2], nz)
         hi = SVector(tr.hi[1], tr.hasH ? tr.ycap : nz, nz)
         r  = _lagged(tr, tm, SVector(x0, y0, nz), lnφ, lo, hi, false, s, tol, ptol)   # φ-free at n = 0
         it += r.it
-        r.state == _CONVERGED || return _fail(tr, tm, s, tol, ptol, it, dev, nofb)
-        # φ of the incipient fluid, only for S ≤ 1; unresolved φ matters only near S = 1
-        q  = _phi_fixed(tr, r.z, φ0, s, ptol, dev)
-        if sum(species(tr, r.z[1], r.z[2], q.lnφ)) <= 1
-            q.ok || return _fail(tr, tm, s, tol, ptol, it, dev, nofb)
-            return _finish(tr, tm, r.z, q.lnφ, false, it, _CONVERGED, false, false, false)
+        z  = r.z
+        if r.state != _CONVERGED                               # Newton missed a steep stretch: bracket instead
+            b = _prestep_bracket(tr, tm, lnφ, tol)
+            b.ok || return _fail(tr, tm, s, tol, ptol, it, dev, nofb)
+            z, steep = b.z, true
         end
-        x0, y0, lnφ = r.z[1], r.z[2], q.lnφ
+        # φ of the incipient fluid, only for S ≤ 1; unresolved φ matters only near S = 1
+        q  = _phi_fixed(tr, z, φ0, s, ptol, dev)
+        if sum(species(tr, z[1], z[2], q.lnφ)) <= 1
+            q.ok || return _fail(tr, tm, s, tol, ptol, it, dev, nofb)
+            return _finish(tr, tm, z, q.lnφ, false, it, _CONVERGED, false, false, false)
+        end
+        x0, y0, lnφ = z[1], z[2], q.lnφ
     end
 
     # Fluid: joint (x, y, u), warm start first
@@ -625,7 +642,8 @@ function _solve(tr::InnerTrial{F}, tm, s::Settings, x0, y0, φ0, zw, wf::Bool, i
         r.state == _CONVERGED && return _finish(tr, tm, r.z, r.lnφ, true, it, _CONVERGED, r.esc, false, false)
     end
     y0 = tr.hasH ? (forced ? (tr.deep ? zero(F) : tr.yref) : y0) : y0
-    r  = _fluid(tr, tm, s, SVector(x0, y0, tr.hi[3] - 1), lnφ, tol, ptol, dev)
+    # From a bracketed pre-step, coupled first (CPU): lagged steps leave the steep stretch the root sits on
+    r  = _fluid(tr, tm, s, SVector(x0, y0, tr.hi[3] - 1), lnφ, tol, ptol, dev, steep)
     it += r.it
     r.state == _CONVERGED && return _finish(tr, tm, r.z, r.lnφ, true, it, _CONVERGED, r.esc, false, false)
     return _fail(tr, tm, s, tol, ptol, it, dev, nofb)

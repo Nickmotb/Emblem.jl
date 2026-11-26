@@ -53,7 +53,9 @@
       "Bash(sort -k4 -g -r pointwise.dat)",
       "Bash(sort -k5 -g -r pointwise.dat)",
       "Bash(awk 'NR>1 && \\($4>1000 || $5>1000\\)' pointwise.dat)",
-      "Bash(julia --project=. /private/tmp/claude-501/-Users-nmotb-Desktop-EMBLEM/7416b0d1-dacf-499a-b3cc-5a31127d8048/scratchpad/step14/closure.jl)"
+      "Bash(julia --project=. /private/tmp/claude-501/-Users-nmotb-Desktop-EMBLEM/7416b0d1-dacf-499a-b3cc-5a31127d8048/scratchpad/step14/closure.jl)",
+      "Bash(julia -t 1 overbudget.jl)",
+      "Bash(cd /private/tmp/claude-501/-Users-nmotb-Desktop-EMBLEM/7416b0d1-dacf-499a-b3cc-5a31127d8048/scratchpad/step14; sed -i '' 's/^using EMBLEM: TableSource,/using EMBLEM: Point, Composition, BASALT, table_solid, TableSource,/' overbudget.jl; julia -t 1 overbudget.jl 2>&1 | tail -12)"
     ],
     "additionalDirectories": [
       "/Users/nmotb/Desktop/EMBLEM/test/scripts",

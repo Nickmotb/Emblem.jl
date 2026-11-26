@@ -205,8 +205,9 @@ struct GPUDevice <: Device end
 @inline _full(::CPUDevice) = true
 @inline _full(::GPUDevice) = false
 
-# --- Solution status (DEFERRED: handed back by the GPU profile, re-solve on the CPU)
-@enum Status::UInt8 NOT_SOLVED CONVERGED BRACKET_FAILED MAXITER_REACHED CLOSURE_FAILED DEFERRED
+# --- Solution status (DEFERRED: handed back by the GPU profile, re-solve on the CPU;
+#     OVER/UNDER_BUDGET: Oex beyond what all hosts hold at the upper/lower fO2 bound, state at that bound)
+@enum Status::UInt8 NOT_SOLVED CONVERGED BRACKET_FAILED MAXITER_REACHED CLOSURE_FAILED DEFERRED OVER_BUDGET UNDER_BUDGET
 
 # --- Solver output
 struct Result{F<:Real,E<:Tuple}

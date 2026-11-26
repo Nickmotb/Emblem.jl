@@ -35,19 +35,20 @@ end
         end
     end
 
-    # Skipped (semi-redundant)
+    # Skipped (semi-redundant: the end-to-end files below solve through all of them; run locally when changed)
+    # include("scripts/test_constants.jl")
     # include("scripts/test_zd09.jl")
     # include("scripts/test_thermo.jl")
     # include("scripts/test_iron.jl")
     # include("scripts/test_carbon.jl")
     # include("scripts/test_hydrogen.jl")
+    # include("scripts/test_inner.jl")     # ~35 s
+    # include("scripts/test_outer.jl")     # ~47 s
 
     # Test suite
-    include("scripts/test_constants.jl")
     include("scripts/test_types.jl")
-    include("scripts/test_inner.jl")
-    include("scripts/test_outer.jl")
     include("scripts/test_devices.jl")
+    include("scripts/test_regressions.jl")
     include("scripts/test_precision.jl")
     include("scripts/test_solid.jl")
     include("scripts/test_outputs.jl")

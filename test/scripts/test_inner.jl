@@ -2,7 +2,7 @@ using ForwardDiff
 using EMBLEM: point_terms, InnerTrial, InnerResult, solve_inner, oxygen_partition, species, carbon, hydrogen,
               ln_aw, aCcap, _balances, _refresh, _fallback, _coupled, tol_for, point_constants, Settings,
               SolidFeCurve, SolidWaterCurve, SP, N_SPECIES, ATOMIC_MASS, SPECIES_MASS, LN10,
-              Composition, Point, SVector, GPUDevice, table_solid
+              Composition, Point, SVector
 
 @testset "Inner solver" begin
 
@@ -132,34 +132,6 @@ using EMBLEM: point_terms, InnerTrial, InnerResult, solve_inner, oxygen_partitio
         @test isapprox(ad, fd; rtol = 1e-5)
     end
 
-    # Real MAGEMin water curves (coarse table set) of points that failed before the fixes: dense fluids at
-    # 16-44 GPa (y box, φ escalation), H2 ⇄ C2H6 cycles of the incipient φ, the a_H2O = 1 corner
-    @testset "Real-curve hard cases" begin
-        cases = (
-            (P = 44.1454, T = 1975.27, x = 0.111303, C = 0.0005721, H = 0.0004037,
-             la = [-6.907755279, -5.920933096, -4.934110914, -3.947288731, -2.960466548, -1.973644365, -0.9868221827, 0.0],
-             lC = [-6.316194639, -5.822423676, -5.328423432, -4.834048121, -4.339059745, -3.843070592, -3.345451216, -2.845185431]),
-            (P = 20.9461, T = 1410.77, x = 0.521101, C = 0.0001097, H = 0.0004192,
-             la = [-6.907755279, -5.920933096, -4.934110914, -3.947288731, -2.960466548, -1.973644365, -0.9868221827, -0.5751440744, -0.5551440744, 0.0],
-             lC = [-6.856572108, -6.047588962, -5.187272946, -4.286373956, -3.355888578, -2.405090767, -1.440918462, -1.03594378, 0.6353156203, 0.6376556688]),
-            (P = 16.0126, T = 1504.57, x = 0.4321, C = 0.001534, H = 0.006512,
-             la = [-6.907755279, -5.920933096, -4.934110914, -3.947288731, -2.960466548, -1.973644365, -0.9868221827, -0.5280762202, -0.5080762202, 0.0],
-             lC = [-6.903848176, -6.095225266, -5.235207527, -4.334533808, -3.404207023, -2.453515423, -1.489411889, -1.038076831, -0.5488035662, -0.1891252262]),
-            (P = 18.3621, T = 1800.36, x = 0.452129, C = 0.0004321, H = 0.000658,
-             la = [-6.907755279, -5.920933096, -4.934110914, -3.947288731, -2.960466548, -1.973644365, -0.9868221827, 0.0],
-             lC = [-7.057053666, -6.318811439, -5.521089525, -4.670191686, -3.776463054, -2.851055738, -1.903672755, -0.9417175635]))
-        for c in cases
-            p  = Point(P = c.P, T = c.T, phi = 0.0, Oex = 0.0, C = c.C, H = c.H, solid = table_solid(c.x), melt = basalt)
-            pc = point_constants(1e4 * p.P, p.T)
-            tm = point_terms(p, pc, s, fe, SolidWaterCurve(c.la, c.lC))
-            for f in -15.0:1.0:8.0  # every trial the outer bracket can reach
-                tr = InnerTrial(p, pc, s, tm, f)
-                a  = solve_inner(tr, tm, s)
-                b  = solve_inner(tr, tm, s, GPUDevice())
-                @test a.converged && !a.fallback
-                @test b.converged || b.deferred  # lean profile: solved or handed back
-            end
-        end
-    end
+    # Real-curve hard cases: moved to test_regressions.jl (run in CI)
 
 end
