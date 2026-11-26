@@ -431,20 +431,31 @@ function _um_xrange(sp::TableSpec, db::Symbol)
     return lo, findlast(on, sp.X)::Int
 end
 
-# --- One packed record (first array dimension) as a Float64 SVector
-@inline _um_col(A, I...)   = SVector{N_UMREC,Float64}(ntuple(k -> Float64(A[k, I...]), Val(N_UMREC)))
-@inline _deep_col(A, I...) = SVector{N_DEEP,Float64}(ntuple(k -> Float64(A[k, I...]), Val(N_DEEP)))
+# --- One packed buffered record (first array dimension) as a Float64 SVector
+Base.@propagate_inbounds _um_col(A, I...) = SVector{N_UMREC,Float64}(ntuple(k -> Float64(A[k, I...]), Val(N_UMREC)))
 
-# --- Buffered records along the activity nodes at Fe³⁺/ΣFe R into buf (UM grid; linear in P, T, X, Ru).
+# --- Buffered records along the activity nodes at Fe³⁺/ΣFe R (UM grid; linear in P, T, X, Ru).
 #     X only between nodes of the point's own database: the ume/mbe switch stays sharp, as in live mode
 table_um(ts::TableSet, P, T, db::Symbol, pb, R) =
-    table_um!(Vector{NAMRecord}(undef, length(ts.spec.la)), ts, P, T, db, pb, R)
+    table_um!(Vector{NAMRecord}(undef, length(ts.spec.la)), Matrix{Float64}(undef, N_UMREC, length(ts.spec.la)), ts,
+              _um_coords(ts.spec, P, T, db, pb, R))
 
-function table_um!(buf::Vector{NAMRecord}, ts::TableSet, P, T, db::Symbol, pb, R)
-    c = _um_coords(ts.spec, P, T, db, pb, R)
-    resize!(buf, length(ts.spec.la))
-    for ia in eachindex(ts.spec.la)
-        buf[ia] = _um_node(ts, ia, c)
+# --- Same, into buf at the cell c (_um_coords), U the accumulator (field, activity node): each corner's columns
+#     read in one pass; every value sums the corners in the order of _um_node
+function table_um!(buf::Vector{NAMRecord}, U::Matrix{Float64}, ts::TableSet, c)
+    fill!(U, 0.0)
+    @inbounds for (r, wr) in ((0, 1 - c.tR), (1, c.tR)), (a, wa) in ((0, 1 - c.tX), (1, c.tX)),
+                  (b, wb) in ((0, 1 - c.tT), (1, c.tT)), (d, wd) in ((0, 1 - c.tP), (1, c.tP))
+        w = wr * wa * wb * wd
+        w > 0 || continue
+        q, x, y, z = c.iR + r, c.iX + a, c.iT + b, c.iP + d
+        for ia in axes(U, 2), k in axes(U, 1)
+            U[k, ia] += w * Float64(ts.um[k, q, ia, x, y, z])
+        end
+    end
+    resize!(buf, size(U, 2))
+    for ia in eachindex(buf)
+        buf[ia] = unpack_um(SVector{N_UMREC,Float64}(ntuple(k -> U[k, ia], Val(N_UMREC))))
     end
     return buf
 end
@@ -452,19 +463,23 @@ end
 # --- The buffered record at the top activity node alone (a_H2O = 1)
 table_um_top(ts::TableSet, P, T, db::Symbol, pb, R) = _um_node(ts, length(ts.spec.la), _um_coords(ts.spec, P, T, db, pb, R))
 
-# --- Cell and weights of (P, T, basalt fraction, Fe³⁺/ΣFe) in the UM grid; one activity node interpolated there
-function _um_coords(sp::TableSpec, P, T, db::Symbol, pb, R)
+# --- Cell and weights in the UM grid: of (P, T, basalt fraction), and of Fe³⁺/ΣFe on the Ru axis
+const UMPoint = NamedTuple{(:iP, :tP, :iT, :tT, :iX, :tX),Tuple{Int,Float64,Int,Float64,Int,Float64}}
+
+function _um_point(sp::TableSpec, P, T, db::Symbol, pb)
     iP, tP = _uaxis(P, sp.um[1], sp.um[2], sp.nP); iT, tT = _uaxis(T, sp.um[3], sp.um[4], sp.nT)
     x0, x1 = _um_xrange(sp, db)
     iX, tX = x0 == x1 ? (x0, 0.0) : (i = _vaxis(pb, view(sp.X, x0:x1)); (x0 + i[1] - 1, i[2]))
-    iR, tR = _vaxis(clamp(R, 0.0, 1.0), sp.Ru)
-    return (iP = iP, tP = tP, iT = iT, tT = tT, iX = iX, tX = tX, iR = iR, tR = tR)
+    return UMPoint((iP, tP, iT, tT, iX, tX))
 end
+_um_Ru(sp::TableSpec, R) = (i = _vaxis(clamp(R, 0.0, 1.0), sp.Ru); (iR = i[1], tR = i[2]))
+_um_coords(sp::TableSpec, P, T, db::Symbol, pb, R) = merge(_um_point(sp, P, T, db, pb), _um_Ru(sp, R))
 
+# --- One activity node interpolated at the cell c
 function _um_node(ts::TableSet, ia, c)
     v = zero(SVector{N_UMREC,Float64})
-    for (r, wr) in ((0, 1 - c.tR), (1, c.tR)), (a, wa) in ((0, 1 - c.tX), (1, c.tX)),
-        (b, wb) in ((0, 1 - c.tT), (1, c.tT)), (d, wd) in ((0, 1 - c.tP), (1, c.tP))
+    @inbounds for (r, wr) in ((0, 1 - c.tR), (1, c.tR)), (a, wa) in ((0, 1 - c.tX), (1, c.tX)),
+                  (b, wb) in ((0, 1 - c.tT), (1, c.tT)), (d, wd) in ((0, 1 - c.tP), (1, c.tP))
         w = wr * wa * wb * wd
         w > 0 && (v += w * _um_col(ts.um, c.iR + r, ia, c.iX + a, c.iT + b, c.iP + d))
     end

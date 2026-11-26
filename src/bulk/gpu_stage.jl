@@ -114,7 +114,7 @@ function _stage!(b::GPUBatch{T}, k, ws, i, p::Point, src::TableSource, s::Settin
     for j in 1:n
         b.LA[k, j], b.LC[k, j] = wc.la[j], wc.lC[j]
     end
-    wp = water_pt(rec.P, rec.T)
+    wp = _water_pt(ws, rec.P, rec.T)
     for (j, Rj) in enumerate(nodes)
         b.CT[k, j] = top_capacity(rec, _um_top(ws, rec, p, Rj, src), Rj, cs, wp)
     end

@@ -52,6 +52,21 @@ end
 # --- Load with all Fe as metal [g O / g solid, ≤ 0]: the O an all-FeO solid holds, read off the R = −2 bulk
 @inline metal_floor(c::Composition) = -sb24_bulk(c, -2.0)[OX.FeO] * MAGEMIN_MASS.O / MAGEMIN_MASS.Fe
 
+# --- Loads at the nodes R into w, and the metal floor (returned): the composition normalised once, then the
+#     operations of excess_O(sb24_bulk(c, R), R) and metal_floor(c) (bit-identical)
+function sb24_loads!(w::AbstractVector, c::Composition, R::AbstractVector)
+    n   = SVector{N_OXIDES,Float64}(c.w) ./ _BULK_MASS
+    n   = n ./ sum(n)
+    nFe = n[OX.FeO]
+    m   = setindex(n .* _BULK_MASS, nFe * MAGEMIN_MASS.Fe, OX.FeO)
+    x(r) = (v = SVector{8,Float64}(m..., nFe * (1 + r / 2) * MAGEMIN_MASS.O); v ./ sum(v))
+    for k in eachindex(w, R)
+        -2 <= R[k] <= 1 || throw(ArgumentError("R = Fe³⁺/ΣFe must lie in [-2, 1], got $(R[k])"))
+        w[k] = excess_O(x(R[k]), R[k])
+    end
+    return -x(-2.0)[OX.FeO] * MAGEMIN_MASS.O / MAGEMIN_MASS.Fe
+end
+
 
 # Fe³⁺/ΣFe axis
 # ======================================================================================================

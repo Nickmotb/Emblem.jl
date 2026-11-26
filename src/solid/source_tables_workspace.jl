@@ -21,24 +21,32 @@ struct Workspace
     # Water: sb24 records
     Rw::Vector{Float64}             # their Fe³⁺/ΣFe nodes
     deep::Vector{NAMRecord}
+    dacc::Matrix{Float64}           # their packed fields while interpolated (field, Rw node)
     # Water: buffered records (refresh writes into the set not in use)
     la::Vector{Float64}             # activity nodes
     um1::Vector{NAMRecord}
     um2::Vector{NAMRecord}
     none::Vector{NAMRecord}         # empty: no buffered records at this P
     nola::Vector{Float64}           # empty: no activity nodes
+    uacc::Matrix{Float64}           # their packed fields while interpolated (field, activity node)
+    umk::Base.RefValue{Tuple{Float64,Float64,Symbol,Float64}}  # (P, T, db, basalt fraction) of ump
+    ump::Base.RefValue{UMPoint}     # their cell there (a refresh changes Ru only)
     # Water: curves (a new pass never overwrites the curve in use)
     wb1::WaterBuffers
     wb2::WaterBuffers
+    # Water: laws at one (P, T), kept while the point is the same
+    wpPT::Base.RefValue{NTuple{2,Float64}}  # (P, T) of wp
+    wp::Base.RefValue{WaterPTF}             # water_pt there
 end
 
 function Workspace(sp::TableSpec)
     nR, nRw, na = length(sp.R), length(sp.Rw), length(sp.la)
     v(n) = Vector{Float64}(undef, n)
     return Workspace(copy(sp.R), v(nR), v(nR), v(nR), v(nR), sizehint!(Float64[], nR), sizehint!(Int[], nR),
-                     copy(sp.Rw), Vector{NAMRecord}(undef, nRw),
+                     copy(sp.Rw), Vector{NAMRecord}(undef, nRw), Matrix{Float64}(undef, N_DEEP, nRw),
                      copy(sp.la), Vector{NAMRecord}(undef, na), Vector{NAMRecord}(undef, na), NAMRecord[], Float64[],
-                     WaterBuffers(na), WaterBuffers(na))
+                     Matrix{Float64}(undef, N_UMREC, na), Ref((NaN, NaN, :none, NaN)), Ref(UMPoint((1, 0.0, 1, 0.0, 1, 0.0))),
+                     WaterBuffers(na), WaterBuffers(na), Ref((1.0, 1600.0)), Ref(water_pt(1.0, 1600.0)))
 end
 
 # --- Workspace of a source: table mode only
@@ -49,38 +57,44 @@ workspace(::RecordSource)   = nothing
 # Record and curves in the workspace
 # ======================================================================================================
 
+# --- sb24 record of no assemblage: the deep records below the hand-over (unused there, not interpolated)
+const _NAM_NONE = NAMRecord(zero(SVector{N_NAM,Float64}), zero(SVector{N_NAM,Float64}), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+
 # --- solid_record(p, ts) into ws (same interpolation, same order of operations)
 function solid_record!(ws::Workspace, p::Point, ts::TableSet)
     sp, cs = ts.spec, ts.spec.cs
     P, T = Float64(p.P), Float64(p.T)
     db, pb = um_database(p.solid, cs)
+    wd   = deep_weight(db, P, cs)
+    deep = wd > 0                                                       # sb24 records used (above the hand-over)
     s = _sector(sp, P)
     iP, tP = _uaxis(P, sp.sectors[s][1], sp.sectors[s][2], sp.nP)
     iT, tT = _uaxis(T, sp.sectors[s][3], sp.sectors[s][4], sp.nT)
     iX, tX = _vaxis(pb, sp.X)
-    f, m = fill!(ws.f, 0.0), fill!(ws.metal, 0.0); q = 0.0
-    for (a, wa) in ((0, 1 - tX), (1, tX)), (b, wb) in ((0, 1 - tT), (1, tT)), (c, wc) in ((0, 1 - tP), (1, tP))
+    f, m, D = fill!(ws.f, 0.0), fill!(ws.metal, 0.0), fill!(ws.dacc, 0.0); q = 0.0
+    # Each corner's columns read once, contiguously; every value sums the corners in this order
+    @inbounds for (a, wa) in ((0, 1 - tX), (1, tX)), (b, wb) in ((0, 1 - tT), (1, tT)), (c, wc) in ((0, 1 - tP), (1, tP))
         w = wa * wb * wc
         a == 0 && (q += wb * wc * ts.qfm[iT+b, iP+c, s])
         w > 0 || continue
+        x, y, z = iX + a, iT + b, iP + c
         for k in eachindex(f)
-            f[k] += w * ts.f[k, iX+a, iT+b, iP+c, s]
-            m[k] += w * ts.metal[k, iX+a, iT+b, iP+c, s]
+            f[k] += w * ts.f[k, x, y, z, s]
+        end
+        for k in eachindex(m)
+            m[k] += w * ts.metal[k, x, y, z, s]
+        end
+        deep || continue
+        for j in axes(D, 2), k in axes(D, 1)
+            D[k, j] += w * Float64(ts.deep[k, j, x, y, z, s])
         end
     end
-    for j in eachindex(sp.Rw)
-        v = zero(SVector{N_DEEP,Float64})
-        for (a, wa) in ((0, 1 - tX), (1, tX)), (b, wb) in ((0, 1 - tT), (1, tT)), (c, wc) in ((0, 1 - tP), (1, tP))
-            w = wa * wb * wc
-            w > 0 && (v += w * _deep_col(ts.deep, j, iX + a, iT + b, iP + c, s))
-        end
-        ws.deep[j] = unpack_deep(v)
+    for j in eachindex(ws.deep)
+        ws.deep[j] = deep ? unpack_deep(SVector{N_DEEP,Float64}(ntuple(k -> D[k, j], Val(N_DEEP)))) : _NAM_NONE
     end
-    for k in eachindex(ws.R)
-        ws.w[k] = excess_O(sb24_bulk(p.solid, ws.R[k]), ws.R[k])
-    end
-    scan = FeScan(ws.R, ws.w, f, m, metal_floor(p.solid), q)
-    um   = deep_weight(db, P, cs) < 1 ? table_um!(ws.um1, ts, P, T, db, pb, cs.Rsol) : ws.none
+    wfl  = sb24_loads!(ws.w, p.solid, ws.R)
+    scan = FeScan(ws.R, ws.w, f, m, wfl, q)
+    um   = wd < 1 ? table_um!(ws.um1, ws.uacc, ts, _um_coords(ws, sp, P, T, db, pb, cs.Rsol)) : ws.none
     return SolidRecord(P, T, scan, ws.Rw, ws.deep, db, pb, isempty(um) ? ws.nola : ws.la, um, cs.Rsol)
 end
 
@@ -90,7 +104,14 @@ function um_refresh!(ws::Workspace, rec::SolidRecord, R, ts::TableSet)
     Ru  = clamp(R, 0.0, 1.0)
     buf = rec.um === ws.um1 ? ws.um2 : ws.um1
     return SolidRecord(rec.P, rec.T, rec.scan, rec.deepR, rec.deep, rec.db, rec.p, rec.la,
-                       table_um!(buf, ts, rec.P, rec.T, rec.db, rec.p, Ru), Ru)
+                       table_um!(buf, ws.uacc, ts, _um_coords(ws, ts.spec, rec.P, rec.T, rec.db, rec.p, Ru)), Ru)
+end
+
+# --- _um_coords with the point's cell kept while (P, T, db, basalt fraction) is the same
+function _um_coords(ws::Workspace, sp::TableSpec, P, T, db::Symbol, pb, R)
+    k = (Float64(P), Float64(T), db, Float64(pb))
+    ws.umk[] === k || (ws.ump[] = _um_point(sp, P, T, db, pb); ws.umk[] = k)
+    return merge(ws.ump[], _um_Ru(sp, R))
 end
 
 # --- fe_curve(scan) sharing the scan's loads and metal (both fixed until the next point)
@@ -99,12 +120,20 @@ fe_curve!(ws::Workspace, s::FeScan) =
 
 # --- water_curve(rec, R, cs) into the buffer set the curve in use (cur) does not occupy
 water_curve!(ws::Workspace, cur, rec::SolidRecord, R, cs::CurveSettings) =
-    water_curve!(cur !== nothing && cur.la === ws.wb1.la ? ws.wb2 : ws.wb1, rec, R, cs)
+    water_curve!(cur !== nothing && cur.la === ws.wb1.la ? ws.wb2 : ws.wb1, rec, R, cs, _water_pt(ws, rec.P, rec.T))
+
+# --- water_pt(P, T), rebuilt only when (P, T) changes
+function _water_pt(ws::Workspace, P, T)
+    k = (Float64(P), Float64(T))
+    ws.wpPT[] === k || (ws.wp[] = water_pt(P, T); ws.wpPT[] = k)
+    return ws.wp[]
+end
 
 # --- The point solve's record and curve steps in the workspace (allocating methods in point_solve.jl)
 _record(ws::Workspace, p::Point, src::TableSource)                    = solid_record!(ws, p, src.ts)
 _refresh(ws::Workspace, rec::SolidRecord, ::Point, R, src::TableSource)  = um_refresh!(ws, rec, R, src.ts)
 _fe_curve(ws::Workspace, scan::FeScan)                                = fe_curve!(ws, scan)
 _water_curve(ws::Workspace, cur, rec::SolidRecord, R, cs::CurveSettings) = water_curve!(ws, cur, rec, R, cs)
-_um_top(::Workspace, rec::SolidRecord, ::Point, R, src::TableSource) =
-    isempty(rec.um) ? rec.deep[1] : table_um_top(src.ts, rec.P, rec.T, rec.db, rec.p, R)
+_um_top(ws::Workspace, rec::SolidRecord, ::Point, R, src::TableSource) =
+    isempty(rec.um) ? rec.deep[1] :
+                      _um_node(src.ts, length(src.ts.spec.la), _um_coords(ws, src.ts.spec, rec.P, rec.T, rec.db, rec.p, R))

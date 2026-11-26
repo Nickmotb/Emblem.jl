@@ -52,15 +52,16 @@ function water_pt(P, T)
     μ0 = mu_h2o(P, T) + R_GAS * T * ln_ah2o(P, T, AH2O_MAP)
     return WaterPT(Float64(P), Float64(T), L, Lslot, G, μ0)
 end
+const WaterPTF = typeof(water_pt(1.0, 1600.0))     # concrete type (workspace cache)
 
 
 # Water: per record and activity
 # ======================================================================================================
 
-# --- NAM water [wt%] of the weights W at activity a
-function nam_water(r::NAMRecord, wp::WaterPT, a, alpv, W = r.W)
+# --- NAM water [wt%] of the weights W at activity a (an: a .^ NAM_N, precomputed at fixed nodes)
+function nam_water(r::NAMRecord, wp::WaterPT, a, alpv, W = r.W, an = a .^ NAM_N)
     L = wp.L
-    C = sum(W .* wp.Lslot .* a .^ NAM_N)
+    C = sum(W .* wp.Lslot .* an)
     pv  = alpv ? bdg_h2o(r.pv_al) : L.pv
     ppv = (alpv ? bdg_h2o(r.ppv_al) : L.pv) * (r.ppv_xal * L.rAl + (1 - r.ppv_xal) * L.rNo)
     return C + (W[NAM_SLOT.pv] * pv + W[NAM_SLOT.ppv] * ppv) * sqrt(a)
@@ -90,8 +91,8 @@ end
 @inline _has_dhms(i, j, ni, nj) = (i > 0 && KO_DHMS[i] && ni > 0) || (j > 0 && KO_DHMS[j] && nj > 0)
 
 # --- sb24 capacity [wt%] at activity a: NAM laws, the MSH-type phases rebuilt where a DHMS forms
-function deep_capacity(r::NAMRecord, wp::WaterPT, a, cs::CurveSettings)
-    C = nam_water(r, wp, a, cs.alpv)
+function deep_capacity(r::NAMRecord, wp::WaterPT, a, cs::CurveSettings, an = a .^ NAM_N)
+    C = nam_water(r, wp, a, cs.alpv, r.W, an)
     cs.dhms || return C
     i, j, ni, nj = _msh_pair(r, wp, a, cs)
     _has_dhms(i, j, ni, nj) || return C
@@ -106,11 +107,12 @@ function deep_capacity(r::NAMRecord, wp::WaterPT, a, cs::CurveSettings)
             wN += n * (p.m * Mb + MAGEMIN_MASS.SiO2 * p.s) * v * a^e
         end
     end
-    return (100W + wN + C - nam_water(r, wp, a, cs.alpv, r.Wmsh)) / (1 + W)
+    return (100W + wN + C - nam_water(r, wp, a, cs.alpv, r.Wmsh, an)) / (1 + W)
 end
 
 # --- Buffered capacity [wt%] at node k (hydrous phases from the run itself)
-@inline um_capacity(r::NAMRecord, wp::WaterPT, a, cs::CurveSettings) = r.hyd + nam_water(r, wp, a, cs.alpv)
+@inline um_capacity(r::NAMRecord, wp::WaterPT, a, cs::CurveSettings, an = a .^ NAM_N) =
+    r.hyd + nam_water(r, wp, a, cs.alpv, r.W, an)
 
 
 # Water: curve
@@ -178,11 +180,24 @@ struct WaterBuffers
     lC::Vector{Float64}             # ln capacity at the nodes
     brk::Vector{Float64}            # DHMS ramp nodes
     lCu::Vector{Float64}            # ln buffered capacity on the record's activity nodes
+    an::Vector{SVector{N_NAM,Float64}}  # a .^ NAM_N at the settings' activity nodes
+    anla::Vector{Float64}           # the nodes an was built at
 end
 function WaterBuffers(n::Integer)  # n activity nodes
     m = n + 2(n - 1)               # at most 2 ramp nodes per interval
     return WaterBuffers(sizehint!(Float64[], m), sizehint!(Float64[], m), sizehint!(Float64[], 2(n - 1)),
-                        sizehint!(Float64[], n))
+                        sizehint!(Float64[], n), sizehint!(SVector{N_NAM,Float64}[], n), sizehint!(Float64[], n))
+end
+
+# --- a .^ NAM_N at the activity nodes la, rebuilt only when la changes (the same for every point)
+function _node_powers!(wb::WaterBuffers, la)
+    wb.anla == la && return wb.an
+    resize!(wb.an, length(la))
+    for k in eachindex(la)
+        wb.an[k] = exp(la[k]) .^ NAM_N
+    end
+    copyto!(resize!(wb.anla, length(la)), la)
+    return wb.an
 end
 
 """
@@ -192,9 +207,8 @@ Solid water capacity C(a_H2O) at the record's (P, T) with the sb24 assemblage ta
 """
 water_curve(rec::SolidRecord, R, cs::CurveSettings) = water_curve!(WaterBuffers(length(cs.la)), rec, R, cs)
 
-# --- Same, built in the buffers wb (the curve's vectors are wb.la and wb.lC)
-function water_curve!(wb::WaterBuffers, rec::SolidRecord, R, cs::CurveSettings)
-    wp = water_pt(rec.P, rec.T)
+# --- Same, built in the buffers wb; wp: water_pt at the record's (P, T)
+function water_curve!(wb::WaterBuffers, rec::SolidRecord, R, cs::CurveSettings, wp::WaterPT = water_pt(rec.P, rec.T))
     wd = deep_weight(rec.db, rec.P, cs)
     wd < 1 && rec.la != cs.la && throw(ArgumentError("record activity nodes differ from the settings"))
     r  = deep_record(rec, R)
@@ -202,14 +216,18 @@ function water_curve!(wb::WaterBuffers, rec::SolidRecord, R, cs::CurveSettings)
     if wd > 0 && cs.dhms && cs.dhms_breaks
         _isort!(append!(la, _dhms_breaks!(wb.brk, r, wp, cs.la, cs)))
     end
-    # Buffered capacity on its own nodes, log-log in between
+    an = _node_powers!(wb, cs.la)
+    # Buffered capacity on its own nodes (= the settings' nodes), log-log in between
     lCu = resize!(wb.lCu, wd < 1 ? length(rec.la) : 0)
     for k in eachindex(lCu)
-        lCu[k] = log(max(um_capacity(rec.um[k], wp, exp(rec.la[k]), cs), 1e-10))
+        lCu[k] = log(max(um_capacity(rec.um[k], wp, exp(rec.la[k]), cs, an[k]), 1e-10))
     end
     C = resize!(wb.lC, length(la))
+    j = 1                                                               # next settings node in la
     for (i, l) in enumerate(la)
-        Cd = wd > 0 ? deep_capacity(r, wp, exp(l), cs) : 0.0
+        base = j <= length(cs.la) && l == cs.la[j]                      # ramp nodes lie strictly between them
+        Cd = wd > 0 ? deep_capacity(r, wp, exp(l), cs, base ? an[j] : exp(l) .^ NAM_N) : 0.0
+        j += base
         if wd >= 1
             C[i] = Cd
         else
