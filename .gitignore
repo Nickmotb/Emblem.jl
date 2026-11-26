@@ -17,5 +17,8 @@ docs/build/
 # DevLog
 DevLog
 
+# Literature / Benchmarks
+Literature
+
 # Inactive CIs
 .github/workflows-disabled/README.md

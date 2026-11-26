@@ -201,7 +201,7 @@ function _report_volatile(io, title, rows, r, budget, melt)
     v = map(t -> primal(getfield(r, t[3])), rows)
     B = budget === nothing ? sum(v) : primal(budget)
     v = map(x -> abs(x) < 1e-9 * abs(B) ? zero(x) : x, v)
-    _section(io, rpad(title, 33) * lpad("wt% of point", 12) * " " * lpad("share", 10))
+    _section(io, string(rpad(title, 33), lpad("wt% of point", 12), " ", lpad("share", 10)))
     inmelt = false
     for (k, (ph, part, _)) in enumerate(rows)
         ph == "" || (inmelt = ph == "melt")
