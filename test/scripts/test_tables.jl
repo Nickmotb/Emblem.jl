@@ -31,50 +31,60 @@ using Emblem: table_spec, table_sizes, table_arrays, nodes_sb24, nodes_um, grid_
     end
 
     # Synthetic set: f linear in R and P, records varying with T
+    # Mapped arrays are only held inside functions (released on return): Windows cannot delete mapped files, and
+    # top-level test scopes keep their locals alive until the outer testset ends (List and clear deletes the set)
     path = joinpath(dir, "synthetic")
-    f, metal, ok, qfm = table_arrays(path * "", sp, :fe; write = (mkpath(path); true))
-    deep, um, umok = table_arrays(path, sp, :water; write = true)
-    for s in 1:3, iP in 1:sp.nP, iT in 1:sp.nT, iX in eachindex(sp.X)
-        P = grid_P(sp, s)[iP]
-        f[:, iX, iT, iP, s] .= -8 .+ 20 .* sp.R .+ 0.1P
-        ok[:, iX, iT, iP, s] .= 1
-        qfm[iT, iP, s] = -6 + 0.1P
-        for j in eachindex(sp.Rw)
-            deep[:, j, iX, iT, iP, s] .= pack_deep(rec(0.5 + 0.1iT / sp.nT, 0.4, 0.0))
+    function write_synthetic()
+        f, metal, ok, qfm = table_arrays(path * "", sp, :fe; write = (mkpath(path); true))
+        deep, um, umok = table_arrays(path, sp, :water; write = true)
+        for s in 1:3, iP in 1:sp.nP, iT in 1:sp.nT, iX in eachindex(sp.X)
+            P = grid_P(sp, s)[iP]
+            f[:, iX, iT, iP, s] .= -8 .+ 20 .* sp.R .+ 0.1P
+            ok[:, iX, iT, iP, s] .= 1
+            qfm[iT, iP, s] = -6 + 0.1P
+            for j in eachindex(sp.Rw)
+                deep[:, j, iX, iT, iP, s] .= pack_deep(rec(0.5 + 0.1iT / sp.nT, 0.4, 0.0))
+            end
         end
+        for iP in 1:sp.nP, iT in 1:sp.nT, iX in eachindex(sp.X), ia in eachindex(sp.la), iR in eachindex(sp.Ru)
+            um[:, iR, ia, iX, iT, iP] .= pack_um(rec(0.7, 0.3, 0.01 * iX * exp(sp.la[ia])))  # X node 1 ume, 2 mbe
+            umok[iR, ia, iX, iT, iP] = 1
+        end
+        return nothing
     end
-    for iP in 1:sp.nP, iT in 1:sp.nT, iX in eachindex(sp.X), ia in eachindex(sp.la), iR in eachindex(sp.Ru)
-        um[:, iR, ia, iX, iT, iP] .= pack_um(rec(0.7, 0.3, 0.01 * iX * exp(sp.la[ia])))      # X node 1 ume, 2 mbe
-        umok[iR, ia, iX, iT, iP] = 1
-    end
+    write_synthetic()
     _write_header(path, sp, Dict(:fe => nodes_sb24(sp), :water_deep => nodes_sb24(sp), :water_um => nodes_um(sp)))
 
     @testset "Load and interpolate" begin
-        ts = load_tables("synthetic"; dir)
-        harz = Composition(HARZBURGITE); bas = Composition(BASALT)
-        P, T = grid_P(sp, 2)[2], grid_T(sp, 2)[3]
-        r = solid_record(Point(P = P, T = T, phi = 0.0, Oex = 0.0, C = 0.0, H = 0.0, solid = harz, melt = bas), ts)
-        @test r.scan.f ≈ -8 .+ 20 .* sp.R .+ 0.1P                         # exact at a node
-        @test r.scan.qfm ≈ -6 + 0.1P
-        @test isapprox(r.deep[1].W[NAM_SLOT.ol], 0.6; atol = 1e-6) && isempty(r.um)   # TZ: no buffered records
-        Pm = (grid_P(sp, 2)[1] + grid_P(sp, 2)[2]) / 2                     # midway in P: linear
-        rm = solid_record(Point(P = Pm, T = T, phi = 0.0, Oex = 0.0, C = 0.0, H = 0.0, solid = harz, melt = bas), ts)
-        @test rm.scan.f ≈ -8 .+ 20 .* sp.R .+ 0.1Pm
-        ru = solid_record(Point(P = um_P(sp)[2], T = um_T(sp)[2], phi = 0.0, Oex = 0.0, C = 0.0, H = 0.0,
-                                solid = harz, melt = bas), ts)
-        @test length(ru.um) == length(sp.la) && isapprox(ru.um[end].hyd, 0.01; atol = 1e-8)
-        rx = solid_record(Point(P = um_P(sp)[2], T = um_T(sp)[2], phi = 0.0, Oex = 0.0, C = 0.0, H = 0.0,
-                                solid = table_solid(0.5), melt = bas), ts)
-        @test rx.db === :ume && isapprox(rx.um[end].hyd, 0.01; atol = 1e-8)  # ume nodes only: no mix with mbe
-        wc = water_curve(ru, sp.cs.Rsol, sp.cs)
-        @test issorted(wc.la) && issorted(wc.lC)
-        for (Pp, Tp) in ((3.0, 1500.0), (15.0, 1800.0))
-            p = Point(P = Pp, T = Tp, phi = 0.0, Oex = 1e-4, C = 1e-3, H = 2e-2, solid = harz, melt = bas)
-            a = solve_point(p, TableSource(ts), Settings(), CPUDevice())
-            b = solve_point(p, TableSource(ts), Settings(), GPUDevice())
-            @test a.result.status == CONVERGED && b.result.status == CONVERGED
-            @test isapprox(a.result.logfO2, b.result.logfO2; atol = 1e-8)
+        function load_and_interpolate()
+            ts = load_tables("synthetic"; dir)
+            harz = Composition(HARZBURGITE); bas = Composition(BASALT)
+            P, T = grid_P(sp, 2)[2], grid_T(sp, 2)[3]
+            r = solid_record(Point(P = P, T = T, phi = 0.0, Oex = 0.0, C = 0.0, H = 0.0, solid = harz, melt = bas), ts)
+            @test r.scan.f ≈ -8 .+ 20 .* sp.R .+ 0.1P                         # exact at a node
+            @test r.scan.qfm ≈ -6 + 0.1P
+            @test isapprox(r.deep[1].W[NAM_SLOT.ol], 0.6; atol = 1e-6) && isempty(r.um)   # TZ: no buffered records
+            Pm = (grid_P(sp, 2)[1] + grid_P(sp, 2)[2]) / 2                     # midway in P: linear
+            rm = solid_record(Point(P = Pm, T = T, phi = 0.0, Oex = 0.0, C = 0.0, H = 0.0, solid = harz, melt = bas), ts)
+            @test rm.scan.f ≈ -8 .+ 20 .* sp.R .+ 0.1Pm
+            ru = solid_record(Point(P = um_P(sp)[2], T = um_T(sp)[2], phi = 0.0, Oex = 0.0, C = 0.0, H = 0.0,
+                                    solid = harz, melt = bas), ts)
+            @test length(ru.um) == length(sp.la) && isapprox(ru.um[end].hyd, 0.01; atol = 1e-8)
+            rx = solid_record(Point(P = um_P(sp)[2], T = um_T(sp)[2], phi = 0.0, Oex = 0.0, C = 0.0, H = 0.0,
+                                    solid = table_solid(0.5), melt = bas), ts)
+            @test rx.db === :ume && isapprox(rx.um[end].hyd, 0.01; atol = 1e-8)  # ume nodes only: no mix with mbe
+            wc = water_curve(ru, sp.cs.Rsol, sp.cs)
+            @test issorted(wc.la) && issorted(wc.lC)
+            for (Pp, Tp) in ((3.0, 1500.0), (15.0, 1800.0))
+                p = Point(P = Pp, T = Tp, phi = 0.0, Oex = 1e-4, C = 1e-3, H = 2e-2, solid = harz, melt = bas)
+                a = solve_point(p, TableSource(ts), Settings(), CPUDevice())
+                b = solve_point(p, TableSource(ts), Settings(), GPUDevice())
+                @test a.result.status == CONVERGED && b.result.status == CONVERGED
+                @test isapprox(a.result.logfO2, b.result.logfO2; atol = 1e-8)
+            end
+            return nothing
         end
+        load_and_interpolate()
     end
 
     @testset "Header and resume" begin

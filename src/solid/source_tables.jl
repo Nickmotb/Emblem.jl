@@ -169,7 +169,7 @@ _same_axes(a::TableSpec, b::TableSpec) =
 # ======================================================================================================
 
 # --- Map one file; `create` makes it at full size (zero-filled) if absent
-function table_array(path, ::Type{T}, dims; write = false) where {T}
+function table_array(path::AbstractString, ::Type{T}, dims; write = false) where {T}
     n = prod(dims) * sizeof(T)
     if write && !isfile(path)
         open(path, "w+") do io
@@ -310,18 +310,35 @@ function clear_tables(tag = :all; tables = :all, dir::AbstractString = GEN_DIR, 
         path = joinpath(dir, t)
         isfile(joinpath(path, "set.toml")) || (@warn "no table set \"$t\" in $dir"; continue)
         if all(in(names), TABLE_NAMES)
-            rm(path; recursive = true)
+            _rm_table(path; recursive = true)
             println(io, "removed set \"$t\"")
             continue
         end
         sp, pr = _read_header(path)
         for n in names, (file, _, _) in getfield(_FILES, n)
-            rm(joinpath(path, file); force = true)
+            _rm_table(joinpath(path, file); force = true)
         end
         :fe in names && (pr[:fe] = 0)
         :water in names && (pr[:water_deep] = 0; pr[:water_um] = 0)
         _write_header(path, sp, pr)
         println(io, "removed $(join(names, ", ")) from set \"$t\"")
+    end
+    return nothing
+end
+
+# --- Windows cannot delete a memory-mapped file: release the maps no longer referenced (GC) and retry once
+function _rm_table(path; kw...)
+    try
+        rm(path; kw...)
+    catch e
+        (e isa Base.IOError && Sys.iswindows()) || rethrow()
+        GC.gc()
+        try
+            rm(path; kw...)
+        catch
+            error("cannot delete $path: the table set is still loaded (a TableSet or TableSource refers to it); " *
+                  "drop those references and retry")
+        end
     end
     return nothing
 end

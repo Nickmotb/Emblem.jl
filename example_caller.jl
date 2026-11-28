@@ -5,9 +5,9 @@
 #   3. Single point, tabled                  7. Bulk solves on the GPU, cold and seeded (RUN_GPU)
 #   4. Single point, seeded (next time step)
 
-push!(LOAD_PATH, @__DIR__)
+push!(LOAD_PATH, @__DIR__) # Alternatively, '] activate .'
 using Emblem
-using Emblem: HARZBURGITE, BASALT, table_solid, select_outputs, list_tables
+using Emblem: HARZBURGITE, BASALT, table_solid, select_outputs, list_tables, generate_tables
 
 const RUN_LIVE = false          # live MAGEMin calls: needs MAGEMin_C installed, ~0.1-0.3 s per point
 const RUN_GPU  = true          # GPU bulk: needs a backend package (Metal on Apple silicon; CUDA or AMDGPU elsewhere)
@@ -30,7 +30,6 @@ p = Point(P     = 5.0,                        # pressure [GPa]
           melt  = Composition(BASALT))
 
 
-
 # ╔════════════════════════════════════════════════════════════════════════════════════╗
 # ║  2. SOLID CURVES: the source                                                       ║
 # ╚════════════════════════════════════════════════════════════════════════════════════╝
@@ -39,7 +38,7 @@ p = Point(P     = 5.0,                        # pressure [GPa]
 #       generate_tables(res = :default)            # :coarse | :default | :fine, asks before running proposing size and time estimates
 #     Curve settings are those the set was generated with.
 list_tables()                             # sets in gen/: axes, completeness, size (sets[i] for one)
-src = TableSource(:default)
+src = TableSource(:coarse)
 
 # --- Live MAGEMin records at each point (slow; any CurveSettings, e.g. DHMS off or one R pass as TOex)
 live = LiveSource(CurveSettings(dhms = true, R_consistent = true))
@@ -92,7 +91,7 @@ end
 # ╚════════════════════════════════════════════════════════════════════════════════════╝
 
 # --- A batch of cells (here: cells along a P-T path, solids along the harzburgite-basalt line)
-n   = 10000
+n   = 700000
 pts = [Point(P = 5.0 + 20i / n, T = 1500.0 + 300i / n, phi = isodd(i) ? 0.0 : 0.02, Oex = 2e-4 * cos(i),
              C = 1e-4, H = 5e-3, solid = table_solid(0.3 * (i % 10) / 10), melt = Composition(BASALT)) for i in 1:n]
 
@@ -125,7 +124,7 @@ RUN_LIVE && solve_points(pts[1:4], live, s)
 
 # --- Loading the backend package loads EMBLEM's GPU extension (a separate statement: the next one sees it)
 if RUN_GPU
-    using Metal                                               # or: using CUDA / using AMDGPU
+    using CUDA                                               # or: using CUDA / using AMDGPU / using Metal
 end
 
 # --- GPUDevice(backend; devices, precision)
@@ -134,7 +133,7 @@ end
 #       devices:    device ids of the backend (default: all), one driver task per device (multi-GPU)
 
 if RUN_GPU
-    gpu  = GPUDevice(MetalBackend())                          # first call compiles the kernel (~20-30 s on Metal)
+    gpu  = GPUDevice(CUDABackend())                          # first call compiles the kernel (~20-30 s on Metal)
     gres = solve_points(pts, src, s, gpu; batch = 2^16, ntasks = Threads.nthreads())
     println("GPU bulk cold: $(count(x -> x.status == CONVERGED, gres)) / $n converged")
 

@@ -38,12 +38,15 @@ Upper-mantle database for the solid `c` (`:ume` or `:mbe`) and its basalt fracti
 """
 function um_database(c::Composition, cs::CurveSettings)
     p, res = basalt_fraction(c)
-    res > 0.05 && @warn "Solid composition lies $(round(res; digits = 3)) off the harzburgite-basalt line; " *
-                        "the upper-mantle database is picked on its projection" maxlog = 1
-    db = cs.um_db === :auto ? (p >= cs.pmbe ? :mbe : :ume) : cs.um_db
+    res > 0.05 && Base.invokelatest(_warn_off_line, res)   # barrier: logging is not type-stable (Julia ≥ 1.13)
+    db =cs.um_db === :auto ? (p >= cs.pmbe ? :mbe : :ume) : cs.um_db
     db in (:ume, :mbe) || throw(ArgumentError("um_db must be :auto, :ume or :mbe, got :$(cs.um_db)"))
     return db, p
 end
+
+@noinline _warn_off_line(res) =
+    @warn "Solid composition lies $(round(res; digits = 3)) off the harzburgite-basalt line; " *
+          "the upper-mantle database is picked on its projection" maxlog = 1
 
 """
     solid_record(p::Point, cs = CurveSettings()) -> SolidRecord
