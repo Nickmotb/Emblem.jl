@@ -1,7 +1,7 @@
 # Robustness: random and extreme inputs on the synthetic table set. Valid inputs never throw past the API, the
 # status is meaningful and the budgets close; invalid inputs are refused at construction.
-using Emblem: solve_point, outputs, Settings, Point, Composition, SVector, TableSource, table_solid, HARZBURGITE, BASALT,
-              Status, CONVERGED, OVER_BUDGET, UNDER_BUDGET
+using Emblem: solve_point, solve_at_fO2, outputs, Settings, Point, Composition, SVector, TableSource, table_solid,
+              HARZBURGITE, BASALT, Status, CONVERGED, OVER_BUDGET, UNDER_BUDGET
 @isdefined(synthetic_set) || include("synthetic_set.jl")
 
 @testset "Robustness" begin
@@ -48,7 +48,13 @@ using Emblem: solve_point, outputs, Settings, Point, Composition, SVector, Table
         Os = r.O_solid + r.O_melt + r.O_meltCO2 + r.O_carbonate + r.O_fluid + r.O_meltH2
         isapprox(Cs, p.C; rtol = 1e-10, atol = 1e-14) || push!(open_C, (p, Cs))
         isapprox(Hs, p.H; rtol = 1e-10, atol = 1e-14) || push!(open_H, (p, Hs))
-        isapprox(Os, p.Oex; atol = 1e-8 + 1e-8abs(p.Oex)) || push!(open_O, (p, Os))   # f_tol stop: ~5e-9 seen
+        # The outer root stops on the fO2 step (f_tol): O closes to f_tol × |dOex/dlogfO2|, the demand slope (steep
+        # where H-rich melt and fluid hold much O, ~4 per log unit seen); measured at the root where 1e-8 is missed
+        if !isapprox(Os, p.Oex; atol = 1e-8 + 1e-8abs(p.Oex))
+            f, d = r.logfO2, 1e-6
+            sl = abs(solve_at_fO2(p, src, s, f + d).Oex - solve_at_fO2(p, src, s, f - d).Oex) / 2d
+            abs(Os - p.Oex) <= 1e-8 + 1e-8abs(p.Oex) + 2s.f_tol * sl || push!(open_O, (p, Os, sl))
+        end
         (isfinite(r.Csat_solid) && r.Csat_solid > 0) || push!(csat, (p, r.Csat_solid))
         -1e-14 <= r.H_solid <= p.H * (1 + 1e-10) + 1e-14 || push!(hsolid, (p, r.H_solid))
     end

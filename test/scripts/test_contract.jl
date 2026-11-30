@@ -1,8 +1,8 @@
 # Performance contract: every entry point inferred, allocation-free where it should be, and JET-clean (runtime
 # dispatch), in each precision and profile it is used in. Cheap: no AD accuracy here (test_inner / test_outer).
 using Emblem: point_constants, zd09, point_terms, oxygen, carbon, hydrogen, ln_aw, capacity, InnerTrial, solve_inner,
-              solve_fO2, _solve_point, workspace, solve_point, outputs, PointState, Settings, Point, Composition,
-              SolidFeCurve, SolidWaterCurve, SVector, CPUDevice, GPUDevice, TableSource, select_outputs
+              solve_fO2, _solve_point, _solve_at_fO2, solve_at_fO2, workspace, solve_point, outputs, PointState, Settings, Point, Composition,
+              SolidFeCurve, SolidWaterCurve, SVector, CPUDevice, GPUDevice, TableSource, select_outputs, Fix
 @isdefined(synthetic_set) || include("synthetic_set.jl")
 
 # --- Warm call, then: inferred return type; no allocation (function barrier); no runtime dispatch in EMBLEM code
@@ -67,6 +67,15 @@ end
             contract(p -> solve_point(p, src, s).result, pts[3]; alloc = false)       # fresh workspace per call
             sol = solve_point(pts[3], src, s)
             contract(outputs, pts[3], sol, s; alloc = false)                        # CPU report
+            # Imposed fO2: the same path without the outer root
+            contract(p -> _solve_at_fO2(ws, p, src, s, -8.0, CPUDevice()).result, pts[2])
+            contract(p -> solve_at_fO2(p, src, s, -8.0).result, pts[3]; alloc = false)
+            # Open-system constraints (Fix): imposed a_C + fH2 with the outer root; fO2 from fluid saturation
+            shallow = first(q for q in first(synthetic_points(40)) if q.P < s.fluid_Pmax)  # fH2 only below it
+            for fx in (Fix(aC = :saturated, fH2 = 100.0), Fix(aC = :saturated, fH2 = 100.0, n = 1e-4, open = :O))
+                contract(p -> _solve_point(ws, p, src, s, CPUDevice(); fix = fx).result, shallow)
+                contract(p -> solve_point(p, src, s; fix = fx).result, shallow; alloc = false)
+            end
         end
     end
 end

@@ -11,7 +11,7 @@
 
 Oxybarometer curve per gram of solid; log10 fO2 repaired to non-decreasing (isotonic) where MAGEMin dips.
 """
-fe_curve(s::FeScan) = SolidFeCurve(copy(s.w), issorted(s.f) ? copy(s.f) : isotonic(s.f), copy(s.metal), s.w_floor, s.qfm)
+fe_curve(s::FeScan) = SolidFeCurve(copy(s.w), issorted(s.f) ? copy(s.f) : isotonic(s.f), copy(s.metal), s.w_floor, s.qfm, s.emog)
 
 """
     solid_R(scan::FeScan, t::SolidIronTerm, f) -> R
@@ -46,8 +46,8 @@ end
 
 function water_pt(P, T)
     L = nam_laws(P, T)
-    Lslot = SVector{N_NAM,Float64}(L.ol, L.opx, L.opxAl, L.di, L.jd, L.grt, L.coe, L.pl, L.wa, L.ri, L.hpx, L.ak,
-                                   L.st, L.apbo, 0.0, 0.0, L.mw, L.cf, L.capv, L.crst)
+    Lslot = SVector{N_NAM,Float64}(L.ol, L.opx, L.opxAl, L.di, L.jd, L.cpxAl, L.grt, L.coe, L.pl, L.wa, L.ri, L.hpx,
+                                   L.ak, L.st, L.apbo, 0.0, 0.0, L.mw, L.cf, L.capv, L.crst)
     G = ntuple(i -> g_ko(KO17[i], P, T), Val(17))
     μ0 = mu_h2o(P, T) + R_GAS * T * ln_ah2o(P, T, AH2O_MAP)
     return WaterPT(Float64(P), Float64(T), L, Lslot, G, μ0)
@@ -110,9 +110,18 @@ function deep_capacity(r::NAMRecord, wp::WaterPT, a, cs::CurveSettings, an = a .
     return (100W + wN + C - nam_water(r, wp, a, cs.alpv, r.Wmsh, an)) / (1 + W)
 end
 
-# --- Buffered capacity [wt%] at node k (hydrous phases from the run itself)
+# --- Weight of the hydrous phases' water at T: 1 below Thyd_max − Thyd_ramp, 0 above Thyd_max + Thyd_ramp (C¹
+#     smoothstep). The buffered runs exclude melt, so MAGEMin keeps humite-group phases and amphiboles stable far
+#     above their breakdown; their stoichiometric water would floor the capacity at any a_H2O
+@inline function hyd_weight(T, cs::CurveSettings)
+    cs.Thyd_ramp > 0 || return T > cs.Thyd_max ? zero(T) : one(T)
+    t = clamp((T - (cs.Thyd_max - cs.Thyd_ramp)) / (2cs.Thyd_ramp), zero(T), one(T))
+    return 1 - t^2 * (3 - 2t)
+end
+
+# --- Buffered capacity [wt%] at node k (hydrous phases from the run itself, below their temperature limit)
 @inline um_capacity(r::NAMRecord, wp::WaterPT, a, cs::CurveSettings, an = a .^ NAM_N) =
-    r.hyd + nam_water(r, wp, a, cs.alpv, r.W, an)
+    hyd_weight(wp.T, cs) * r.hyd + nam_water(r, wp, a, cs.alpv, r.W, an)
 
 
 # Water: curve

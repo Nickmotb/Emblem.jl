@@ -2,7 +2,8 @@ using Emblem: fh2o_ps94, bw93_V, mu_h2o, g_ko, ln_ah2o, msh_min, nam_laws, NAM_F
               sb24_bulk, um_bulk, excess_O, metal_floor, rasinh_space, isotonic, basalt_fraction, um_database,
               CurveSettings, NAMRecord, FeScan, SolidRecord, N_NAM, NAM_SLOT, fe_curve, water_curve, water_pt,
               deep_capacity, solid_R, point_terms, point_constants, solve_fO2, Settings, Composition, Point, SVector,
-              CPUDevice, GPUDevice, CONVERGED, HARZBURGITE, BASALT, OX, MAGEMIN_MASS, RecordSource, solve_point
+              CPUDevice, GPUDevice, CONVERGED, HARZBURGITE, BASALT, OX, MAGEMIN_MASS, RecordSource, solve_point,
+              hyd_weight
 
 # --- Fixed synthetic record as a record source (refresh keeps it: the R dependence is in its deep records)
 struct _FixedSource <: RecordSource
@@ -16,6 +17,28 @@ Emblem.refresh(rec::SolidRecord, ::Point, R, ::_FixedSource) = rec
 @testset "Solid curves" begin
 
     harz = Composition(HARZBURGITE); bas = Composition(BASALT)
+
+    @testset "cpx water laws against Gavrilenko (2008)" begin
+        ppm(P, T, x = 0.0) = (L = nam_laws(P, T); 1e4 * (L.di + x * L.cpxAl))
+        # Table 3.1-5, pure diopside (kbar, °C, ppm H2O, Bell et al. 1995 calibration): the fit's rms 0.075 log
+        pure = ((100, 900, 121), (80, 900, 170), (60, 900, 242), (30, 900, 402), (20, 900, 259), (30, 1100, 408),
+                (30, 1000, 568), (30, 700, 248))
+        lp = [log10(ppm(P / 10, T + 273.15) / c) for (P, T, c) in pure]
+        @test sqrt(sum(abs2, lp) / length(lp)) < 0.08 && abs(sum(lp) / length(lp)) < 0.02
+        # Table 3.1-6, Al-diopside on Di-CaTs (kbar, °C, X_CaTs = IV-Al p.f.u., ppm H2O): rms 0.087 log
+        al = ((25, 1100, 0.02, 573), (25, 1100, 0.05, 636), (25, 1100, 0.06, 869), (25, 1100, 0.14, 1054),
+              (25, 1100, 0.20, 2591), (25, 900, 0.06, 1722), (25, 900, 0.08, 1995), (25, 900, 0.02, 825),
+              (15, 1000, 0.03, 901), (15, 1000, 0.12, 1181), (15, 1000, 0.12, 1797), (15, 1000, 0.17, 2060),
+              (15, 1000, 0.21, 2510))
+        la = [log10(ppm(P / 10, T + 273.15, x) / c) for (P, T, x, c) in al]
+        @test sqrt(sum(abs2, la) / length(la)) < 0.09 && maximum(abs, la) < 0.16
+        # Single-OH exponents; clamped outside the calibration boxes (pure 10 GPa / 1100 °C, Al 2.5 GPa / 900-1100 °C)
+        @test Emblem.NAM_N[NAM_SLOT.di] == 0.5 && Emblem.NAM_N[NAM_SLOT.cpxAl] == 0.5
+        @test nam_laws(12.0, 1700.0).di == nam_laws(10.0, 1373.15).di
+        @test nam_laws(6.0, 1700.0).cpxAl == nam_laws(2.5, 1373.15).cpxAl && nam_laws(2.0, 900.0).cpxAl == nam_laws(2.0, 1173.15).cpxAl
+        @test nam_laws(0.5, 1300.0).di < nam_laws(2.0, 1300.0).di            # fH2O → 0 at low P: no clamp below 2 GPa
+        @test water_pt(3.0, 1500.0).Lslot[NAM_SLOT.cpxAl] == nam_laws(3.0, 1500.0).cpxAl
+    end
 
     # Synthetic record: Fe scan of a plain curve, olivine-opx assemblage, buffered records with some hydrous water
     W(; ol = 0.0, opx = 0.0, wa = 0.0, ri = 0.0) =
@@ -42,7 +65,7 @@ Emblem.refresh(rec::SolidRecord, ::Point, R, ::_FixedSource) = rec
         end
         # Pure buffered below the hand-over, pure sb24 above it, blend in between
         r = rec(3.0, 1500.0); wp = water_pt(3.0, 1500.0)
-        @test exp(water_curve(r, cs.Rsol, cs).lC[end]) ≈ r.um[end].hyd + 0.7wp.L.ol + 0.3wp.L.opx
+        @test exp(water_curve(r, cs.Rsol, cs).lC[end]) ≈ hyd_weight(1500.0, cs) * r.um[end].hyd + 0.7wp.L.ol + 0.3wp.L.opx
         r = rec(7.0, 1500.0); wp = water_pt(7.0, 1500.0)
         @test exp(water_curve(r, cs.Rsol, cs).lC[end]) ≈ deep_capacity(r.deep[3], wp, 1.0, cs)
         # R between scan nodes: the assemblage is mixed linearly
@@ -54,6 +77,23 @@ Emblem.refresh(rec::SolidRecord, ::Point, R, ::_FixedSource) = rec
         on = water_curve(r, cs.Rsol, cs); off = water_curve(r, cs.Rsol, CurveSettings(dhms = false))
         @test exp(on.lC[end]) > exp(off.lC[end])
         @test length(on.la) > length(off.la)
+    end
+
+    @testset "Hydrous-phase water: temperature limit" begin
+        # Smoothstep around Thyd_max: full below, half at it, none above; a zero ramp is a step
+        lo, hi = cs.Thyd_max - cs.Thyd_ramp, cs.Thyd_max + cs.Thyd_ramp
+        @test hyd_weight(lo - 1, cs) == 1 && hyd_weight(cs.Thyd_max, cs) ≈ 0.5 && hyd_weight(hi + 1, cs) == 0
+        @test issorted([hyd_weight(T, cs) for T in lo:10.0:hi]; rev = true)
+        step = CurveSettings(Thyd_ramp = 0.0)
+        @test hyd_weight(cs.Thyd_max - 1, step) == 1 && hyd_weight(cs.Thyd_max + 1, step) == 0
+        # A stoichiometric hydrous phase at every a_H2O (clinohumite in an olivine-rich ume run): flat capacity
+        # when cold, a NAM curve falling with a_H2O when hot (no water floor above the limit)
+        flat = [NAMRecord(W(ol = 0.6), W(), 0.0, 0.0, 0.0, 1.05, 0.0, 0.0, 0.0) for _ in cs.la]
+        hr(T) = SolidRecord(1.5, T, scan, Rs, [deep(0.6, 0.0) for _ in Rs], :ume, 0.0, copy(cs.la), flat, cs.Rsol)
+        cold = water_curve(hr(1300.0), cs.Rsol, cs); hot = water_curve(hr(1713.0), cs.Rsol, cs)
+        @test exp(cold.lC[1]) > 1.0                                       # 1.05 wt% held at a = 0.001
+        @test exp(hot.lC[1]) < 1e-2
+        @test exp(hot.lC[end]) ≈ 0.6water_pt(1.5, 1713.0).L.ol rtol = 1e-6
     end
 
     @testset "Synthetic record → solver on both profiles" begin
@@ -112,8 +152,8 @@ Emblem.refresh(rec::SolidRecord, ::Point, R, ::_FixedSource) = rec
             @test r.C_graphite + r.C_carbonate + r.C_melt + r.C_fluid ≈ p.C atol = 1e-12 * max(p.C, 1e-3)
             @test r.H_solid + r.H_melt + r.H_meltH2 + r.H_fluid ≈ p.H rtol = 1e-10
             @test r.O_solid + r.O_melt + r.O_meltCO2 + r.O_carbonate + r.O_fluid + r.O_meltH2 ≈ p.Oex atol = 1e-10
-            # Ceilings: solid = top node of a water curve built at the solid's Fe³⁺/ΣFe at the root, melt = Sun & Yao
-            # at a = 1; the content never above its own curve's ceiling
+            # Ceilings: solid = top node of a water curve built at the solid's Fe³⁺/ΣFe at the root, melt = the melt
+            # water term at a = 1; the content never above its own curve's ceiling
             pc = point_constants(1e4 * p.P, p.T)
             Rs = solid_R(sol.record.scan, point_terms(p, pc, Settings(), sol.curves.fe, sol.curves.water).iron_solid, r.logfO2)
             S1 = Emblem.solubility(Emblem.MeltWaterTerm(p, pc, Settings()), 0.0)

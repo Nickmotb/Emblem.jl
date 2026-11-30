@@ -4,6 +4,7 @@
 #   2. Solid curves: the source              6. Bulk solves on CPU threads, cold and seeded
 #   3. Single point, tabled                  7. Bulk solves on the GPU, cold and seeded (RUN_GPU)
 #   4. Single point, seeded (next time step)
+#  4b. Single point at an imposed fO2 (buffered experiments)
 
 push!(LOAD_PATH, @__DIR__) # Alternatively, '] activate .'
 using Emblem
@@ -38,10 +39,10 @@ p = Point(P     = 5.0,                        # pressure [GPa]
 #       generate_tables(res = :default)            # :coarse | :default | :fine, asks before running proposing size and time estimates
 #     Curve settings are those the set was generated with.
 list_tables()                             # sets in gen/: axes, completeness, size (sets[i] for one)
-src = TableSource(:coarse)
+src = TableSource(:default);
 
 # --- Live MAGEMin records at each point (slow; any CurveSettings, e.g. DHMS off or one R pass as TOex)
-live = LiveSource(CurveSettings(dhms = true, R_consistent = true))
+live = LiveSource(CurveSettings(dhms = true, R_consistent = true));
 
 
 
@@ -67,12 +68,21 @@ report(p, sol, s, extras=true)
 # ║  4. SINGLE POINT, seeded (from 'sol') (the same cell one time step later)          ║
 # ╚════════════════════════════════════════════════════════════════════════════════════╝
 
-q    = Point(P = 21.1, T = 1605.0, phi = 0.05, Oex = 1e-4, C = 1e-4, H = 1e-2,
-             solid = Composition(HARZBURGITE), melt = Composition(BASALT))
+q    = Point(P = p.P * 1.002, T = p.T + 2, phi = p.phi, Oex = p.Oex, C = p.C, H = p.H, solid = p.solid, melt = p.melt)
 next = solve_point(q, src, s, CPUDevice(), sol)
 println("seeded: $(next.result.status), log10 fO2 = $(round(next.result.logfO2; digits = 3)), ",
         "$(next.result.iters) outer iterations")
 
+
+
+# ╔════════════════════════════════════════════════════════════════════════════════════╗
+# ║  4b. SINGLE POINT at an imposed fO2 (buffered or sensor-measured experiments)      ║
+# ╚════════════════════════════════════════════════════════════════════════════════════╝
+
+fmq = r.logfO2 - dFMQ
+fx  = solve_at_fO2(p, src, s, fmq - 1)
+println("at FMQ-1: $(fx.result.status), implied Oex = $(round(fx.Oex; sigdigits = 3)) (budget given: $(p.Oex))")
+report(fx)
 
 
 # ╔════════════════════════════════════════════════════════════════════════════════════╗
@@ -91,7 +101,7 @@ end
 # ╚════════════════════════════════════════════════════════════════════════════════════╝
 
 # --- A batch of cells (here: cells along a P-T path, solids along the harzburgite-basalt line)
-n   = 700000
+n   = 200000
 pts = [Point(P = 5.0 + 20i / n, T = 1500.0 + 300i / n, phi = isodd(i) ? 0.0 : 0.02, Oex = 2e-4 * cos(i),
              C = 1e-4, H = 5e-3, solid = table_solid(0.3 * (i % 10) / 10), melt = Composition(BASALT)) for i in 1:n]
 

@@ -30,7 +30,7 @@ function logB_melt(Pbar, T)
     return convert(F, -5.44) + 21380 / T - convert(F, 0.078) * (Pbar - 1) / T
 end
 
-# --- ln φ of pure water (ZD09); 0 (ideal) where the EoS has no root
+# --- ln φ of pure water (ZD09; point_constants adds Δ_H2O, PS94); 0 (ideal) where the EoS has no root
 function lnphi_H2O_pure(Pbar, T)
     F  = float_type(Pbar, T)
     x  = SVector{N_SPECIES,F}(ntuple(i -> i == SP.H2O ? one(F) : zero(F), N_SPECIES))
@@ -38,6 +38,9 @@ function lnphi_H2O_pure(Pbar, T)
     return isfinite(lp) ? lp : zero(lp)
 end
 
-# --- Point constants constructor
-point_constants(Pbar, T) = PointConstants(lnK_formation(Pbar, T), logfO2_EMOG(Pbar, T), logB_melt(Pbar, T),
-                                          lnphi_H2O_pure(Pbar, T))
+# --- Point constants constructor; the water activity's reference is the fluid's pure water (ZD09 + Δ_H2O)
+function point_constants(Pbar, T)
+    d = pure_shift(Pbar, T)
+    return PointConstants(lnK_formation(Pbar, T), logfO2_EMOG(Pbar, T), logB_melt(Pbar, T),
+                          lnphi_H2O_pure(Pbar, T) + d.dlnφ[SP.H2O], d.dlnφ, d.dV)
+end

@@ -1,5 +1,5 @@
 using Emblem: Composition, Point, SVector
-using Emblem: zd09, deng20_dV_integral, melt_iron_dV_integral, DENG20_FE12_FIT, DENG20_INTERP,
+using Emblem: zd09, deng20_dV_integral, melt_iron_dV_integral, DENG20_FE12_FIT, DENG20_INTERP, ZHANG24,
               point_constants, PointConstants, MeltIronTerm, SolidIronTerm, SolidFeCurve,
               MeltCarbonTerm, SolidCarbonTerm, oxygen, logfO2, Settings,
               WaterActivity, ln_aw, MeltH2Term, MeltWaterTerm, SolidWaterTerm, SolidWaterCurve, hydrogen
@@ -22,6 +22,8 @@ using Emblem: zd09, deng20_dV_integral, melt_iron_dV_integral, DENG20_FE12_FIT, 
             @test eltype(zd09(x, Pbar, T).lnφ) == F
             @test deng20_dV_integral(Pbar, T, DENG20_FE12_FIT) isa F
             @test melt_iron_dV_integral(Pbar, T, F(0.2), DENG20_INTERP) isa F
+            @test melt_iron_dV_integral(Pbar, T, F(0.2), ZHANG24) isa F
+            @test melt_iron_dV_integral(F(5e5), F(4000), F(0.2), ZHANG24) isa F     # split path above DENG20_TC
 
             # Point constants
             pc = point_constants(Pbar, T)

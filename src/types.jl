@@ -98,7 +98,9 @@ struct PointConstants{F<:Real}
     lnK::SVector{N_SPECIES,F}   # Pointwise formation constant lnK at given P-T per species
     logfO2_EMOG::F              # log10 fO2 of the EMOG(D) buffer
     logB_melt::F                # (P, T) part of log10 melt CO2 at graphite saturation (Stagno & Frost 2010 form; eq. 14)
-    lnphi_H2O::F                # ln φ of pure water (reference of the water activity)
+    lnphi_H2O::F                # ln φ of pure water (reference of the water activity; PS94 to 10 GPa)
+    dlnφ::SVector{N_SPECIES,F}  # pure-species references on ZD09's ln φ (pure_shift: PS94 H2O and CO2)
+    dV::SVector{N_SPECIES,F}    # and on its molar volume [cm³ mol⁻¹], × x_i
 end
 
 
@@ -112,10 +114,12 @@ struct SolidFeCurve{F<:Real,V<:AbstractVector{F}}
     metal::V                # metal mass fraction of the solid at each load
     w_floor::F              # load with all Fe as metal (≤ 0)
     qfm::F                  # log10 fO2 of QFM at (P, T) from the same sb24 runs (NaN if unavailable)
+    emog::F                 # log10 fO2 of the solid's carbonate-graphite buffer (NaN: the P-T EMOG of point_constants)
 end
-SolidFeCurve{F,V}(w, f, metal, w_floor) where {F,V} = SolidFeCurve{F,V}(w, f, metal, w_floor, convert(F, NaN))
-SolidFeCurve(w::V, f::V, metal::V, w_floor::F, qfm = NaN) where {F,V<:AbstractVector{F}} =
-    SolidFeCurve{F,V}(w, f, metal, w_floor, convert(F, qfm))
+SolidFeCurve{F,V}(w, f, metal, w_floor) where {F,V} = SolidFeCurve{F,V}(w, f, metal, w_floor, convert(F, NaN), convert(F, NaN))
+SolidFeCurve{F,V}(w, f, metal, w_floor, qfm) where {F,V} = SolidFeCurve{F,V}(w, f, metal, w_floor, qfm, convert(F, NaN))
+SolidFeCurve(w::V, f::V, metal::V, w_floor::F, qfm = NaN, emog = NaN) where {F,V<:AbstractVector{F}} =
+    SolidFeCurve{F,V}(w, f, metal, w_floor, convert(F, qfm), convert(F, emog))
 
 # --- Structurally bound water capacity curve for a given point
 struct SolidWaterCurve{F<:Real,V<:AbstractVector{F}}
@@ -132,7 +136,8 @@ Adapt.@adapt_structure SolidWaterCurve
 # ======================================================================================================
 
 # --- Melt volume term of the Hirschmann (2022) oxybarometer
-@enum MeltVolumeModel::UInt8 DENG20_INTERP DENG20_FE12 DENG20_FE25
+#     ZHANG24: Zhang et al. (2024) fit 1 on the Deng 12.5 % EoS (default); DENG20_*: Deng et al. (2020) as published
+@enum MeltVolumeModel::UInt8 DENG20_INTERP DENG20_FE12 DENG20_FE25 ZHANG24
 
 # --- Melt H2 solubility constants (Hirschmann et al. 2012)
 @enum MeltH2Model::UInt8 H2_BASALT H2_ANDESITE H2_PERIDOTITE
@@ -176,13 +181,14 @@ struct Extra{S} end
 # --- Solver default arguments
 Base.@kwdef struct Settings{F<:AbstractFloat,X<:Tuple}
     species::NTuple{N_SPECIES,Bool} = DEFAULT_SPECIES   # active fluid species
-    melt_dV::MeltVolumeModel = DENG20_INTERP        # melt oxybarometer volume term
+    melt_dV::MeltVolumeModel = ZHANG24              # melt oxybarometer volume term
     melt_H2::MeltH2Model     = H2_BASALT            # melt H2 solubility constants
     XCO2_max::F        = 0.5   # melt CO2 mole-fraction ceiling (clamped to [1e-6, 0.95])
     C_ramp::F          = 0.01  # solid-carbon ramp width below saturation [log10 aC]
     carbonate_width::F = 0.05  # graphite ⇄ carbonate switch width around EMOG(D) [log10 fO2]
     XH2_max::F         = 0.3   # melt H2 mole-fraction ceiling
-    fluid_Pmax::F      = 50.0  # GPa; above it the fluid is ideal pure water
+    fluid_Pmax::F      = 25.0  # GPa; above it the fluid is ideal pure water (C-O-H fluid to the transition zone;
+                               # ZD09/PS94 calibrated to ~10 GPa, held PS94 shift beyond)
     inner_tol::F       = 1e-12 # inner closure residual tolerance (log units)
     phi_tol::F         = 1e-8  # inner ln φ change tolerance
     inner_maxiter::Int = 50    # inner iterations (per loop)
@@ -197,9 +203,105 @@ Base.@kwdef struct Settings{F<:AbstractFloat,X<:Tuple}
     logfO2_lo::F   = -120.0    # outer bracket, lower end
     logfO2_hi::F   = 40.0      # outer bracket, upper end
     T_floor::F     = 298.15    # K, lowest temperature solved
+    carbonate::Bool = true     # silicate carbonate cap (EMOG/D); false: pure C-O-H, graphite at any fO2, no carbonate
     extras::X      = ()        # outputs carried in Result.extras (select_outputs); none by default
 end
 Settings{F}(; extras::Tuple = (), kw...) where {F<:AbstractFloat} = Settings{F,typeof(extras)}(; extras, kw...)
+
+
+# Open-system constraints
+# ======================================================================================================
+
+"""
+    Fix(; fO2 = nothing, aC = nothing, fH2 = nothing, n = nothing, open = nothing)
+
+Intensive variables imposed on a solve; each opens its paired component, whose budget becomes an output
+(fO2 ↔ Oex, a_C ↔ C, fH2 ↔ H). `Fix()` is the closed system.
+
+- `fO2`: log10 fO2 (as `solve_at_fO2`).
+- `aC`: carbon activity, or `:saturated` (a_C at its cap: graphite/diamond below EMOG(D), carbonate above; 1 at
+  any fO2 with `Settings(carbonate = false)`). `p.C` stays the total carbon: what melt and fluid leave of it is the
+  solid carbon at saturation (`C_UNDERSATURATED` if negative), carbon exchanged with the outside below it
+  (`outputs(sol).C_exchange`). An activity above the cap is capped there (`aC_capped`).
+- `fH2`: H2 fugacity [bar]; `p.H` − the hydrogen held is `H_exchange`. Not above `fluid_Pmax`.
+- `n`: fluid amount [mol / g point], or `:none` (fluid suppressed, S > 1 allowed). A fixed amount asserts a fluid
+  (S = 1) and needs `open`, the budget it releases: `:O` (fO2 then follows from S = 1), `:C` or `:H` (a_C / fH2
+  follows). That budget's intensive must be free.
+
+The fixed set is a type parameter (each combination compiles its own solver); the values are data.
+
+With C or H open and the O budget closed, several states can satisfy all equations (e.g. at an imposed fH2: a
+fluid-free state near the iron-only root and a fluid-bearing one at higher fO2); the solve returns the first found
+from the iron-only start. Experiments are well posed with fO2 imposed too, or with the fluid amount and `open = :O`.
+"""
+struct Fix{F<:Real,M}
+    logfO2::F               # log10 fO2
+    lnaC::F                 # ln a_C (Inf: saturated)
+    lnfH2::F                # ln fH2 [bar]
+    lnn::F                  # ln fluid amount [mol / g point]
+end
+
+function Fix(; fO2 = nothing, aC = nothing, fH2 = nothing, n = nothing, open = nothing)
+    aC isa Symbol && aC !== :saturated && throw(ArgumentError("Fix: aC must be an activity or :saturated, got :$aC"))
+    n isa Symbol && n !== :none && throw(ArgumentError("Fix: n must be a fluid amount or :none, got :$n"))
+    aC isa Real && !(isfinite(aC) && aC > 0) && throw(ArgumentError("Fix: aC must be finite and > 0, got $aC"))
+    fH2 === nothing || (isfinite(fH2) && fH2 > 0) || throw(ArgumentError("Fix: fH2 must be finite and > 0 [bar], got $fH2"))
+    fO2 === nothing || isfinite(fO2) || throw(ArgumentError("Fix: fO2 must be finite, got $fO2"))
+    n isa Real && !(isfinite(n) && n > 0) && throw(ArgumentError("Fix: n must be finite and > 0, got $n (n = :none suppresses the fluid)"))
+    op = open === nothing ? :none : Symbol(open)
+    nf = n isa Real
+    nf && op === :none && throw(ArgumentError("Fix: a fixed fluid amount asserts S = 1 and needs `open` (:O, :C or :H), " *
+                                              "the budget it releases"))
+    !nf && op !== :none && throw(ArgumentError("Fix: `open` goes with a fixed fluid amount n"))
+    op in (:none, :O, :C, :H) || throw(ArgumentError("Fix: open must be :O, :C or :H, got :$op"))
+    op === :O && fO2 !== nothing && throw(ArgumentError("Fix: open = :O needs a free fO2 (it follows from S = 1)"))
+    op === :C && aC !== nothing && throw(ArgumentError("Fix: open = :C needs a free a_C (it follows from S = 1)"))
+    op === :H && fH2 !== nothing && throw(ArgumentError("Fix: open = :H needs a free fH2 (it follows from S = 1)"))
+    vals = Tuple(v for v in (fO2, aC, fH2, n) if v isa Real)
+    F = isempty(vals) ? Float64 : float(promote_type(map(typeof, vals)...))
+    M = (fO2 !== nothing, aC === nothing ? :free : aC === :saturated ? :sat : :value, fH2 !== nothing,
+         n === nothing ? :free : n === :none ? :none : :fixed, op)
+    z = zero(F)
+    return Fix{F,M}(fO2 === nothing ? z : convert(F, fO2), aC isa Real ? log(convert(F, aC)) : convert(F, Inf),
+                    fH2 === nothing ? z : log(convert(F, fH2)), nf ? log(convert(F, n)) : z)
+end
+
+# --- Modes (compile-time constants of the type); the same predicates answer for an InnerTrial
+@inline fix_modes(::Fix{F,M}) where {F,M} = M
+@inline fO2_fixed(fix::Fix)     = fix_modes(fix)[1]
+@inline aC_fixed(fix::Fix)      = fix_modes(fix)[2] !== :free
+@inline aC_saturated(fix::Fix)  = fix_modes(fix)[2] === :sat
+@inline fH2_fixed(fix::Fix)     = fix_modes(fix)[3]
+@inline n_fixed(fix::Fix)       = fix_modes(fix)[4] === :fixed
+@inline fluid_off(fix::Fix)     = fix_modes(fix)[4] === :none
+@inline opened_budget(fix::Fix) = fix_modes(fix)[5]
+@inline is_closed(fix::Fix)     = fix_modes(fix) === (false, :free, false, :free, :none)
+
+# --- Same modes, values in float type T (bulk/kernel conversion, Dual inputs)
+@inline Base.convert(::Type{Fix{T,M}}, fix::Fix{F,M}) where {T,F,M} =
+    Fix{T,M}(convert(T, fix.logfO2), convert(T, fix.lnaC), convert(T, fix.lnfH2), convert(T, fix.lnn))
+
+# --- The fix with log10 fO2 f imposed on top (solve_at_fO2)
+function _with_fO2(fix::Fix{F,M}, f) where {F,M}
+    fO2_fixed(fix) && throw(ArgumentError("solve_at_fO2: the Fix already imposes fO2"))
+    opened_budget(fix) === :O && throw(ArgumentError("solve_at_fO2: open = :O needs a free fO2"))
+    T = float(promote_type(F, typeof(f)))
+    return Fix{T,(true, M[2], M[3], M[4], M[5])}(convert(T, f), convert(T, fix.lnaC), convert(T, fix.lnfH2),
+                                                 convert(T, fix.lnn))
+end
+
+function Base.show(io::IO, fix::Fix)
+    is_closed(fix) && return print(io, "Fix()")
+    parts = String[]
+    v(l) = round(exp(Float64(primal(l))); sigdigits = 12)        # values are stored as logs
+    fO2_fixed(fix) && push!(parts, "fO2 = $(round(Float64(primal(fix.logfO2)); sigdigits = 12))")
+    aC_saturated(fix) && push!(parts, "aC = :saturated")
+    aC_fixed(fix) && !aC_saturated(fix) && push!(parts, "aC = $(v(fix.lnaC))")
+    fH2_fixed(fix) && push!(parts, "fH2 = $(v(fix.lnfH2))")
+    fluid_off(fix) && push!(parts, "n = :none")
+    n_fixed(fix) && push!(parts, "n = $(v(fix.lnn)), open = :$(opened_budget(fix))")
+    print(io, "Fix(", join(parts, ", "), ")")
+end
 
 # --- Type-based selection of the solver profile at compile time (CPU: full solver, GPU: lean solver)
 #     Points needing the ideality escalations are DEFERRED to the CPU on a subsequent pass
@@ -231,8 +333,9 @@ GPUDevice(backend; devices = nothing, precision::Type{<:AbstractFloat} = Float32
 @inline _full(::GPUDevice) = false
 
 # --- Solution status (DEFERRED: handed back by the GPU profile, re-solve on the CPU;
-#     OVER/UNDER_BUDGET: Oex beyond what all hosts hold at the upper/lower fO2 bound, state at that bound)
-@enum Status::UInt8 NOT_SOLVED CONVERGED BRACKET_FAILED MAXITER_REACHED CLOSURE_FAILED DEFERRED OVER_BUDGET UNDER_BUDGET
+#     OVER/UNDER_BUDGET: Oex beyond what all hosts hold at the upper/lower fO2 bound, state at that bound;
+#     C_UNDERSATURATED: a saturated a_C fixed (Fix) but melt and fluid hold more carbon than p.C)
+@enum Status::UInt8 NOT_SOLVED CONVERGED BRACKET_FAILED MAXITER_REACHED CLOSURE_FAILED DEFERRED OVER_BUDGET UNDER_BUDGET C_UNDERSATURATED
 
 # --- Solver output
 struct Result{F<:Real,E<:Tuple}

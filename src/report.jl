@@ -48,7 +48,7 @@ report(r::Result) = report(stdout, r)
 function report(io::IO, p::Point, sol, s::Settings = Settings(); extras::Bool = true)
     r = sol.result
     o = extras ? outputs(p, sol, s) : nothing
-    _report(io, p, r, o, s, sol.inner_iters, get(sol, :out_of_grid, false))
+    _report(io, p, r, o, s, sol.inner_iters, get(sol, :out_of_grid, false), get(sol, :fix, nothing))
     return nothing
 end
 
@@ -70,8 +70,8 @@ end
 
 # --- All sections; p, o, s may be nothing (no inputs / no post-hoc pass / no extras names), inner nothing for a
 #     bare Result (no post-hoc pass possible)
-function _report(io::IO, p, r::Result, o, s, inner, oog)
-    _report_head(io, p, r, inner)
+function _report(io::IO, p, r::Result, o, s, inner, oog, fix = nothing)
+    _report_head(io, p, r, inner, fix, o)
     isfinite(primal(r.logfO2)) || return nothing
     melt = _has_melt(p, r)
     _report_redox(io, r, o, melt)
@@ -135,19 +135,29 @@ const _STATUS_TEXT = Dict(
     CLOSURE_FAILED  => "C / H / O closure check failed at the root",
     DEFERRED        => "handed back by the GPU profile: re-solve on the CPU",
     OVER_BUDGET     => "Oex above what all hosts hold at the upper fO2 bound: state at that bound",
-    UNDER_BUDGET    => "Oex below what all hosts hold at the lower fO2 bound: state at that bound")
+    UNDER_BUDGET    => "Oex below what all hosts hold at the lower fO2 bound: state at that bound",
+    C_UNDERSATURATED => "saturated a_C imposed, but melt and fluid hold more carbon than the budget C")
 
-function _report_head(io, p, r, inner)
+function _report_head(io, p, r, inner, fix = nothing, o = nothing)
     _rule(io, '═')
-    println(io, "Emblem solution: ", r.status, "  (", r.iters, " outer",
-            inner === nothing ? "" : string(" / ", inner, " inner"), " iterations)")
+    imposed = r.iters == 0 && r.status != NOT_SOLVED                          # solve_at_fO2: no outer root
+    println(io, "Emblem solution: ", r.status, "  (", imposed ? "fO2 imposed" : string(r.iters, " outer"),
+            inner === nothing ? "" : string(imposed ? ", " : " / ", inner, " inner"), " iterations)")
     r.status == CONVERGED || println(io, "  ", _STATUS_TEXT[r.status])
     _rule(io, '═')
     p === nothing && return nothing
     println(io)
     println(io, rpad("Point", 11), "P ", _g(p.P), " GPa · T ", _g(p.T), " K · melt fraction ", _wt(p.phi), " wt%")
-    println(io, rpad("Budgets", 11), "Oex ", _wt(p.Oex), " · C ", _wt(p.C), " · H (as H2O) ", _wt(p.H),
-            "   [wt% of the point]")
+    open = fix isa Fix && !is_closed(fix)
+    oopen = open && (fO2_fixed(fix) || opened_budget(fix) === :O)
+    println(io, rpad("Budgets", 11), "Oex ", _wt(p.Oex), oopen ? " (implied)" : "", " · C ", _wt(p.C), " · H (as H2O) ",
+            _wt(p.H), "   [wt% of the point]")
+    open || return nothing
+    println(io, rpad("Imposed", 11), sprint(show, fix)[5:end-1])
+    if o !== nothing && (aC_fixed(fix) || fH2_fixed(fix))
+        println(io, rpad("Exchanged", 11), "C ", _wt(o.C_exchange), " · H (as H2O) ", _wt(o.H_exchange),
+                "   [wt% of the point, given to the outside]", o.aC_capped ? "  (a_C held at its cap)" : "")
+    end
     return nothing
 end
 

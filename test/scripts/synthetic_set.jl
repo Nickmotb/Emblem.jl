@@ -1,9 +1,11 @@
 # Synthetic table set and reproducible points shared by the bulk tests.
 using Emblem: table_spec, table_arrays, nodes_sb24, nodes_um, grid_P, _write_header, load_tables, pack_deep, pack_um,
-              NAMRecord, N_NAM, NAM_SLOT, SVector, Point, Composition, BASALT, table_solid
+              NAMRecord, N_NAM, NAM_SLOT, SVector, Point, Composition, BASALT, table_solid, CurveSettings
 
+# --- Scan axis pinned (Rmax = 0.4): the fixture's nodes, and the dip at node 7, do not move with CurveSettings defaults
 function synthetic_set(dir)
-    sp   = table_spec((nP = 4, nT = 4, nX = 3); fe = (nR = 10,), water = (na = 4, nRw = 3, nRu = 3))
+    sp   = table_spec((nP = 4, nT = 4, nX = 3); fe = (nR = 10,), water = (na = 4, nRw = 3, nRu = 3),
+                      cs = CurveSettings(Rmax = 0.4))
     path = joinpath(dir, "bulk"); mkpath(path)
     W(ol, opx) = SVector{N_NAM}(ntuple(k -> k == NAM_SLOT.ol ? ol : k == NAM_SLOT.opx ? opx : k == NAM_SLOT.pv ? 0.1 : 0.0, N_NAM))
     rec(ol, opx, hyd) = NAMRecord(W(ol, opx), W(ol, opx), 4.0, 0.0, 0.0, hyd, 2ol / 140.7 + opx / 100.4,
@@ -57,7 +59,7 @@ function host_bulk(pts, src, s, ::Type{T}; state = nothing) where {T}
     for k in 1:n
         hb.ok[k] || continue
         hb.res[k], hb.inn[k] = Emblem._slot_solve(k, hb.pts, hb.pcs, sT, hb.seedr, hb.seedi, hb.W, hb.Fv, hb.M, hb.wfl,
-                                                  hb.qfm, hb.LA, hb.LC, hb.nw, Rax, RC, hb.CT)
+                                                  hb.qfm, hb.emog, hb.LA, hb.LC, hb.nw, Rax, RC, hb.CT)
     end
     for k in 1:n
         hb.ok[k] || continue

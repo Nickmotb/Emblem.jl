@@ -77,12 +77,39 @@ end
 @inline oxygen(t::MeltH2Term{F}, y) where {F} = -convert(F, ATOMIC_MASS.O) * hydrogen(t, y) / 2
 
 
-# --- Melt water (Sun & Yao 2026)
+# --- Melt water: three models, ln S blended across smoothstep windows in P (all evaluated per point, any melt):
+#     - Sun & Yao (2026) below MELT_SY_P[1]: H2O data to P_H2O 2 GPa (their calibration edge), P clamped there;
+#     - Burnham (1994; a = k X_w^2 on the 8-oxygen basis, eqs. 5-8, a against pure-water fugacity) from MELT_SY_P[2] to
+#       MELT_GERYA_P[1], extrapolated above its 1 GPa calibration as in Hirschmann et al. (2009);
+#     - Gerya et al. (2026, arXiv 2602.13820; transition-zone melting, 10-25 GPa) above MELT_GERYA_P[2]: ideal mixing,
+#       a = X_H on a single-oxide-mole basis.
+#     The windows are where the segments meet with S still rising with P (at a = 0.1 in a MORB, the lower window dips by
+#     < 0.3 % per 0.01 GPa). The H2O/OH split keeps Sun & Yao's speciation.
+const MELT_SY_P    = (0.1, 0.4)                              # GPa: Sun & Yao -> Burnham
+const MELT_GERYA_P = (6.0, 10.0)                             # GPa: Burnham -> Gerya et al.
+const BURNHAM_TMIN = 973.15                                  # K, low end of Burnham's calibration (700 C); held below
+
 struct MeltWaterTerm{F<:Real}
     scale::F        # wt% → mol H / g point
-    kSm::F          # ln S_H2O at a_H2O = 1
-    kSo::F          # ln S_OH  at a_H2O = 1
+    kSm::F          # ln S_H2O at a_H2O = 1 (Sun & Yao)
+    kSo::F          # ln S_OH  at a_H2O = 1 (Sun & Yao)
+    lnk::F          # Burnham ln k_w (eqs. 7-8)
+    nuM::F          # 8-oxygen units per g anhydrous melt × M_H2O (Burnham)
+    cB::F           # 6.52 - 2667/T (Burnham eq. 6)
+    w::F            # Burnham weight against Sun & Yao
+    noM::F          # oxide moles per g anhydrous melt × M_H2O (Gerya et al.)
+    wG::F           # Gerya et al. weight against Burnham
 end
+
+# --- Burnham eq. 7 (albite melts), P [bar], T [K], in the working precision
+@inline function _burnham_lnk_ab(P::F, T::F) where {F}
+    c(x) = convert(F, x); L = log(P)
+    return c(5.00) + L * (c(4.481e-8) * T^2 - c(1.51e-4) * T - c(1.137)) +
+           L^2 * (c(1.831e-8) * T^2 - c(4.882e-5) * T + c(4.656e-2)) + c(7.80e-3) * L^3 - c(5.012e-4) * L^4 +
+           T * (c(4.754e-3) - c(1.621e-6) * T)
+end
+
+@inline _smoothstep(x, (lo, hi)) = (u = clamp((x - lo) / (hi - lo), zero(x), one(x)); u^2 * (3 - 2u))
 
 function MeltWaterTerm(p::Point, ::PointConstants, ::Settings)
     F   = float_type(p.P, p.T)
@@ -94,15 +121,49 @@ function MeltWaterTerm(p::Point, ::PointConstants, ::Settings)
     XNa, XAl = X[OX.Na2O], X[OX.Al2O3]
     kSm = a[1] * log(Pc) + a[2] * log(Tc) + a[3] * Pc^2 / Tc + (a[4] * sqrt(Pc) + a[5]) * XNa / Tc
     kSo = a[6] * log(Pc) + a[7] * log(Tc) + (a[8] + a[9] * XAl + a[10] * XNa) * Pc / Tc
+    # Burnham: 8-oxygen units and hydroxy-aluminate complexes ((Na)AlSi3O8, CaAl2Si2O8) per unit (eq. 8)
+    n   = oxide_moles(p.melt)
+    nO  = 2n[OX.SiO2] + n[OX.MgO] + n[OX.FeO] + n[OX.CaO] + 3n[OX.Al2O3] + n[OX.Na2O] + 3n[OX.Cr2O3]
+    nu  = nO / 8
+    nAl, nNa = 2n[OX.Al2O3], 2n[OX.Na2O]
+    alk = min(nNa, nAl); an = min(n[OX.CaO], max(nAl - alk, zero(nAl)) / 2)
+    Tb  = max(p.T, convert(F, BURNHAM_TMIN))
+    lnk = _burnham_lnk_ab(max(p.P * convert(F, GPA_TO_BAR), one(F)), Tb) + convert(F, 0.47) * (1 - (alk + an) / nu)
+    nuM = nu * convert(F, SPECIES_MASS.H2O)
+    cB  = convert(F, 6.52) - convert(F, 2667) / Tb
+    noM = sum(n) * convert(F, SPECIES_MASS.H2O)
+    w   = _smoothstep(p.P, map(v -> convert(F, v), MELT_SY_P))
+    wG  = _smoothstep(p.P, map(v -> convert(F, v), MELT_GERYA_P))
     scale = p.phi * _wt_to_molH(F)
-    G = promote_type(typeof(scale), typeof(kSm), typeof(kSo))
-    return MeltWaterTerm{G}(scale, kSm, kSo)
+    G = promote_type(typeof(scale), typeof(kSm), typeof(kSo), typeof(lnk), typeof(w), typeof(noM))
+    return MeltWaterTerm{G}(scale, kSm, kSo, lnk, nuM, cB, w, noM, wG)
+end
+
+# --- Burnham dissolved water [wt%] at ln a: X_w from a = k X^2 (X <= 1/2) or a = k/4 exp(cB (X - 1/2))
+@inline function _burnham_wt(t::MeltWaterTerm{F}, la) where {F}
+    lr = la - t.lnk                                                   # ln(a/k)
+    X  = lr <= log(convert(F, 0.25)) ? exp(lr / 2) : convert(F, 0.5) + (lr - log(convert(F, 0.25))) / t.cB
+    r  = min(X, convert(F, 0.999)) / (1 - min(X, convert(F, 0.999))) * t.nuM   # g H2O per g anhydrous melt
+    return 100 * r / (1 + r)
+end
+
+# --- Gerya et al. (2026) dissolved water [wt%] at ln a: ideal mixing, X_H = a on a single-oxide-mole basis
+@inline function _gerya_wt(t::MeltWaterTerm{F}, la) where {F}
+    X = min(exp(la), convert(F, 0.999))
+    r = X / (1 - X) * t.noM                                           # g H2O per g anhydrous melt
+    return 100 * r / (1 + r)
 end
 
 # --- Dissolved water at ln a_H2O = la: molecular H2O and OH [wt% H2O]
 @inline function solubility(t::MeltWaterTerm{F}, la) where {F}
-    a = SUNYAO26.a
-    return (H2O = exp(convert(F, a[1]) * la + t.kSm), OH = exp(convert(F, a[6]) * la + t.kSo))
+    a  = SUNYAO26.a
+    Sm = exp(convert(F, a[1]) * la + t.kSm); So = exp(convert(F, a[6]) * la + t.kSo)
+    iszero(t.w) && return (H2O = Sm, OH = So)
+    lB = iszero(t.wG) ? log(_burnham_wt(t, la)) :
+         isone(t.wG)  ? log(_gerya_wt(t, la)) : (1 - t.wG) * log(_burnham_wt(t, la)) + t.wG * log(_gerya_wt(t, la))
+    S  = exp((1 - t.w) * log(Sm + So) + t.w * lB)
+    f  = Sm / (Sm + So)
+    return (H2O = S * f, OH = S * (1 - f))
 end
 
 # --- Hydrogen dissolved as water [mol H / g point]

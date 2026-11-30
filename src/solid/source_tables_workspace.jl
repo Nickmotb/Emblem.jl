@@ -71,13 +71,15 @@ function solid_record!(ws::Workspace, p::Point, ts::TableSet)
     iP, tP = _uaxis(P, sp.sectors[s][1], sp.sectors[s][2], sp.nP)
     iT, tT = _uaxis(T, sp.sectors[s][3], sp.sectors[s][4], sp.nT)
     iX, tX = _vaxis(pb, sp.X)
-    f, m, D = fill!(ws.f, 0.0), fill!(ws.metal, 0.0), fill!(ws.dacc, 0.0); q = 0.0
+    f, m, D = fill!(ws.f, 0.0), fill!(ws.metal, 0.0), fill!(ws.dacc, 0.0); q = 0.0; e = 0.0
+    carb = !isempty(ts.emog)
     # Each corner's columns read once, contiguously; every value sums the corners in this order
     @inbounds for (a, wa) in ((0, 1 - tX), (1, tX)), (b, wb) in ((0, 1 - tT), (1, tT)), (c, wc) in ((0, 1 - tP), (1, tP))
         w = wa * wb * wc
         a == 0 && (q += wb * wc * ts.qfm[iT+b, iP+c, s])
         w > 0 || continue
         x, y, z = iX + a, iT + b, iP + c
+        carb && (e += w * ts.emog[x, y, z, s])
         for k in eachindex(f)
             f[k] += w * ts.f[k, x, y, z, s]
         end
@@ -93,7 +95,7 @@ function solid_record!(ws::Workspace, p::Point, ts::TableSet)
         ws.deep[j] = deep ? unpack_deep(SVector{N_DEEP,Float64}(ntuple(k -> D[k, j], Val(N_DEEP)))) : _NAM_NONE
     end
     wfl  = sb24_loads!(ws.w, p.solid, ws.R)
-    scan = FeScan(ws.R, ws.w, f, m, wfl, q)
+    scan = FeScan(ws.R, ws.w, f, m, wfl, q, carb ? e : NaN)
     um   = wd < 1 ? table_um!(ws.um1, ws.uacc, ts, _um_coords(ws, sp, P, T, db, pb, cs.Rsol)) : ws.none
     return SolidRecord(P, T, scan, ws.Rw, ws.deep, db, pb, isempty(um) ? ws.nola : ws.la, um, cs.Rsol)
 end
@@ -116,7 +118,7 @@ end
 
 # --- fe_curve(scan) sharing the scan's loads and metal (both fixed until the next point)
 fe_curve!(ws::Workspace, s::FeScan) =
-    SolidFeCurve(s.w, issorted(s.f) ? s.f : isotonic!(ws.fiso, s.f, ws.pav, ws.paw), s.metal, s.w_floor, s.qfm)
+    SolidFeCurve(s.w, issorted(s.f) ? s.f : isotonic!(ws.fiso, s.f, ws.pav, ws.paw), s.metal, s.w_floor, s.qfm, s.emog)
 
 # --- water_curve(rec, R, cs) into the buffer set the curve in use (cur) does not occupy
 water_curve!(ws::Workspace, cur, rec::SolidRecord, R, cs::CurveSettings) =

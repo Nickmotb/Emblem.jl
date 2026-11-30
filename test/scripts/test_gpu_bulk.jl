@@ -128,7 +128,7 @@ _alloc_stage(hb, ws, p, src, s, prev, nodes) = @allocated _stage!(hb, 1, ws, 1, 
             # EMBLEM code only: the Point constructor's error message (throw path) dispatches inside Base's show
             JET.@test_opt target_modules = (Emblem,) _stage!(hb, 1, ws, 1, pts[1], src, s, nothing, nodes)
             JET.@test_opt target_modules = (Emblem,) _stage!(hb, 2, ws, 2, moved[2], src, s, prev, nodes)
-            JET.@test_opt _slot_solve(1, hb.pts, hb.pcs, s32, hb.seedr, hb.seedi, hb.W, hb.Fv, hb.M, hb.wfl, hb.qfm,
+            JET.@test_opt _slot_solve(1, hb.pts, hb.pcs, s32, hb.seedr, hb.seedi, hb.W, hb.Fv, hb.M, hb.wfl, hb.qfm, hb.emog,
                                       hb.LA, hb.LC, hb.nw, Float32.(sp.R), Float32.(nodes), hb.CT)
         end
     end

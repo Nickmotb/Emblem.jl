@@ -15,7 +15,8 @@ Base.@kwdef struct CurveSettings
     # Redox: Fe scan
     nR::Int                      = 115                      # scan nodes (plus Rsol)
     Rmin::Float64                = -1.96                    # lowest signed Fe³⁺/ΣFe (−2: all Fe⁰)
-    Rmax::Float64                = 0.4                      # highest Fe³⁺/ΣFe; logistic continuation above
+    Rmax::Float64                = 0.44                     # highest Fe³⁺/ΣFe; logistic continuation above
+                                                            # (bdg + Fe metal persists to ~0.44 at 26 GPa)
     R0::Float64                  = 2e-3                     # asinh scale of the node spacing
     Rsol::Float64                = 0.01                     # Fe³⁺/ΣFe of the first water pass (TOex reference)
     # Water: activity nodes and databases
@@ -32,6 +33,9 @@ Base.@kwdef struct CurveSettings
     PDmax::Float64               = 50.0                     # no phase D above [GPa]
     PHmax::Float64               = 60.0                     # no DHMS above [GPa]
     TDmax::Float64               = 1873.0                   # no DHMS above [K]
+    # Water: hydrous phases of the buffered runs (formed without melt, MAGEMin keeps them far above their breakdown)
+    Thyd_max::Float64            = 1473.0                   # no hydrous-phase water above [K] (centre of the ramp)
+    Thyd_ramp::Float64           = 50.0                     # half-width of the ramp [K] (0: step)
     # Coupling: water capacity at the solution's Fe³⁺/ΣFe
     R_consistent::Bool           = true                     # false: one pass at Rsol (TOex)
     R_tol::Float64               = 1e-3                     # stop when |ΔR*| is below
@@ -89,7 +93,9 @@ struct FeScan
     # Redox: references
     w_floor::Float64                # load with all Fe as metal (≤ 0) [g O g⁻¹ solid]
     qfm::Float64                    # log10 fO2 of QFM at (P, T) (NaN if unavailable)
+    emog::Float64                   # log10 fO2 of the solid's carbonate-graphite buffer (NaN: the P-T EMOG)
 end
+FeScan(R, w, f, metal, w_floor, qfm) = FeScan(R, w, f, metal, w_floor, qfm, NaN)
 
 """
     SolidRecord

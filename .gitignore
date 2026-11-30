@@ -14,10 +14,13 @@ docs/build/
 # OS
 .DS_Store
 
+# Claude Code: personal settings (not shared)
+.claude/settings.local.json
+
 # DevLog
 DevLog
 
-# Literature / Benchmarks
+# Literature, and the experiment benchmark suite (Literature/Benchmark; only its PDFs are kept, benchmark/AccuracyBenchmark.pdf and benchmark/TimingBenchmark.pdf)
 Literature
 
 # Inactive CIs

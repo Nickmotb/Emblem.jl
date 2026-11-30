@@ -55,14 +55,20 @@ end
     # include("scripts/test_hydrogen.jl")
     # include("scripts/test_inner.jl")     # ~35 s
     # include("scripts/test_outer.jl")     # ~47 s
+    # benchmark/test/runtests.jl            # benchmark helpers: own env (julia --project=benchmark ...)
 
     # Test suite
     include("scripts/test_types.jl")
     include("scripts/test_devices.jl")
     include("scripts/test_regressions.jl")
     include("scripts/test_precision.jl")
+    include("scripts/test_fluid_pure.jl")   # PS94 pure H2O/CO2 and the hybrid fluid
+    include("scripts/test_melt_water.jl")   # melt water: Sun & Yao / Burnham / Gerya et al. by pressure
+    include("scripts/test_carb_buffer.jl")  # the solid's carbonate-graphite buffer (MAGEMin parts: local only)
     include("scripts/test_solid.jl")
     include("scripts/test_outputs.jl")
+    include("scripts/test_fixed_fO2.jl")
+    include("scripts/test_constraints.jl") # open-system constraints (Fix)
     include("scripts/test_tables.jl")
     include("scripts/test_bulk.jl")
     include("scripts/test_gpu_bulk.jl")    # host side of GPU bulk (launches: test_gpu.jl)

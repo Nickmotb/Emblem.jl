@@ -12,7 +12,7 @@ _gpu_bulk!(args...) = error("GPU bulk solves need KernelAbstractions: load the b
 # ======================================================================================================
 
 _to(::Type{T}, p::Point) where {T}          = Point{T}(p.P, p.T, p.phi, p.Oex, p.C, p.H, p.solid, p.melt)
-_to(::Type{T}, c::PointConstants) where {T} = PointConstants{T}(c.lnK, c.logfO2_EMOG, c.logB_melt, c.lnphi_H2O)
+_to(::Type{T}, c::PointConstants) where {T} = PointConstants{T}(c.lnK, c.logfO2_EMOG, c.logB_melt, c.lnphi_H2O, c.dlnφ, c.dV)
 _to(::Type{T}, s::Settings) where {T}       = Settings{T,typeof(s.extras)}(ntuple(k -> getfield(s, k), Val(fieldcount(typeof(s))))...)
 _to(::Type{T}, r::Result{F,NTuple{N,F}}) where {T,F,N} =
     Result{T,NTuple{N,T}}(ntuple(k -> getfield(r, k), Val(fieldcount(typeof(r))))...)
@@ -44,6 +44,7 @@ struct GPUBatch{T,F,RT}
     M::Matrix{T}                            # Fe curve: metal mass fraction
     wfl::Vector{T}                          # Fe curve: all-metal load
     qfm::Vector{T}                          # Fe curve: QFM of the sb24 runs
+    emog::Vector{T}                         # Fe curve: carbonate-graphite buffer of the solid (NaN: P-T EMOG)
     LA::Matrix{T}                           # water curve: ln a_H2O (slot × node, first nw used)
     LC::Matrix{T}                           # water curve: ln capacity [wt% H2O]
     nw::Vector{Int32}                       # water curve nodes
@@ -63,7 +64,7 @@ function GPUBatch(::Type{T}, ::Type{F}, sT::Settings, sp::TableSpec, B::Integer)
     v(E) = Vector{E}(undef, B)
     m(E, k) = Matrix{E}(undef, B, k)
     return GPUBatch{T,F,RT}(zeros(Int, B), falses(B), v(Float64), falses(B), v(Point{T}), v(PointConstants{T}),
-                            fill(cold.result, B), fill(cold.inner, B), m(T, nfe), m(T, nfe), m(T, nfe), v(T), v(T),
+                            fill(cold.result, B), fill(cold.inner, B), m(T, nfe), m(T, nfe), m(T, nfe), v(T), v(T), v(T),
                             m(T, nwm), m(T, nwm), zeros(Int32, B), m(T, nc), fill(cold.result, B), fill(cold.inner, B),
                             cold.result, cold.inner)
 end
@@ -107,7 +108,7 @@ function _stage!(b::GPUBatch{T}, k, ws, i, p::Point, src::TableSource, s::Settin
     for j in eachindex(fe.w)
         b.W[k, j], b.Fv[k, j], b.M[k, j] = fe.w[j], fe.f[j], fe.metal[j]
     end
-    b.wfl[k], b.qfm[k] = fe.w_floor, fe.qfm
+    b.wfl[k], b.qfm[k], b.emog[k] = fe.w_floor, fe.qfm, fe.emog
     n = length(wc.la)
     n <= size(b.LA, 2) || throw(DimensionMismatch("water curve of $n nodes for $(size(b.LA, 2)) slots"))
     b.nw[k] = n
@@ -134,9 +135,9 @@ _R_guess(p::Point, pc, s::Settings, rec::SolidRecord, fe) =
 # --- Slot k: its curves as views of the batch rows, terms, warm-form solve (a NOT_SOLVED seed starts cold), the
 #     solubility at the solid's Fe³⁺/ΣFe at the root from the slot's table. Always the plain profile tag
 #     GPUDevice(): one compiled lean tree for every backend and seed
-@inline function _slot_solve(k, pts, pcs, s, seedr, seedi, W, Fv, M, wfl, qfm, LA, LC, nw, Rax, RC, CT)
+@inline function _slot_solve(k, pts, pcs, s, seedr, seedi, W, Fv, M, wfl, qfm, emog, LA, LC, nw, Rax, RC, CT)
     p, pc = pts[k], pcs[k]
-    fe = SolidFeCurve(view(W, k, :), view(Fv, k, :), view(M, k, :), wfl[k], qfm[k])
+    fe = SolidFeCurve(view(W, k, :), view(Fv, k, :), view(M, k, :), wfl[k], qfm[k], emog[k])
     m  = Int(nw[k])
     wc = SolidWaterCurve(view(LA, k, 1:m), view(LC, k, 1:m))
     tm = point_terms(p, pc, s, fe, wc)

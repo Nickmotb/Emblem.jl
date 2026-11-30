@@ -9,7 +9,8 @@
 
 const GEN_DIR       = normpath(joinpath(@__DIR__, "..", "..", "gen"))
 const TABLE_FORMAT  = 1
-const TABLE_NAMES   = (:fe, :water)
+const WATER_FORMAT  = 2    # packed NAM-record layout of the water tables (2: cpxAl slot); fe tables do not depend on it
+const TABLE_NAMES   = (:fe, :water, :carb)   # carb: the solid's carbonate-graphite buffer (optional)
 const TABLE_SECTORS = ((1e-4, 7.0, 500.0, 2000.0), (7.0, 25.0, 700.0, 4000.0), (25.0, 135.0, 700.0, 4000.0))
 #                         [GPa]         [K]           [GPa]         [K]             [GPa]         [K] 
 
@@ -93,10 +94,12 @@ table_solid(x)           = Composition(HARZBURGITE + x * (BASALT - HARZBURGITE))
 _dims(sp::TableSpec) = (f = (length(sp.R), length(sp.X), sp.nT, sp.nP, 3), qfm = (sp.nT, sp.nP, 3),
                         deep = (N_DEEP, length(sp.Rw), length(sp.X), sp.nT, sp.nP, 3),
                         um = (N_UMREC, length(sp.Ru), length(sp.la), length(sp.X), sp.nT, sp.nP),
-                        umok = (length(sp.Ru), length(sp.la), length(sp.X), sp.nT, sp.nP))
+                        umok = (length(sp.Ru), length(sp.la), length(sp.X), sp.nT, sp.nP),
+                        carb = (length(sp.X), sp.nT, sp.nP, 3))
 const _FILES = (fe = (("fe_f.bin", Float64, :f), ("fe_metal.bin", Float32, :f), ("fe_ok.bin", UInt8, :f),
                       ("fe_qfm.bin", Float64, :qfm)),
-                water = (("water_deep.bin", Float32, :deep), ("water_um.bin", Float32, :um), ("water_um_ok.bin", UInt8, :umok)))
+                water = (("water_deep.bin", Float32, :deep), ("water_um.bin", Float32, :um), ("water_um_ok.bin", UInt8, :umok)),
+                carb = (("carb_emog.bin", Float64, :carb),))
 
 # --- Nodes and MAGEMin runs of the two passes (sb24: sector × P × T × X; UM: P × T × X)
 nodes_sb24(sp::TableSpec) = 3 * sp.nP * sp.nT * length(sp.X)
@@ -110,7 +113,7 @@ Bytes on disk per table and the MAGEMin runs of each pass.
 function table_sizes(sp::TableSpec)
     d = _dims(sp)
     b(name) = sum(prod(getfield(d, k)) * sizeof(T) for (_, T, k) in getfield(_FILES, name))
-    return (fe = b(:fe), water = b(:water),
+    return (fe = b(:fe), water = b(:water), carb = b(:carb),
             runs = (sb24 = nodes_sb24(sp) * length(sp.R), um = nodes_um(sp) * length(sp.la) * length(sp.Ru)))
 end
 
@@ -133,10 +136,13 @@ _toml(v::Symbol) = string(v)
 _toml(v::Tuple)  = collect(v)
 _toml(v)         = v
 
+# --- progress[:water_format]: the layout of the water tables on disk (WATER_FORMAT when written by this EMBLEM)
 function _header_dict(sp::TableSpec, progress)
-    return Dict("format" => TABLE_FORMAT, "sectors" => [collect(s) for s in sp.sectors], "nP" => sp.nP,
+    return Dict("format" => TABLE_FORMAT, "water_format" => get(progress, :water_format, WATER_FORMAT),
+                "sectors" => [collect(s) for s in sp.sectors], "nP" => sp.nP,
                 "nT" => sp.nT, "X" => sp.X, "R" => sp.R, "Rw" => sp.Rw, "la" => sp.la, "Ru" => sp.Ru,
-                "um" => collect(sp.um), "progress" => Dict(string(k) => v for (k, v) in progress),
+                "um" => collect(sp.um),
+                "progress" => Dict(string(k) => v for (k, v) in progress if k !== :water_format),
                 "settings" => Dict(string(f) => _toml(getfield(sp.cs, f)) for f in fieldnames(CurveSettings)),
                 "julia" => string(VERSION))
 end
@@ -158,6 +164,7 @@ function _read_header(path)
     sp = TableSpec(Tuple(Tuple(Float64.(s)) for s in d["sectors"]), d["nP"], d["nT"], Float64.(d["X"]),
                    Float64.(d["R"]), Float64.(d["Rw"]), Float64.(d["la"]), Float64.(d["Ru"]), Tuple(Float64.(d["um"])), cs)
     progress = Dict(Symbol(k) => Int(v) for (k, v) in d["progress"])
+    progress[:water_format] = get(d, "water_format", 1)                     # sets before the key: layout 1
     return sp, progress
 end
 
@@ -226,7 +233,10 @@ struct TableSet
     # Water
     deep::Array{Float32,6}          # packed sb24 records (field, Rw, X, T, P, sector)
     um::Array{Float32,6}            # packed buffered records (field, Ru, a, X, T, P) on the UM grid
+    # Carbon (optional: empty in sets without the carb table, which keep the P-T EMOG)
+    emog::Array{Float64,4}          # log10 fO2 of the carbonate-graphite buffer (X, T, P, sector)
 end
+TableSet(dir, spec, f, metal, qfm, deep, um) = TableSet(dir, spec, f, metal, qfm, deep, um, Array{Float64,4}(undef, 0, 0, 0, 0))
 
 """
     load_tables(tag; dir = GEN_DIR) -> TableSet
@@ -240,9 +250,13 @@ function load_tables(tag; dir::AbstractString = GEN_DIR)
     get(pr, :fe, 0) == nodes_sb24(sp) || error("table set \"$tag\": fe incomplete, resume with generate_tables")
     (get(pr, :water_deep, 0) == nodes_sb24(sp) && get(pr, :water_um, 0) == nodes_um(sp)) ||
         error("table set \"$tag\": water incomplete, resume with generate_tables")
+    pr[:water_format] == WATER_FORMAT ||
+        error("table set \"$tag\": water tables in layout $(pr[:water_format]), this EMBLEM reads $WATER_FORMAT (NAM ",
+              "slots changed): regenerate them with generate_tables(res = <the set's axes>, tag = \"$tag\", tables = :water)")
     f, metal, _, qfm = table_arrays(path, sp, :fe)
     deep, um, _ = table_arrays(path, sp, :water)
-    return TableSet(path, sp, f, metal, qfm, deep, um)
+    emog = get(pr, :carb, 0) == nodes_sb24(sp) ? table_arrays(path, sp, :carb)[1] : Array{Float64,4}(undef, 0, 0, 0, 0)
+    return TableSet(path, sp, f, metal, qfm, deep, um, emog)
 end
 
 """
@@ -262,8 +276,10 @@ function list_tables(; dir::AbstractString = GEN_DIR)
         st(n, tot) = n == tot ? "complete" : n == 0 ? "absent" : "$(round(100n / tot; digits = 1)) %"
         push!(out.sets, (tag = tag, nP = sp.nP, nT = sp.nT, nX = length(sp.X), nR = length(sp.R), nRw = length(sp.Rw),
                          na = length(sp.la), nRu = length(sp.Ru), fe = st(get(pr, :fe, 0), nodes_sb24(sp)),
-                         water = st(min(get(pr, :water_deep, 0), nodes_sb24(sp)) + get(pr, :water_um, 0),
-                                    nodes_sb24(sp) + nodes_um(sp)), size = _human(size)))
+                         water = pr[:water_format] != WATER_FORMAT ? "old layout" :
+                                 st(min(get(pr, :water_deep, 0), nodes_sb24(sp)) + get(pr, :water_um, 0),
+                                    nodes_sb24(sp) + nodes_um(sp)), carb = st(get(pr, :carb, 0), nodes_sb24(sp)),
+                         size = _human(size)))
     end
     return out
 end
@@ -285,8 +301,8 @@ Base.show(io::IO, l::TableList) =
 
 function Base.show(io::IO, ::MIME"text/plain", l::TableList)
     isempty(l.sets) && return print(io, "No table sets in ", Base.contractuser(l.dir), " (see generate_tables)")
-    head = ("set", "P×T per sector", "X", "R", "Rw", "a", "Ru", "fe", "water", "size")
-    rows = [(r.tag, "$(r.nP)×$(r.nT)", r.nX, r.nR, r.nRw, r.na, r.nRu, r.fe, r.water, r.size) for r in l.sets]
+    head = ("set", "P×T per sector", "X", "R", "Rw", "a", "Ru", "fe", "water", "carb", "size")
+    rows = [(r.tag, "$(r.nP)×$(r.nT)", r.nX, r.nR, r.nRw, r.na, r.nRu, r.fe, r.water, r.carb, r.size) for r in l.sets]
     w = [maximum(length ∘ string, (h, (r[k] for r in rows)...)) for (k, h) in enumerate(head)]
     line(c) = join((k == length(c) ? lpad(string(x), w[k]) : rpad(string(x), w[k]) for (k, x) in enumerate(c)), "  ")
     println(io, "Table sets in ", Base.contractuser(l.dir))
@@ -319,7 +335,8 @@ function clear_tables(tag = :all; tables = :all, dir::AbstractString = GEN_DIR, 
             _rm_table(joinpath(path, file); force = true)
         end
         :fe in names && (pr[:fe] = 0)
-        :water in names && (pr[:water_deep] = 0; pr[:water_um] = 0)
+        :water in names && (pr[:water_deep] = 0; pr[:water_um] = 0; pr[:water_format] = WATER_FORMAT)
+        :carb in names && (pr[:carb] = 0)
         _write_header(path, sp, pr)
         println(io, "removed $(join(names, ", ")) from set \"$t\"")
     end
@@ -367,21 +384,32 @@ function generate_tables(; res = :default, fe = (;), water = (;), tables = TABLE
     tag  = tag !== nothing ? string(tag) : res isa Symbol && isempty(fe) && isempty(water) ? string(res) :
            "P$(sp.nP)T$(sp.nT)X$(length(sp.X))R$(length(sp.R))"
     path = joinpath(dir, tag)
-    pr   = Dict(:fe => 0, :water_deep => 0, :water_um => 0)
+    pr   = Dict(:fe => 0, :water_deep => 0, :water_um => 0, :carb => 0, :water_format => WATER_FORMAT)
+    wf0  = WATER_FORMAT                                                     # layout of the water tables on disk
     if isfile(joinpath(path, "set.toml"))
         sp0, pr0 = _read_header(path)
         _same_axes(sp0, sp) || error("set \"$tag\" exists with other axes: clear_tables(\"$tag\") or pick another tag")
         resume && (pr = pr0)
+        wf0 = pr0[:water_format]
+    end
+    stale = wf0 != WATER_FORMAT
+    renew = stale && :water in tables
+    if renew                                                                # rebuilt from scratch (files replaced)
+        pr[:water_deep] = 0; pr[:water_um] = 0
+    elseif stale
+        pr[:water_format] = wf0                                             # untouched: keep their layout
     end
     # Remaining work and sizes
     ns, nu = nodes_sb24(sp), nodes_um(sp)
     todo_fe = :fe in tables ? ns - pr[:fe] : 0
     todo_wd = :water in tables ? ns - pr[:water_deep] : 0
     todo_wu = :water in tables ? nu - pr[:water_um] : 0
+    todo_c  = :carb in tables ? ns - get(pr, :carb, 0) : 0
     sb_nodes = max(todo_fe, todo_wd)
-    runs_sb, runs_um = sb_nodes * length(sp.R), todo_wu * length(sp.la) * length(sp.Ru)
+    runs_sb, runs_um = sb_nodes * length(sp.R) + todo_c, todo_wu * length(sp.la) * length(sp.Ru) + todo_c
     sz   = table_sizes(sp)
-    need = sum(name in tables ? sum(isfile(joinpath(path, f)) ? 0 : prod(getfield(_dims(sp), k)) * sizeof(T)
+    need = sum(name in tables ? sum(isfile(joinpath(path, f)) && !(renew && name === :water) ? 0 :
+                                    prod(getfield(_dims(sp), k)) * sizeof(T)
                                     for (f, T, k) in getfield(_FILES, name)) : 0 for name in TABLE_NAMES)
     mkpath(dir)
     free = Base.Filesystem.diskstat(dir).available
@@ -391,6 +419,10 @@ function generate_tables(; res = :default, fe = (;), water = (;), tables = TABLE
             _human(sz.fe), :fe in tables ? (todo_fe == 0 ? " (complete)" : "") : " (not requested)")
     println("  water  : sb24 Rw $(length(sp.Rw)); UM grid P ≤ $(sp.um[2]) GPa, a $(length(sp.la)) × Ru $(length(sp.Ru))",
             "  → ", _human(sz.water), :water in tables ? (todo_wd + todo_wu == 0 ? " (complete)" : "") : " (not requested)")
+    println("  carb   : carbonate-graphite buffer per node (1 sb24 + 1 buffered run)  → ", _human(sz.carb),
+            :carb in tables ? (todo_c == 0 ? " (complete)" : "") : " (not requested)")
+    stale && println("           stored in layout $wf0 (this EMBLEM: $WATER_FORMAT): ",
+                     renew ? "the old water files are replaced" : "regenerate them with tables = :water")
     println("  MAGEMin: $(runs_sb) sb24 + $(runs_um) buffered minimizations, ~$(_hms(_est_time(runs_sb, runs_um))) on ",
             "$(Threads.nthreads()) thread(s) (rough)")
     println("  disk   : $(_human(need)) new, $(_human(free)) free")
@@ -400,6 +432,12 @@ function generate_tables(; res = :default, fe = (;), water = (;), tables = TABLE
         stdin isa Base.TTY || (println("  non-interactive session: pass confirm = false to run"); return nothing)
         print("Continue? [y/N] ")
         lowercase(strip(readline())) in ("y", "yes") || (println("  cancelled"); return nothing)
+    end
+    if renew
+        for (file, _, _) in _FILES.water
+            _rm_table(joinpath(path, file); force = true)
+        end
+        pr[:water_format] = WATER_FORMAT
     end
     _write_header(path, sp, pr)
     _load_magemin()

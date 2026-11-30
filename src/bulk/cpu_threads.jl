@@ -33,8 +33,8 @@ end
 # ======================================================================================================
 
 """
-    solve_points!(out, pts, src, s = Settings(), dev = CPUDevice(); state = nothing, ntasks = Threads.nthreads(),
-                  chunk = 0, batch = 2^16) -> out
+    solve_points!(out, pts, src, s = Settings(), dev = CPUDevice(); state = nothing, fix = Fix(),
+                  ntasks = Threads.nthreads(), chunk = 0, batch = 2^16) -> out
 
 Solves every point of `pts` with the solid curves of `src`, writing `out[i]` (`Result`). Table sources run on
 `ntasks` tasks that take chunks of `chunk` points (0: automatic) as they finish; live sources solve one point at a
@@ -44,9 +44,12 @@ entry is overwritten. A point that throws is reported `NOT_SOLVED` (one warning 
 
 With `dev = GPUDevice(backend; ...)` (table sources; the backend package loaded), the curves are built on `ntasks`
 CPU tasks and the points solved on the GPU in batches of `batch`; DEFERRED points are re-solved on the CPU.
+
+`fix`: imposed intensive variables (`Fix`), one for all points or a vector of one per point (same modes). CPU only
+for now.
 """
 function solve_points!(out::AbstractVector{<:Result}, pts::AbstractVector{<:Point}, src::RecordSource,
-                       s::Settings = Settings(), dev::Device = CPUDevice(); state = nothing,
+                       s::Settings = Settings(), dev::Device = CPUDevice(); state = nothing, fix = Fix(),
                        ntasks::Integer = Threads.nthreads(), chunk::Integer = 0, batch::Integer = 2^16)
     Base.require_one_based_indexing(out, pts)
     n = length(pts)
@@ -55,6 +58,7 @@ function solve_points!(out::AbstractVector{<:Result}, pts::AbstractVector{<:Poin
         Base.require_one_based_indexing(state)
         length(state) == n || throw(DimensionMismatch("state has $(length(state)) entries for $n points"))
     end
+    _check_fix(fix, n, dev)
     check_extras(s, dev)
     _check_eltypes(out, state, pts, s)
     dev isa GPUDevice && return _gpu_points!(out, pts, src, s, dev, state, ntasks, batch)
@@ -62,19 +66,38 @@ function solve_points!(out::AbstractVector{<:Result}, pts::AbstractVector{<:Poin
     if _bulk_threaded(src) && ntasks > 1 && n > 1
         ch   = chunk > 0 ? Int(chunk) : clamp(n ÷ (8ntasks), 1, 64)
         next = Threads.Atomic{Int}(1)
-        tasks = [Threads.@spawn(_bulk_worker!(out, state, pts, src, s, dev, next, ch, errs))
+        tasks = [Threads.@spawn(_bulk_worker!(out, state, pts, src, s, dev, next, ch, errs, fix))
                  for _ in 1:min(Int(ntasks), cld(n, ch))]
         foreach(wait, tasks)
     else
         _bulk_threaded(src) || _live_bulk_warn(src)
         ws = workspace(src)
         for i in 1:n
-            _bulk_point!(out, state, ws, pts, i, src, s, dev, errs)
+            _bulk_point!(out, state, ws, pts, i, src, s, dev, errs, fix)
         end
     end
     _bulk_report(errs, n)
     return out
 end
+
+# --- One Fix for all points, or one per point (an isbits vector: one set of modes); GPU: closed system only
+function _check_fix(fix, n, dev::Device)
+    fix isa Fix || fix isa AbstractVector{<:Fix} ||
+        throw(ArgumentError("fix must be a Fix or a vector of them, got $(typeof(fix))"))
+    if fix isa AbstractVector
+        Base.require_one_based_indexing(fix)
+        length(fix) == n || throw(DimensionMismatch("fix has $(length(fix)) entries for $n points"))
+        isconcretetype(eltype(fix)) || throw(ArgumentError("fix: every entry must impose the same variables " *
+                                                           "(one Fix type), got $(eltype(fix))"))
+    end
+    closed = fix isa Fix ? is_closed(fix) : (isempty(fix) || is_closed(first(fix)))
+    dev isa GPUDevice && !closed &&
+        throw(ArgumentError("Fix constraints are CPU-only for now (GPU path pending): use CPUDevice()"))
+    return nothing
+end
+
+@inline _fix_at(fix::Fix, i) = fix
+@inline _fix_at(fix::AbstractVector, i) = fix[i]
 
 """
     solve_points(pts, src, s = Settings(), dev = CPUDevice(); kw...) -> Vector{Result}
@@ -101,21 +124,23 @@ function _gpu_points!(out, pts, src::RecordSource, s::Settings, dev::GPUDevice, 
 end
 
 # --- One task: its own workspace, chunks of points from the shared counter until none are left
-function _bulk_worker!(out, state, pts, src, s, dev, next, ch, errs)
+function _bulk_worker!(out, state, pts, src, s, dev, next, ch, errs, fix = Fix())
     ws, n = workspace(src), length(pts)
     while true
         i0 = Threads.atomic_add!(next, ch)              # first index of the chunk (old value)
         i0 > n && return nothing
         for i in i0:min(i0 + ch - 1, n)
-            _bulk_point!(out, state, ws, pts, i, src, s, dev, errs)
+            _bulk_point!(out, state, ws, pts, i, src, s, dev, errs, fix)
         end
     end
 end
 
 # --- One point: cold or seeded; a throw marks it unsolved and is recorded
-function _bulk_point!(out, state, ws, pts, i, src, s, dev, errs)
+function _bulk_point!(out, state, ws, pts, i, src, s, dev, errs, fix = Fix())
     try
-        o = state === nothing ? _solve_point(ws, pts[i], src, s, dev) : _solve_point(ws, pts[i], src, s, dev, state[i])
+        fx = _fix_at(fix, i)
+        o = state === nothing ? _solve_point(ws, pts[i], src, s, dev; fix = fx) :
+                                _solve_point(ws, pts[i], src, s, dev, state[i]; fix = fx)
         out[i] = o.result
         state === nothing || (state[i] = PointState(o))
     catch err

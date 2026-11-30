@@ -1,6 +1,6 @@
 using Emblem: table_spec, table_sizes, table_arrays, nodes_sb24, nodes_um, grid_P, grid_T, um_P, um_T, table_solid,
               pack_deep, unpack_deep, pack_um, unpack_um, _write_header, _read_header, _same_axes, generate_tables,
-              load_tables, list_tables, clear_tables,
+              load_tables, list_tables, clear_tables, WATER_FORMAT,
               solid_record, TableSource, solve_point, water_curve, fe_curve, NAMRecord, N_NAM, NAM_SLOT, Settings,
               Composition, Point, SVector, CPUDevice, GPUDevice, CONVERGED, HARZBURGITE, BASALT
 
@@ -90,16 +90,43 @@ using Emblem: table_spec, table_sizes, table_arrays, nodes_sb24, nodes_um, grid_
     @testset "Header and resume" begin
         sp2, pr = _read_header(path)
         @test _same_axes(sp2, sp) && sp2.cs.la == sp.cs.la && sp2.cs.Rsol == sp.cs.Rsol && sp2.cs.um_db === sp.cs.um_db
-        @test pr == Dict(:fe => nodes_sb24(sp), :water_deep => nodes_sb24(sp), :water_um => nodes_um(sp))
+        @test pr == Dict(:fe => nodes_sb24(sp), :water_deep => nodes_sb24(sp), :water_um => nodes_um(sp),
+                         :water_format => WATER_FORMAT)
         gen(; kw...) = redirect_stdout(devnull) do
             generate_tables(; res = (nP = 3, nT = 3, nX = 2), fe = (nR = 6,), water = (na = 3, nRw = 2, nRu = 2),
                             tag = "synthetic", dir, kw...)
         end
-        @test gen() == path                                               # complete: nothing to run, no MAGEMin
+        @test gen(tables = (:fe, :water)) == path                         # complete: nothing to run, no MAGEMin
+        @test gen() === nothing                                           # the carb table still to run (non-interactive)
         _write_header(path, sp, merge(pr, Dict(:water_um => 1)))          # interrupted water pass
         @test gen(tables = :fe) == path                                   # progress is per table: fe still complete
         @test_throws ErrorException gen(res = (nP = 4, nT = 3, nX = 2))   # same tag, other axes: refused
         _write_header(path, sp, pr)
+    end
+
+    @testset "Water tables in an older layout" begin
+        pr = _read_header(path)[2]
+        _write_header(path, sp, merge(pr, Dict(:water_format => 1)))       # written before the cpxAl slot
+        @test _read_header(path)[2][:water_format] == 1
+        @test_throws ErrorException load_tables("synthetic"; dir)          # refused, fe complete or not
+        @test list_tables(; dir)[1].water == "old layout" && list_tables(; dir)[1].fe == "complete"
+        sizes() = [filesize(joinpath(path, f)) for f in ("water_deep.bin", "water_um.bin")]
+        s0 = sizes()
+        gen(; kw...) = redirect_stdin(devnull) do                         # non-interactive: summary only, no prompt
+            generate_tables(; res = (nP = 3, nT = 3, nX = 2), fe = (nR = 6,), water = (na = 3, nRw = 2, nRu = 2),
+                            tag = "synthetic", dir, kw...)
+        end
+        out = mktemp() do f, io
+            r = redirect_stdout(gen, io)
+            close(io); (r, read(f, String))
+        end
+        @test out[1] === nothing && occursin("stored in layout 1", out[2]) && occursin("old water files are replaced", out[2])
+        @test sizes() == s0 && _read_header(path)[2][:water_format] == 1   # nothing touched before confirmation
+        r = redirect_stdout(() -> gen(tables = :fe), devnull)              # fe only: complete, the stale layout kept
+        @test r == path && _read_header(path)[2][:water_format] == 1
+        _write_header(path, sp, pr)
+        loads() = load_tables("synthetic"; dir) isa Emblem.TableSet       # maps released on return
+        @test loads()
     end
 
     @testset "List and clear" begin

@@ -44,26 +44,41 @@ struct SolidCarbonTerm{F<:Real}
     fE::F           # log10 fO2 of EMOG(D)
     w::F            # ramp width below saturation [ln aC]
     cw::F           # graphite ⇄ carbonate switch width [log10 fO2]
+    carb::Bool      # silicate carbonate cap (false: pure C-O-H, graphite at any fO2)
 end
 
 function SolidCarbonTerm(p::Point, pc::PointConstants, s::Settings)
     NC = p.C / convert(float_type(p.C), ATOMIC_MASS.C)
     w  = s.C_ramp * convert(float_type(s.C_ramp), LN10)
     F  = promote_type(typeof(NC), typeof(pc.logfO2_EMOG), typeof(w), typeof(s.carbonate_width))
-    return SolidCarbonTerm{F}(NC, pc.logfO2_EMOG, w, s.carbonate_width)
+    return SolidCarbonTerm{F}(NC, pc.logfO2_EMOG, w, s.carbonate_width, s.carbonate)
+end
+
+# --- With the solid's own carbonate-graphite buffer (Fe curve emog: oxide potentials of the assemblage, the lowest
+#     carbonate), the P-T EMOG where the curve carries none
+function SolidCarbonTerm(p::Point, pc::PointConstants, s::Settings, fe::SolidFeCurve)
+    NC = p.C / convert(float_type(p.C), ATOMIC_MASS.C)
+    w  = s.C_ramp * convert(float_type(s.C_ramp), LN10)
+    F  = promote_type(typeof(NC), typeof(pc.logfO2_EMOG), typeof(fe.emog), typeof(w), typeof(s.carbonate_width))
+    fE = isfinite(fe.emog) ? convert(F, fe.emog) : convert(F, pc.logfO2_EMOG)
+    return SolidCarbonTerm{F}(NC, fE, w, s.carbonate_width, s.carbonate)
 end
 
 # --- ln aC at saturation
-@inline aCcap(t::SolidCarbonTerm{F}, f) where {F} = min(zero(f), convert(F, LN10) * (t.fE - f))
+@inline aCcap(t::SolidCarbonTerm{F}, f) where {F} =
+    t.carb ? min(zero(f), convert(F, LN10) * (t.fE - f)) : zero(convert(F, LN10) * f)
 
-# --- Carbonate share of the solid carbon (0 below EMOG(D), 1 above)
-@inline carbonate_share(t::SolidCarbonTerm, f) = logistic((f - t.fE) / t.cw)
+# --- Carbonate share of the solid carbon (0 below EMOG(D), 1 above; 0 in pure C-O-H)
+@inline carbonate_share(t::SolidCarbonTerm, f) = t.carb ? logistic((f - t.fE) / t.cw) : zero(logistic((f - t.fE) / t.cw))
+
+# --- Saturation ramp of the solid carbon at ln aC = x: 1 at the cap, falling below it
+@inline function carbon_ramp(t::SolidCarbonTerm, x, f)
+    d = x - aCcap(t, f)
+    return exp((primal(d) <= 0 ? d : zero(d)) / t.w)                   # at the cap: slope from below
+end
 
 # --- Solid carbon [mol C / g point]
-@inline function carbon(t::SolidCarbonTerm, x, f)
-    d = x - aCcap(t, f)
-    return t.NC * exp((primal(d) <= 0 ? d : zero(d)) / t.w)          # at the cap: slope from below
-end
+@inline carbon(t::SolidCarbonTerm, x, f) = t.NC * carbon_ramp(t, x, f)
 
 # --- Carbon as carbonate [mol C / g point]
 @inline carbonate(t::SolidCarbonTerm, x, f) = carbonate_share(t, f) * carbon(t, x, f)

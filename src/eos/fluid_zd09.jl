@@ -13,9 +13,11 @@ const ZD09_C = (2.95177298930e-2, -6.33756452413e3, -2.75265428882e5, 1.29128089
                 7.65938947237e4, 2.58661493537e-6, 0.52126532146e0, -1.39839523753e2, -2.36335007175e-8,
                 5.35026383543e-3, -0.27110649951e0, 2.50387836486e4, 0.73226726041e0, 1.54833359970e-2)
 
-# --- Lenard-Jones parameters: ε/k_B [K], σ [Å = 1e-10 m] (Table 4)
-const ZD09_EPS = SVector(154.0, 510.0, 235.0, 31.2, 105.6, 124.5, 246.1)
-const ZD09_SIG = SVector(3.691, 2.88, 3.79, 2.93, 3.66, 3.36, 4.35)
+# --- Lenard-Jones parameters: ε/k_B [K], σ [Å = 1e-10 m] (Table 4), except H2: refit (Table 4: 31.2 K, 2.93 Å) to the
+#     NIST reference volumes of pure H2 (Leachman et al. 2009, 300-1000 K, to 2 GPa), where Table 4 overestimates
+#     φ_H2 by 15-50 % at 1-2 GPa. ZD09 fits no H2 pair constants (Table 7), so the mixing rules are unaffected.
+const ZD09_EPS = SVector(154.0, 510.0, 235.0, 37.29, 105.6, 124.5, 246.1)
+const ZD09_SIG = SVector(3.691, 2.88, 3.79, 2.830, 3.66, 3.36, 4.35)
 
 # --- Reference fluid (methane) and gas constant in L bar mol⁻¹ K⁻¹
 const EPS_CH4 = ZD09_EPS[SP.CH4]

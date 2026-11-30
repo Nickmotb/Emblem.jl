@@ -28,6 +28,8 @@ using PrecompileTools: @setup_workload, @compile_workload
             o = solve_point(p, src, s)
             solve_point(p, src, s, CPUDevice(), o)
             solve_point(p, src, s, GPUDevice())
+            solve_at_fO2(p, src, s, o.result.logfO2 - 1)
+            p.P <= s.fluid_Pmax && solve_point(p, src, s; fix = Fix(aC = :saturated, fH2 = 100.0))
             outputs(p, o, s)
             report(devnull, o)
             report(devnull, o; extras = false)

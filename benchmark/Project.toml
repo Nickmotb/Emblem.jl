@@ -1,0 +1,17 @@
+[deps]
+BenchmarkTools = "6e4b80f9-dd63-53aa-95a3-0cdb28fa8baf"
+Emblem = "e49deed7-5017-4b50-b5cc-fd2763974161"
+MAGEMin_C = "e5d170eb-415a-4524-987b-12f1bce1ddab"
+Printf = "de0858da-6303-5e67-8744-51eddeeeb8d7"
+Statistics = "10745b16-79ce-11e8-11f9-7d13ad32a3b2"
+TOML = "fa267f1f-6049-4f14-aa54-33bafae1ed76"
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+XLSX = "fdbf4ff8-1666-58a4-91e7-1b58723a45e0"
+
+[sources]
+Emblem = {path = ".."}
+
+[compat]
+MAGEMin_C = "2.4"
+XLSX = "0.13.4"
+julia = "1.11"

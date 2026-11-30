@@ -34,9 +34,10 @@ using Emblem: WaterActivity, ln_aw, MeltH2Term, XH2, MeltWaterTerm, solubility, 
 
     @testset "Melt water" begin
         mw(q) = MeltWaterTerm(q, pc, s)
+        t0 = mw(pt(P = 0.05))                                   # Sun & Yao alone below 0.1 GPa
+        @test d(la -> log(solubility(t0, la).H2O), -1.0) ≈ SUNYAO26.a[1]
+        @test d(la -> log(solubility(t0, la).OH),  -1.0) ≈ SUNYAO26.a[6]
         t = mw(p)
-        @test d(la -> log(solubility(t, la).H2O), -1.0) ≈ SUNYAO26.a[1]
-        @test d(la -> log(solubility(t, la).OH),  -1.0) ≈ SUNYAO26.a[6]
         S = solubility(t, -1.0)
         @test hydrogen(t, -1.0) ≈ 0.1 * 2e-2 * (S.H2O + S.OH) / Emblem.SPECIES_MASS.H2O
         @test mw(pt(P = 3.0)).kSm == mw(pt(P = 5.0)).kSm       # P clamp at 2 GPa

@@ -1,4 +1,4 @@
-# Deng et al. (2020, Nat. Commun. 11:2007) EoS of Fe-bearing silicate melt.
+# Deng et al. (2020, Nat. Commun. 11:2007) EoS of Fe-bearing silicate melt, and its Zhang et al. (2024) refit.
 # Computes the pressure extension of the volume term in the melt oxybarometer, 
 # ∫ΔV dP with ΔV = V(FeO1.5) − V(FeO) per mole of Fe.
 # ======================================================================================================
@@ -6,12 +6,21 @@
 
 # --- Two melt iron amounts [Fe/(Fe+Mg) = 12.5 % and 25 %]  for two oxidation states reduced (R) and oxidized (O)
 #     V0 [Å³/cell], K0 [GPa], Kp, Kpp [GPa⁻¹], nFe = Fe atoms per cell
-const DENG20_R12 = (V0 = 1180.10, K0 = 26.76, Kp = 2.80, Kpp = 0.01,  a = 35.70, b = 71.10, c = 36.60)   # Mg14Fe2Si16O48
-const DENG20_O12 = (V0 = 1204.69, K0 = 23.18, Kp = 3.22, Kpp = 0.01,  a = 34.53, b = 68.64, c = 35.27)   # Mg14Fe2Si16O49
-const DENG20_R25 = (V0 = 1192.01, K0 = 23.95, Kp = 3.32, Kpp = -0.01, a = 31.35, b = 62.49, c = 32.47)   # Mg12Fe4Si16O48
-const DENG20_O25 = (V0 = 1256.73, K0 = 16.13, Kp = 4.58, Kpp = -0.18, a = 30.38, b = 59.11, c = 29.65)   # Mg12Fe4Si16O50
+#     Full precision, from Deng's fit as used by Hirschmann (2022, supplement mmc2: Deng20EOSparams.xlsx). ΔV is a
+#     small difference of two cell volumes far below the 3000 K reference: rounding R12 (a 35.70, K0 26.76) moved
+#     the 3 GPa / 1573 K pressure term by +0.12 log units.
+const DENG20_R12 = (V0 = 1180.11401, K0 = 26.9471386, Kp = 2.80253187, Kpp = 0.0123134724,  a = 35.7939748, b = 71.1031367, c = 36.5954523)   # Mg14Fe2Si16O48
+const DENG20_O12 = (V0 = 1204.76365, K0 = 23.1953006, Kp = 3.21608936, Kpp = 0.0093401831,  a = 34.5261639, b = 68.6442962, c = 35.2706912)   # Mg14Fe2Si16O49
+const DENG20_R25 = (V0 = 1192.01107, K0 = 23.9543576, Kp = 3.32104996, Kpp = -0.0089124970, a = 31.3471268, b = 62.4852001, c = 32.4675829)   # Mg12Fe4Si16O48
+const DENG20_O25 = (V0 = 1256.72718, K0 = 16.1261390, Kp = 4.58401190, Kpp = -0.1771529539, a = 30.3841426, b = 59.1095015, c = 29.6497139)   # Mg12Fe4Si16O50
 const DENG20_FE12_FIT = (red = DENG20_R12, ox = DENG20_O12, nFe = 2, FeMg = 0.125)
 const DENG20_FE25_FIT = (red = DENG20_R25, ox = DENG20_O25, nFe = 4, FeMg = 0.25)
+
+# --- Zhang et al. (2024, Sci. Adv. 10:eadp1752) 'fit 1' (Table S4): K0, K' of both oxidation states refit to glasses
+#     quenched from 1 bar to 71 GPa, on the Deng 12.5 % EoS. V0, K'' and the thermal pressure are Deng's, at full
+#     precision: Table S4 prints them rounded, which takes the 1-bar ΔV at 1773 K from 6.7 to 5.2 cm³/mol (paper ~7.0).
+const ZHANG24_FIT = (red = merge(DENG20_R12, (K0 = 24.22, Kp = 3.382)), ox = merge(DENG20_O12, (K0 = 21.35, Kp = 3.626)),
+                     nFe = 2, FeMg = 0.125)
 
 # --- Reference temperature, lower integration limit (1 bar), volume bracket, root iterations
 const DENG20_T0    = 3000.0
@@ -20,6 +29,12 @@ const DENG20_VLO   = 400.0                 # Å³
 const DENG20_VHI   = 1400.0                # Å³
 const DENG20_MAXIT = 100
 const DENG20_XTOL  = 1e-13
+
+# --- Split path above TC: the fit has no 1-bar liquid above ~4040-4290 K (thermal pressure > 1 bar at every volume).
+#     1 bar → PR is integrated at TC, PR → P at T. Exact at T ≤ TC; ≤ 0.02 log units in the 3600-3900 K overlap;
+#     finite to ~7700 K (root at PR).
+const DENG20_TC    = 3500.0                # K
+const DENG20_PR    = 10.0                  # GPa
 
 # --- Å³ GPa per cell → J per mole of cells
 const DENG20_TO_J = 1e-24 * N_A * 1e3
@@ -93,12 +108,22 @@ function _deng_volume(P, T, d)
     return v - (Pv - P) / dP
 end
 
-# --- Integrate to desired pressure [GPa Å³]
+# --- ∫V dP from Pa to Pb along the isotherm T [GPa Å³]
+@inline function _deng_VdP_iso(Pa, Pb, T, d)
+    va = _deng_volume(Pa, T, d)
+    vb = _deng_volume(Pb, T, d)
+    return Pb * vb - Pa * va - (_deng_work(vb, T, d) - _deng_work(va, T, d))
+end
+
+# --- Integrate from 1 bar to desired pressure [GPa Å³]; split path above TC
 @inline function _deng_VdP(P, T, d)
-    P1 = convert(float_type(P), DENG20_P1)
-    v1 = _deng_volume(P1, T, d)
-    v  = _deng_volume(P, T, d)
-    return P * v - P1 * v1 - (_deng_work(v, T, d) - _deng_work(v1, T, d))
+    F  = float_type(P, T)
+    P1 = convert(F, DENG20_P1)
+    Tc = convert(F, DENG20_TC)
+    Pr = convert(F, DENG20_PR)
+    T <= Tc && return _deng_VdP_iso(P1, P, T, d)
+    P <= Pr && return _deng_VdP_iso(P1, P, Tc, d)
+    return _deng_VdP_iso(P1, Pr, Tc, d) + _deng_VdP_iso(Pr, P, T, d)
 end
 
 
@@ -115,10 +140,12 @@ end
     return (_deng_VdP(P, Tf, ox) - _deng_VdP(P, Tf, red)) * convert(F, DENG20_TO_J) / fit.nFe
 end
 
-# --- J per mole Fe of a melt with Fe/(Fe+Mg) = FeMg. Interpolates linearly between the two model volume fits.
+# --- J per mole Fe of a melt with Fe/(Fe+Mg) = FeMg. ZHANG24 (default) and the single Deng fits ignore FeMg;
+#     DENG20_INTERP interpolates linearly between the two Deng fits.
 function melt_iron_dV_integral(Pbar, T, FeMg, model::MeltVolumeModel)
     # One result type for every branch
     F = float_type(Pbar, T, FeMg)
+    model == ZHANG24     && return convert(F, deng20_dV_integral(Pbar, T, ZHANG24_FIT))
     model == DENG20_FE12 && return convert(F, deng20_dV_integral(Pbar, T, DENG20_FE12_FIT))
     model == DENG20_FE25 && return convert(F, deng20_dV_integral(Pbar, T, DENG20_FE25_FIT))
     lo, hi = convert(F, DENG20_FE12_FIT.FeMg), convert(F, DENG20_FE25_FIT.FeMg)

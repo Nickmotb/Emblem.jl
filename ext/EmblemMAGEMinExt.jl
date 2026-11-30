@@ -39,6 +39,15 @@ end
 # Assemblage → NAM record
 # ======================================================================================================
 
+# --- Tetrahedral Al of a pyroxene p.f.u. (4 cations, 6 O): 2 − Si, at most its Al (cations per formula unit `a`
+#     over the oxide list `ox`; the "O" and H2O entries are not cations)
+function _px_ivAl(a, ox, iSi, iAl)
+    n = sum(a[k] for k in eachindex(ox) if !(ox[k] in ("O", "H2O")); init = 0.0)
+    n > 0 || return 0.0
+    c = 4 / n
+    return clamp(2 - c * a[iSi], 0.0, c * a[iAl])
+end
+
 # --- `unknown`: a Set to collect unclassified phases into instead of throwing (table generation)
 function _nam_record(o; unknown = nothing)
     ox  = o.oxides
@@ -62,10 +71,13 @@ function _nam_record(o; unknown = nothing)
             hyd += 100cwt[iH] * x
         elseif haskey(NAM_PHASE, Symbol(ph))
             law = NAM_PHASE[Symbol(ph)]
-            if law === :cpx
+            if law === :cpx && !ss                                            # pure-phase pyroxene
+                add!(ph == "jd" ? NAM_SLOT.jd : NAM_SLOT.di, x)
+            elseif law === :cpx
                 em = o.SS_vec[j].emNames; ef = o.SS_vec[j].emFrac
                 ij = findfirst(e -> e == "jd" || e == "jdm", em); xjd = ij === nothing ? 0.0 : ef[ij]
                 add!(NAM_SLOT.di, x * (1 - xjd)); add!(NAM_SLOT.jd, x * xjd)
+                add!(NAM_SLOT.cpxAl, x * _px_ivAl(o.SS_vec[j].Comp_apfu, ox, iSi, iAl))
             elseif law === :opx
                 add!(NAM_SLOT.opx, x); add!(NAM_SLOT.opxAl, x * min(o.SS_vec[j].Comp[iAl] / 0.1005, 1.0))
             elseif law === :pv
@@ -94,19 +106,80 @@ _metal(o) = sum(o.ph_frac_wt[i] for i in eachindex(o.ph) if lowercase(o.ph[i]) i
 # Runs
 # ======================================================================================================
 
-# --- Buffered upper-mantle records along the activity nodes, at Fe³⁺/ΣFe R
-function Emblem._um_records(p::Point, db::Symbol, pb, R, cs::CurveSettings)
+# Carbonate-graphite buffer of the solid
+# ======================================================================================================
+#   x MgO + y CaO + z FeO (oxide potentials Γ of the assemblage) + n C + n O2 = carbonate (pure end member)
+#   log10 fO2 = [G_carb − (x Γ_MgO + y Γ_CaO + z Γ_FeO) − n (μ_C + G°_O2)] / (n RT ln10), the lowest over the
+#   carbonates: EMOG/D where olivine + opx fix Γ_MgO, dolomite + coesite = diopside + 2C + 2O2 type reactions in
+#   silica-saturated eclogite. Carbonates and graphite/diamond: Holland & Powell ds633 (the ume dataset).
+#   sb24 (SLB) has no carbonates: its Γ are carried into the HP frame through pure reference end members of both
+#   datasets, Γ_HP = Γ_SLB − ref_SLB + ref_HP (silica-based when a silica phase is present, else the fo-en pair).
+const CARBONATES = (("mag", 1, 0, 0, 1), ("dol", 1, 1, 0, 2), ("arag", 0, 1, 0, 1), ("cc", 0, 1, 0, 1),
+                    ("sid", 0, 0, 1, 1), ("ank", 0, 1, 1, 2))           # (name, MgO, CaO, FeO, C)
+const SILICA_PHASES = ("q", "coe", "stv", "qtz", "st", "crst", "trd")
+
+# --- G of a pure end member of database db at P [GPa], T [K] [J/mol]
+function _gem(db::Symbol, name, P, T)
+    d = _data(db); gv, zb = d.gv[1], d.z_b[1]
+    return 1e3MAGEMin_C.LibMAGEMin.G_EM_function(gv.research_group, gv.EM_dataset, gv.len_ox, zb.id, zb.bulk_rock,
+                                                 zb.apo, 10P, T, name, "equilibrium").gbase
+end
+
+# --- Oxide potentials of a pure reference assemblage of database db (MgO, CaO, FeO)
+function _oxide_refs(db::Symbol, P, T, silica::Bool)
+    if silica
+        si = minimum(_gem(db, n, P, T) for n in (db === :sb24 ? ("qtz", "coe", "st") : ("q", "coe", "stv")))
+        mg = _gem(db, "en", P, T) / 2 - si
+        return (MgO = mg, CaO = _gem(db, "di", P, T) - mg - 2si, FeO = _gem(db, "fs", P, T) / 2 - si)
+    end
+    fo, en = _gem(db, "fo", P, T), _gem(db, "en", P, T)
+    mg = fo - en / 2; si = en - fo
+    return (MgO = mg, CaO = _gem(db, "di", P, T) - mg - 2si, FeO = _gem(db, "fa", P, T) - _gem(db, "fs", P, T) / 2)
+end
+
+# --- The buffer of one MAGEMin assemblage (db: the database it came from), NaN if it cannot be formed
+function _carb_emog(o, db::Symbol, P, T)
+    0 <= o.status <= 1 || return NaN                                      # -1 and > 1: not an equilibrium
+    ix(n) = findfirst(==(n), o.oxides)
+    Γ(n) = (i = ix(n); i === nothing ? NaN : 1e3o.Gamma[i])
+    has(n) = (i = ix(n); i !== nothing && o.bulk[i] > 1e-6)
+    sb = db === :sb24
+    G  = (MgO = Γ("MgO"), CaO = Γ("CaO"), FeO = sb ? Γ("Fe") + Γ("O") : Γ("FeO"))
+    if sb
+        sil = any(n -> lowercase(n) in SILICA_PHASES, o.ph)
+        a, b = _oxide_refs(:sb24, P, T, sil), _oxide_refs(:ume, P, T, sil)
+        G = map((g, x, y) -> g - x + y, G, a, b)
+    end
+    ok  = (MgO = has("MgO"), CaO = has("CaO"), FeO = sb ? has("Fe") : has("FeO"))
+    μC  = min(_gem(:ume, "gph", P, T), _gem(:ume, "diam", P, T))
+    gO2 = Emblem.gibbs(T, Emblem.O2_DATA) - Emblem.T_REF * Emblem.O2_DATA.S     # H − TS, as the datasets
+    RTl = Emblem.R_GAS * T * log(10)
+    best = Inf
+    for (n, x, y, z, c) in CARBONATES
+        ((x > 0 && !ok.MgO) || (y > 0 && !ok.CaO) || (z > 0 && !ok.FeO)) && continue
+        f = (_gem(:ume, n, P, T) - x * G.MgO - y * G.CaO - z * G.FeO - c * (μC + gO2)) / (c * RTl)
+        isfinite(f) && (best = min(best, f))
+    end
+    return isfinite(best) ? best : NaN
+end
+
+# --- Buffered (ume/mbe) and sb24 values joined by the hand-over weight of the water records
+_blend_emog(eu, es, w) = w >= 1 || !isfinite(eu) ? es : (w <= 0 || !isfinite(es) ? eu : (1 - w) * eu + w * es)
+
+
+# --- Buffered upper-mantle runs along the activity nodes, at Fe³⁺/ΣFe R (MAGEMin outputs)
+function _um_outs(p::Point, db::Symbol, pb, R, cs::CurveSettings)
     h2o = H2O_EXCESS[1] + (H2O_EXCESS[2] - H2O_EXCESS[1]) * pb
     x, ox = collect(um_bulk(p.solid, R, h2o)), collect(UM_OXIDES)
     if db === :mbe # mbe has no Cr2O3
         keep = ox .!= "Cr2O3"; x = x[keep]; ox = ox[keep]
     end
     n   = length(cs.la)
-    out = multi_point_minimization(fill(10p.P, n), fill(p.T - 273.15, n), _data(db); X = [x for _ in 1:n],
-                                   Xoxides = ox, sys_in = "wt", B = exp.(cs.la), rm_list = _rm_list(db),
-                                   name_solvus = true, progressbar = false)
-    return [_nam_record(o) for o in out]
+    return multi_point_minimization(fill(10p.P, n), fill(p.T - 273.15, n), _data(db); X = [x for _ in 1:n],
+                                    Xoxides = ox, sys_in = "wt", B = exp.(cs.la), rm_list = _rm_list(db),
+                                    name_solvus = true, progressbar = false)
 end
+Emblem._um_records(p::Point, db::Symbol, pb, R, cs::CurveSettings) = [_nam_record(o) for o in _um_outs(p, db, pb, R, cs)]
 
 # --- Full record: sb24 scan over R (assemblages kept) + the buffered runs at Rsol where they apply
 function Emblem._solid_record(p::Point, cs::CurveSettings)
@@ -122,7 +195,13 @@ function Emblem._solid_record(p::Point, cs::CurveSettings)
                   [_metal(o) for o in out[ok]], metal_floor(c), isempty(qfm) ? NaN : qfm[(length(qfm) + 1) ÷ 2])
     deep = [_nam_record(o) for o in out[ok]]
     db, pb = um_database(c, cs)
-    um  = deep_weight(db, p.P, cs) < 1 ? Emblem._um_records(p, db, pb, cs.Rsol, cs) : NAMRecord[]
+    wd  = deep_weight(db, p.P, cs)
+    uo  = wd < 1 ? _um_outs(p, db, pb, cs.Rsol, cs) : nothing
+    um  = uo === nothing ? NAMRecord[] : [_nam_record(o) for o in uo]
+    # Carbonate-graphite buffer: sb24 at Rsol, the driest buffered run below the hand-over
+    es  = _carb_emog(out[findfirst(==(cs.Rsol), Rs)], :sb24, p.P, p.T)
+    eu  = uo === nothing ? NaN : _carb_emog(uo[1], db, p.P, p.T)
+    scan = FeScan(scan.R, scan.w, scan.f, scan.metal, scan.w_floor, scan.qfm, _blend_emog(eu, es, wd))
     return SolidRecord(p.P, p.T, scan, copy(scan.R), deep, db, pb, isempty(um) ? Float64[] : copy(cs.la), um, cs.Rsol)
 end
 
@@ -190,6 +269,65 @@ function _gen_sb24!(sp::TableSpec, path, pr, do_fe, do_w, chunk, unknown)
         _progress("sb24", c1, ns, t0, start)
     end
     return runs
+end
+
+# --- carb pass: the carbonate-graphite buffer per sb24 node (sb24 at Rsol; the driest buffered run below the hand-over)
+function _gen_carb!(sp::TableSpec, path, pr, chunk)
+    ns    = nodes_sb24(sp)
+    start = get(pr, :carb, 0)
+    start >= ns && return 0
+    E     = table_arrays(path, sp, :carb; write = true)[1]
+    start == 0 && fill!(E, NaN)
+    cs, R = sp.cs, sp.cs.Rsol
+    sols  = [table_solid(x) for x in sp.X]
+    dbs   = [um_database(c, cs) for c in sols]
+    CI    = CartesianIndices((length(sp.X), sp.nT, sp.nP, 3))
+    t0    = time(); runs = 0
+    println("carb pass: $(ns - start) nodes (one sb24 run each, one buffered run below the hand-over)")
+    for c0 in start+1:chunk:ns
+        nodes = CI[c0:min(c0 + chunk - 1, ns)]
+        Pn = [grid_P(sp, I[4])[I[3]] for I in nodes]; Tn = [grid_T(sp, I[4])[I[2]] for I in nodes]
+        osb = multi_point_minimization(10Pn, Tn .- 273.15, _data(:sb24); X = [collect(sb24_bulk(sols[I[1]], R)) for I in nodes],
+                                       Xoxides = collect(SB24_OXIDES), sys_in = "wt", name_solvus = true, progressbar = false)
+        runs += length(osb)
+        wd  = [deep_weight(dbs[I[1]][1], Pn[n], cs) for (n, I) in enumerate(nodes)]
+        eu  = fill(NaN, length(nodes))
+        for db in (:ume, :mbe)
+            sel = [n for (n, I) in enumerate(nodes) if dbs[I[1]][1] === db && wd[n] < 1]
+            isempty(sel) && continue
+            ox  = collect(UM_OXIDES); keep = db === :mbe ? ox .!= "Cr2O3" : trues(length(ox))
+            h2o(pb) = H2O_EXCESS[1] + (H2O_EXCESS[2] - H2O_EXCESS[1]) * pb
+            Xu  = [collect(um_bulk(sols[nodes[n][1]], R, h2o(dbs[nodes[n][1]][2])))[keep] for n in sel]
+            ou  = multi_point_minimization(10Pn[sel], Tn[sel] .- 273.15, _data(db); X = Xu, Xoxides = ox[keep], sys_in = "wt",
+                                           B = fill(exp(sp.la[1]), length(sel)), rm_list = _rm_list(db),
+                                           name_solvus = true, progressbar = false)
+            runs += length(ou)
+            for (j, n) in enumerate(sel)
+                eu[n] = _carb_emog(ou[j], db, Pn[n], Tn[n])
+            end
+        end
+        for (n, I) in enumerate(nodes)
+            E[I] = _blend_emog(eu[n], _carb_emog(osb[n], :sb24, Pn[n], Tn[n]), wd[n])
+        end
+        Mmap.sync!(E)
+        pr[:carb] = last(c0:min(c0 + chunk - 1, ns))
+        _write_header(path, sp, pr)
+        _progress("carb", pr[:carb], ns, t0, start)
+    end
+    return runs
+end
+
+# --- carb gaps: from the nearest finite node (same X, sector)
+function _fill_carb!(sp::TableSpec, path)
+    E = table_arrays(path, sp, :carb; write = true)[1]
+    n = 0
+    for s in 1:3, iX in eachindex(sp.X), iP in 1:sp.nP, iT in 1:sp.nT
+        isfinite(E[iX, iT, iP, s]) && continue
+        jT, jP = _nearest((a, b) -> isfinite(E[iX, a, b, s]), iT, iP, sp.nT, sp.nP)
+        jT == 0 || (E[iX, iT, iP, s] = E[iX, jT, jP, s]; n += 1)
+    end
+    Mmap.sync!(E)
+    return n
 end
 
 # --- UM pass: buffered ume/mbe records over activity × Ru; chunks never cross a composition
@@ -308,12 +446,15 @@ function Emblem._generate(sp::TableSpec, path, tables, chunk)
     t0 = time()
     rs = (:fe in tables || :water in tables) ? _gen_sb24!(sp, path, pr, :fe in tables, :water in tables, chunk, unknown) : 0
     ru = :water in tables ? _gen_um!(sp, path, pr, chunk, unknown) : 0
+    rc = :carb in tables ? _gen_carb!(sp, path, pr, chunk) : 0
+    rs += rc
     filled = _fill!(sp, path, tables)
+    fc = :carb in tables ? _fill_carb!(sp, path) : 0
     el = time() - t0
     println("done in $(_hms(el)): $rs sb24 + $ru buffered minimizations",
             rs + ru > 0 ? " ($(round(1e3el / (rs + ru); sigdigits = 3)) ms each on $(Threads.nthreads()) threads)" : "")
     println("filled: $(filled.fe_R) fe R-values, $(filled.fe_node) fe nodes, $(filled.qfm) QFM, $(filled.deep) sb24 ",
-            "records, $(filled.um) buffered records")
+            "records, $(filled.um) buffered records, $fc carbonate buffers")
     isempty(unknown) || @warn "unclassified MAGEMin phases (nodes filled from neighbours): $(collect(unknown)); " *
                               "classify them in water_nam_laws.jl"
     return nothing

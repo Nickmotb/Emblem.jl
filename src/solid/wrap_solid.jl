@@ -2,8 +2,7 @@
 # ======================================================================================================
 # ======================================================================================================
 
-# --- Water laws
-include("water_eos_ps94.jl")
+# --- Water laws (pure-water EoS: eos/pure_ps94.jl)
 include("water_msh_ko06.jl")
 include("NAMfits/wrap_NAMfits.jl")
 include("water_nam_laws.jl")

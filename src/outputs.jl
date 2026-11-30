@@ -47,8 +47,12 @@ struct Outputs{F<:Real,E<:Tuple}
     O_solid::F                      # iron + carbonate
     O_melt::F                       # iron + CO2 + H2
     O_fluid::F
+    # Open system (Fix): budget − what the hosts hold (≈ 0 for a closed component)
+    C_exchange::F                   # carbon given to the outside [g C / g point] (< 0: taken in)
+    H_exchange::F                   # hydrogen given to the outside [g H2O-eq / g point] (< 0: taken in)
     # Fluid
     n_fluid::F                      # fluid amount [mol / g point]
+    S_fluid::F                      # Σ X_i at the solution's potentials (1 with a fluid; > 1 only with n = :none)
     X_fluid::SVector{N_SPECIES,F}   # mole fractions, SP order (incipient composition when n = 0); extras: X_CH4 …
     fH2::F                          # H2 fugacity [bar] (NaN above fluid_Pmax)
     V_fluid::F                      # fluid volume [cm³ / g point]
@@ -67,6 +71,7 @@ struct Outputs{F<:Real,E<:Tuple}
     escalated::Bool                 # coupled (z, ln φ) Newton used
     fallback::Bool                  # nested fallback used
     out_of_grid::Bool               # P or T outside the table grid: records taken at its edge (table sources)
+    aC_capped::Bool                 # imposed a_C above saturation, held at the cap (Fix)
 end
 
 # --- Field names: every one after `result`; the selectable ones (X_fluid by species)
@@ -159,7 +164,7 @@ function outputs(p::Point, sol, s::Settings = Settings())
     res = sol.result
     isfinite(res.logfO2) || return _nan_outputs(res)
     pc = point_constants(p.P * GPA_TO_BAR, p.T)
-    tm = point_terms(p, pc, s, sol.curves.fe, sol.curves.water)
+    tm = point_terms(p, pc, s, sol.curves.fe, sol.curves.water, get(sol, :fix, Fix()))
     tr = InnerTrial(p, pc, s, tm, res.logfO2)
     c  = (p = p, pc = pc, s = s, tm = tm, tr = tr, r = sol.inner, res = res, iters = sol.inner_iters,
           oog = get(sol, :out_of_grid, false))
@@ -238,14 +243,20 @@ _out(::Extra{:O_solid}, c) = _share(c.res.O_solid + c.res.O_carbonate, c.p.Oex)
 _out(::Extra{:O_melt}, c)  = _share(c.res.O_melt + c.res.O_meltCO2 + c.res.O_meltH2, c.p.Oex)
 _out(::Extra{:O_fluid}, c) = _share(c.res.O_fluid, c.p.Oex)
 
+# --- Open system: the budget minus what the hosts hold
+_out(::Extra{:C_exchange}, c) = c.p.C - (c.res.C_graphite + c.res.C_carbonate + c.res.C_melt + c.res.C_fluid)
+_out(::Extra{:H_exchange}, c) = c.p.H - (c.res.H_solid + c.res.H_melt + c.res.H_meltH2 + c.res.H_fluid)
+
 # --- Fluid
 _out(::Extra{:n_fluid}, c) = c.r.n
+_out(::Extra{:S_fluid}, c) = sum(species(c.tr, c.tr.hasC ? c.r.x : zero(c.r.x), c.tr.hasH ? c.r.y : zero(c.r.y), c.r.lnφ))
 _out(::Extra{:X_fluid}, c) = c.r.X
 for (k, i) in pairs(SP)
     @eval _out(::Extra{$(QuoteNode(Symbol(:X_, k)))}, c) = c.r.X[$i]
 end
 _out(::Extra{:fH2}, c)     = c.tr.hasH && !c.tr.deep ? exp(c.r.y) : convert(_ftype(c), NaN)
-_out(::Extra{:V_fluid}, c) = c.r.n > 0 ? c.r.n * zd09(c.r.X, c.tr.Pbar, c.tr.T).V : zero(_ftype(c))
+_out(::Extra{:V_fluid}, c) = c.r.n > 0 ? c.r.n * (zd09(c.r.X, c.tr.Pbar, c.tr.T).V + sum(c.r.X .* c.pc.dV)) :
+                                          zero(_ftype(c))
 
 # --- Water
 @inline function _la(c)
@@ -286,4 +297,5 @@ _out(::Extra{:hfloor}, c)    = c.r.hfloor
 _out(::Extra{:escalated}, c) = c.r.escalated
 _out(::Extra{:fallback}, c)  = c.r.fallback
 _out(::Extra{:out_of_grid}, c) = get(c, :oog, false)       # set by the point solve (it knows the source)
+_out(::Extra{:aC_capped}, c) = c.tr.aC_capped
 

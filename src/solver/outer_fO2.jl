@@ -12,8 +12,22 @@ struct OuterTag end
 # --- Root of an increasing g on [lo, hi]; g(x, st) -> (value, st), _slope(g, x, st) -> slope (on demand).
 function _bnewton(g::G, st, lo::T, hi::T, x0::T, atol, xtol, maxit::Int, hstep, newton::Bool, ftol = zero(T)) where {G,T}
     x = clamp(x0, lo, hi)
-    Fx, st = g(x, st)
+    st0 = st
+    Fx, st = g(x, st0)
     it    = 1
+    # First trial failed (no closure there, e.g. a saturated fluid impossible at x0): step away from it on both
+    # sides, widening (±hstep/4 … ±2hstep), before giving up. Closed system, 20 000 synthetic points: +62 converged,
+    # all at the first pair; imposed a_C needs the wider steps (roots ~3 log units off the iron-only start)
+    k = 0
+    x1, F1, st1 = x, Fx, st
+    while !isfinite(Fx) && k < 8 && it < maxit
+        k += 1
+        d  = hstep / 4 * 2^((k - 1) ÷ 2)
+        x  = clamp(x0 + (isodd(k) ? -d : d), lo, hi)
+        Fx, st = g(x, st0)
+        it += 1
+    end
+    isfinite(Fx) || ((x, Fx, st) = (x1, F1, st1))                # none closed: report the first trial
     flo, fhi     = zero(Fx), zero(Fx)
     haslo, hashi = false, false
     side  = 0
@@ -235,6 +249,7 @@ resolve_deferred(o, p::Point, pc::PointConstants, s::Settings, tm) =
 
 function _solve_fO2(p::Point, pc::PointConstants, s::Settings, tm, newton::Bool, warm::Bool, dev::Device = CPUDevice(),
                     from = nothing)
+    opened_budget(_fix(tm)) === :O && return _solve_saturation(p, pc, s, tm, newton, warm, dev, from)
     T    = float_type(p.P, p.Oex, pc.lnK[1])
     Oex  = convert(T, p.Oex)
     si, mi = tm.iron_solid, tm.iron_melt
@@ -255,19 +270,34 @@ function _solve_fO2(p::Point, pc::PointConstants, s::Settings, tm, newton::Bool,
         r, iters = sn.r, sn.iters
     end
 
-    # Status: root found and C/H closed at it
+    outer = o.converged ? CONVERGED : _stopped(o, lo, hi, s.maxiter)
+    return _root_result(p, pc, s, tm, f, r, iters, o.it, outer, dev)
+end
+
+# --- Result at log10 fO2 f with the inner state r there (outer root or imposed fO2): status (deferred, the outer
+#     stop reason unless CONVERGED, else whether C/H close at f), O / C / H by host, ceilings, extras
+function _root_result(p::Point, pc::PointConstants, s::Settings, tm, f::T, r::InnerResult, iters, it, outer::Status,
+                      dev::Device) where {T}
     tr  = InnerTrial(p, pc, s, tm, f)
-    FC, FH, S, _ = _balances(tr, tm, tr.hasC ? r.x : zero(T), tr.hasH ? r.y : zero(T), r.n, r.lnφ)
+    fl  = r.n > 0
+    z   = SVector(tr.hasC ? r.x : zero(T), tr.hasH ? r.y : zero(T), fl ? r.u : zero(T))
+    FC, FH, S, _ = _balances(tr, tm, z[1], z[2], r.n, r.lnφ)
     ctol = max(convert(T, s.closure_tol), 2tol_for(s.inner_tol, T))    # never tighter than the inner closure
-    closed = r.converged && !r.hfloor && (!tr.hasC || abs(FC) <= ctol) && (!tr.hasH || abs(FH) <= ctol) &&
-             (r.n == 0 || abs(log(S)) <= ctol)
-    status = r.deferred   ? DEFERRED :
-             !o.converged ? _stopped(o, lo, hi, s.maxiter) :
-             closed       ? CONVERGED : CLOSURE_FAILED
+    # The mode's rows (closed system: F_C, F_H, ln S with a fluid); a fixed fluid amount needs the fluid, and with O
+    # opened its S = 1 is the outer root's
+    closed = r.converged && !r.hfloor && maximum(abs, _rows(tr, z, FC, FH, S, fl)) <= ctol &&
+             (!n_fixed(tr) || (fl && (opened_budget(tr) !== :O || abs(log(S)) <= ctol)))
+    # Saturated a_C imposed, but melt and fluid hold more carbon than p.C
+    under = aC_fixed(tr) && tr.hasC && primal(_solid_carbon(tr, tm, r).solid) < 0 &&
+            primal(carbon_ramp(tm.C_solid, z[1], f)) > 1 / 2
+    status = r.deferred          ? DEFERRED :
+             outer != CONVERGED  ? outer :
+             !closed             ? CLOSURE_FAILED :
+             under               ? C_UNDERSATURATED : CONVERGED
     O = oxygen_partition(tr, tm, r)
     V   = volatile_partition(tr, tm, r)
     Sm  = solubility(tm.water_melt, zero(T))
-    res = Result{T,Tuple{}}(status, Int32(o.it), f, O.O_solid, O.O_melt, O.O_meltCO2, O.O_carbonate, O.O_fluid,
+    res = Result{T,Tuple{}}(status, Int32(it), f, O.O_solid, O.O_melt, O.O_meltCO2, O.O_carbonate, O.O_fluid,
                             O.O_meltH2, V.C_graphite, V.C_carbonate, V.C_melt, V.C_fluid, V.H_solid, V.H_melt,
                             V.H_meltH2, V.H_fluid, convert(T, capacity(tm.water_solid, zero(T))),
                             convert(T, Sm.H2O + Sm.OH), ())
@@ -275,3 +305,84 @@ function _solve_fO2(p::Point, pc::PointConstants, s::Settings, tm, newton::Bool,
     ex  = _extras(s.extras, (p = p, pc = pc, s = s, tm = tm, tr = tr, r = r, res = res, iters = iters), dev, T)
     return (result = _with_extras(res, ex), inner = r, inner_iters = iters)
 end
+
+
+# Fluid saturation (Fix: fluid amount imposed, O opened)
+# ======================================================================================================
+
+# --- ln S of the fluid at the inner result (S = Σ X_i; 1 for a stable fluid)
+@inline _lnS(tr::InnerTrial, r::InnerResult) =
+    log(sum(species(tr, tr.hasC ? r.x : zero(r.x), tr.hasH ? r.y : zero(r.y), r.lnφ)))
+
+# --- Residual ln S at f (inner solve warm from the last trial), increasing in f at imposed a_C and fH2
+struct _SatG{P,C,S,M,D<:Device}
+    p::P
+    pc::C
+    s::S
+    tm::M
+    warm::Bool
+    dev::D
+end
+
+function (g::_SatG)(f, st)
+    tr = InnerTrial(g.p, g.pc, g.s, g.tm, f)
+    r  = g.warm && st.warm ? solve_inner(tr, g.tm, g.s, _predicted(st, f), g.dev) : solve_inner(tr, g.tm, g.s, g.dev)
+    st = (r = r, warm = true, iters = st.iters + r.iters, f = f, rprev = st.r, fprev = st.f)
+    (r.deferred || !r.converged) && return oftype(f, NaN), st
+    return _lnS(tr, r), st
+end
+
+_slope(g::_SatG, f, st) = last(_saturation_slope(g, f, st.r))
+
+# --- ln S and d ln S / df at the inner result (one Newton correction at lagged φ; exact: the full final step)
+function _saturation_slope(g::_SatG, f::T, r::InnerResult{T}, exact::Bool = false) where {T}
+    Tg  = typeof(ForwardDiff.Tag(OuterTag(), T))
+    fd  = ForwardDiff.Dual{Tg}(f, one(T))
+    D   = typeof(fd)
+    trd = InnerTrial(g.p, g.pc, g.s, g.tm, fd)
+    z   = SVector{3,D}(trd.hasC ? r.x : zero(T), trd.hasH ? r.y : zero(T), r.u)
+    lnφ = SVector{N_SPECIES,D}(r.lnφ)
+    if exact
+        rd = _finish(trd, g.tm, z, lnφ, true, r.iters, r.converged ? _CONVERGED : _FAILED, r.escalated, r.fallback,
+                     r.hfloor)
+        v  = _lnS(trd, rd)
+    else
+        Fz, J = _valjac(_Res3(trd, g.tm, lnφ, true), z)
+        z  = _keep_value(z, z - _linsolve(J, Fz))
+        v  = log(sum(species(trd, z[1], z[2], lnφ)))
+    end
+    return ForwardDiff.value(v), ForwardDiff.partials(v, 1)
+end
+
+# --- log10 fO2 at which the fluid of the imposed a_C, fH2 and amount saturates (ln S = 0); the O budget is an
+#     output (the demand at the root, set on the point by the point solve)
+function _solve_saturation(p::Point, pc::PointConstants, s::Settings, tm, newton::Bool, warm::Bool, dev::Device, from)
+    T     = _with_fix_type(float_type(p.P, p.Oex, pc.lnK[1]), typeof(_fix(tm).lnfH2))
+    lo, hi, hstep = convert(T, s.logfO2_lo), convert(T, s.logfO2_hi), convert(T, s.outer_step)
+    # Converged in f (f_tol on the Newton step), not on |ln S|: ln S can be nearly flat in f (CH4-H2 fluids at fixed
+    # a_C, fH2), where a residual tolerance leaves f, and the steep solid O at it, loose
+    atol  = tol_for(1e-14, T, 4)
+    xtol  = tol_for(1e-14, T, 4)
+    nan   = convert(T, NaN)
+    seed  = from !== nothing && from.result.status == CONVERGED
+    f0    = seed ? convert(T, from.result.logfO2) : convert(T, pc.logfO2_EMOG)
+    st    = seed ? (r = from.inner, warm = true, iters = Int32(0), f = f0, rprev = _blank(T), fprev = nan) :
+                   (r = _blank(T), warm = false, iters = Int32(0), f = nan, rprev = _blank(T), fprev = nan)
+    g     = _SatG(p, pc, s, tm, warm, dev)
+    o     = _bnewton(g, st, lo, hi, f0, atol, xtol, s.maxiter, hstep, newton, tol_for(s.f_tol, T))
+    f, r, iters = o.x, o.st.r, o.st.iters
+    # Dual inputs: one exact Newton step on ln S, and the inner state there
+    if !(T <: AbstractFloat) && o.converged
+        v, dv = _saturation_slope(g, f, r, true)
+        f = f - v / dv
+        _, sn = g(f, o.st)
+        r, iters = sn.r, sn.iters
+    end
+    outer = o.converged ? CONVERGED : o.it >= s.maxiter ? MAXITER_REACHED : BRACKET_FAILED
+    q     = with_Oex(p, oxygen_demand(InnerTrial(p, pc, s, tm, f), tm, r))   # O shares are of the implied budget
+    return merge(_root_result(q, pc, s, tm, f, r, iters, o.it, outer, dev), (point = q,))
+end
+
+# --- The point with the excess-oxygen budget Oex (p's own if Oex is not finite: no root); one type either way
+with_Oex(p::Point, Oex) = Point(P = p.P, T = p.T, phi = p.phi, Oex = isfinite(Oex) ? Oex : oftype(Oex, p.Oex),
+                                C = p.C, H = p.H, solid = p.solid, melt = p.melt)

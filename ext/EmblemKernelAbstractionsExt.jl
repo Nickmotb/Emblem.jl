@@ -17,10 +17,10 @@ using KernelAbstractions: @kernel, @index
 
 # --- Slot act[j], solved by _slot_solve (src/bulk/gpu_stage.jl: the same code runs on the host in the tests)
 @kernel function _fO2_kernel!(res, inn, @Const(act), @Const(pts), @Const(pcs), s, @Const(seedr), @Const(seedi),
-                              W, Fv, M, @Const(wfl), @Const(qfm), LA, LC, @Const(nw), Rax, RC, CT)
+                              W, Fv, M, @Const(wfl), @Const(qfm), @Const(emog), LA, LC, @Const(nw), Rax, RC, CT)
     j = @index(Global)
     k = act[j]
-    r, i = _slot_solve(k, pts, pcs, s, seedr, seedi, W, Fv, M, wfl, qfm, LA, LC, nw, Rax, RC, CT)
+    r, i = _slot_solve(k, pts, pcs, s, seedr, seedi, W, Fv, M, wfl, qfm, emog, LA, LC, nw, Rax, RC, CT)
     res[k] = r
     inn[k] = i
 end
@@ -108,7 +108,7 @@ function _bufset(backend, ::Type{T}, ::Type{F}, sT, sp, B) where {T,F}
     al(a) = KA.allocate(backend, eltype(a), size(a))
     db = (res = al(hb.res), inn = al(hb.inn), act = KA.allocate(backend, Int32, B), pts = al(hb.pts), pcs = al(hb.pcs),
           seedr = al(hb.seedr), seedi = al(hb.seedi), W = al(hb.W), Fv = al(hb.Fv), M = al(hb.M), wfl = al(hb.wfl),
-          qfm = al(hb.qfm), LA = al(hb.LA), LC = al(hb.LC), nw = al(hb.nw), CT = al(hb.CT))
+          qfm = al(hb.qfm), emog = al(hb.emog), LA = al(hb.LA), LC = al(hb.LC), nw = al(hb.nw), CT = al(hb.CT))
     return _BufSet(hb, db, Vector{Int32}(undef, B), 1:0, 0, 0.0, 0.0)
 end
 
@@ -145,12 +145,12 @@ end
 function _launch!(backend, set::_BufSet, ax, sT)
     set.na == 0 && return nothing
     hb, db = set.hb, set.db
-    for name in (:pts, :pcs, :seedr, :seedi, :W, :Fv, :M, :wfl, :qfm, :LA, :LC, :nw, :CT)
+    for name in (:pts, :pcs, :seedr, :seedi, :W, :Fv, :M, :wfl, :qfm, :emog, :LA, :LC, :nw, :CT)
         copyto!(getfield(db, name), getfield(hb, name))
     end
     copyto!(db.act, 1, set.act, 1, set.na)
     _fO2_kernel!(backend)(db.res, db.inn, db.act, db.pts, db.pcs, sT, db.seedr, db.seedi, db.W, db.Fv, db.M, db.wfl,
-                          db.qfm, db.LA, db.LC, db.nw, ax.Rax, ax.RC, db.CT; ndrange = set.na)
+                          db.qfm, db.emog, db.LA, db.LC, db.nw, ax.Rax, ax.RC, db.CT; ndrange = set.na)
     return nothing
 end
 

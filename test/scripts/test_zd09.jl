@@ -23,6 +23,15 @@ using Emblem: zd09, SP, N_SPECIES, R_GAS
         end
     end
 
+    @testset "Pure H2 against NIST (Leachman et al. 2009), 1000 K" begin
+        # φ from the NIST volumes by ∫(Z-1)/P dP; Table 4 constants: +15 % at 1 GPa, +31 % at 1.5 GPa
+        xh = SVector(0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0)
+        @test isapprox(zd09(xh, 5.0e3, 1000.0).V, 30.39; rtol = 0.01)
+        for (P, φ) in ((1.0e4, 5.33), (1.5e4, 10.92))
+            @test isapprox(exp(zd09(xh, P, 1000.0).lnφ[SP.H2]), φ; rtol = 0.05)
+        end
+    end
+
     @testset "Failure returns NaN" begin
         r = zd09(zero(xmix), 2.0e4, 1400.0)
         @test isnan(r.V)
