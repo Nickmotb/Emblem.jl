@@ -4,13 +4,15 @@ using Emblem: GPUDevice, CPUDevice, GPUBatch, _precision, _tag, _full, _to, csat
               _fe_curve, _refresh, _curves, workspace, point_constants, point_terms, solve_fO2, _csat_at_root,
               top_capacity, _um_top, water_pt, _interp, _slot_solve, _cpu_redo, solve_point, solve_points, PointState,
               Result, InnerResult, Settings, LiveSource, TableSource, Point, CONVERGED, DEFERRED, CLOSURE_FAILED,
-              OVER_BUDGET, NOT_SOLVED, GPA_TO_BAR, select_outputs
+              OVER_BUDGET, NOT_SOLVED, GPA_TO_BAR, select_outputs, Fix, fO2_fixed, _fix_at, _fix_type
 @isdefined(synthetic_set) || include("synthetic_set.jl")
 
 struct _FakeBackend end  # stands in for a KA backend (host checks)
 
 # --- Function barriers for @allocated
 _alloc_stage(hb, ws, p, src, s, prev, nodes) = @allocated _stage!(hb, 1, ws, 1, p, src, s, prev, nodes)
+_alloc_stage_fix(hb, ws, p, src, s, prev, nodes, fx) = @allocated _stage!(hb, 1, ws, 1, p, src, s, prev, nodes, fx)
+_alloc_slot(args) = @allocated _slot_solve(args...)
 
 @testset "GPU bulk: host side" begin
 
@@ -131,5 +133,52 @@ _alloc_stage(hb, ws, p, src, s, prev, nodes) = @allocated _stage!(hb, 1, ws, 1, 
             JET.@test_opt _slot_solve(1, hb.pts, hb.pcs, s32, hb.seedr, hb.seedi, hb.W, hb.Fv, hb.M, hb.wfl, hb.qfm, hb.emog,
                                       hb.LA, hb.LC, hb.nw, Float32.(sp.R), Float32.(nodes), hb.CT)
         end
+    end
+
+    # Imposed intensives (Fix) on the GPU path: one kernel per set of modes, the slot's Fix in the kernel precision
+    @testset "Fix: kernel code = CPU solve, contract" begin
+        low = [k for k in eachindex(pts) if pts[k].P < s.fluid_Pmax]          # fH2 can be imposed
+        fO2 = [Fix(fO2 = ref[k].result.status == CONVERGED ? ref[k].result.logfO2 + 0.3 : -8.0) for k in eachindex(pts)]
+        cases = ((Fix(aC = :saturated, fH2 = 100.0), low), (Fix(aC = :saturated, fH2 = 100.0, n = 1e-4, open = :O), low),
+                 (fO2, eachindex(pts)), (Fix(fO2 = -8.0, fH2 = 10.0), low), (Fix(aC = 0.1), eachindex(pts)))
+        for (fx0, ix) in cases
+            P  = pts[ix]
+            fx = fx0 isa Fix ? fx0 : fx0[ix]
+            cpu = solve_points(P, src, s; fix = fx)
+            out, hb = host_bulk(P, src, s, Float64; fix = fx)
+            @test all(k -> out[k].status == cpu[k].status, eachindex(P))
+            ok = [k for k in eachindex(P) if cpu[k].status == CONVERGED]
+            @test !isempty(ok)
+            # Fixed fO2: the slot's water curve is built at that fO2, as solve_at_fO2 does (one exact R step)
+            fO2_fixed(_fix_at(fx, 1)) && @test all(k -> isequal(hb.R[k], solve_point(P[k], src, s; fix = _fix_at(fx, k)).R),
+                                                   eachindex(P))
+            @test maximum(k -> abs(out[k].logfO2 - cpu[k].logfO2), ok) < 5e-2  # single R pass vs the CPU's R passes
+            o32, _ = host_bulk(P, src, s, Float32; fix = fx)
+            ok32 = [k for k in ok if o32[k].status == CONVERGED]
+            @test length(ok32) >= length(ok) - 2
+            @test maximum(k -> abs(o32[k].logfO2 - out[k].logfO2), ok32) < 1e-2
+            # Contract per mode and precision: staging 0 B, the kernel's code inferred, 0 B, dispatch-free
+            for T in (Float64, Float32)
+                ws = workspace(src); sT = _to(T, s); Rax, RC = T.(sp.R), T.(nodes)
+                hb1 = GPUBatch(T, Float64, sT, sp, 1, _fix_type(T, fx)); f1 = _fix_at(fx, 1)
+                prev = PointState(solve_point(P[1], src, s; fix = f1))
+                _alloc_stage_fix(hb1, ws, P[1], src, s, prev, nodes, f1)
+                @test _alloc_stage_fix(hb1, ws, P[1], src, s, nothing, nodes, f1) == 0
+                @test _alloc_stage_fix(hb1, ws, P[1], src, s, prev, nodes, f1) == 0
+                args = (1, hb1.pts, hb1.pcs, sT, hb1.seedr, hb1.seedi, hb1.W, hb1.Fv, hb1.M, hb1.wfl, hb1.qfm, hb1.emog,
+                        hb1.LA, hb1.LC, hb1.nw, Rax, RC, hb1.CT, hb1.fix)
+                _alloc_slot(args)
+                @test _alloc_slot(args) == 0
+                @test (@inferred _slot_solve(args...)) isa Tuple{Result{T},InnerResult{T}}
+                @static if RUN_JET
+                    JET.@test_opt target_modules = (Emblem,) _stage!(hb1, 1, ws, 1, P[1], src, s, nothing, nodes, f1)
+                    JET.@test_opt _slot_solve(args...)
+                end
+            end
+        end
+        # A Fix the point cannot take is refused on the host (the point unsolved, as on the CPU), never in the kernel
+        deep = [p for p in pts if p.P > s.fluid_Pmax][1:3]
+        o, h = host_bulk(deep, src, s, Float32; fix = Fix(fH2 = 10.0))
+        @test all(r -> r.status == NOT_SOLVED, o) && !any(h.ok[1:3])
     end
 end

@@ -101,15 +101,23 @@ function _solve_at_fO2(ws, p::Point, src::RecordSource, s::Settings, fix::Fix, d
         wc  = _water_curve(ws, wc, rec, R, cs)
         tm  = merge(tm, (water_solid = SolidWaterTerm(p, pc, s, wc),))
     end
-    tr  = InnerTrial(p, pc, s, tm, f)
-    r   = solve_inner(tr, tm, s, dev)
-    Oex = oxygen_demand(tr, tm, r)
-    q   = Point(P = p.P, T = p.T, phi = p.phi, Oex = Oex, C = p.C, H = p.H, solid = p.solid, melt = p.melt)
-    o   = _root_result(q, pc, s, tm, f, r, r.iters, 0, CONVERGED, dev)
+    o   = _at_fO2(p, pc, s, tm, f, dev)
+    q, Oex = o.point, o.Oex
     oog = _out_of_grid(src, rec)
     res = _set_extra(_csat_at_root(ws, q, src, cs, rec, tm, o.result), s.extras, Extra{:out_of_grid}(), oog)
     return merge(o, (result = res, curves = (fe = fe, water = wc), record = rec, R = R, out_of_grid = oog, point = q,
                      settings = s, fix = fix, Oex = Oex))
+end
+
+# --- State at the imposed log10 fO2 f with the terms tm (one inner solve, no outer root) and the point with the
+#     excess oxygen it implies (generic: also the GPU kernel's fixed-fO2 path)
+@inline function _at_fO2(p::Point, pc::PointConstants, s::Settings, tm, f, dev::Device)
+    tr  = InnerTrial(p, pc, s, tm, f)
+    r   = solve_inner(tr, tm, s, dev)
+    Oex = oxygen_demand(tr, tm, r)
+    q   = with_Oex(p, Oex, dev)
+    o   = _root_result(q, pc, s, tm, f, r, r.iters, 0, CONVERGED, dev)
+    return merge(o, (point = q, Oex = Oex))
 end
 
 # --- The point solve, records and curves built in ws (a Workspace, or nothing: allocating path)

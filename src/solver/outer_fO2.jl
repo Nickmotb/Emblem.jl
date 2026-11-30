@@ -379,10 +379,16 @@ function _solve_saturation(p::Point, pc::PointConstants, s::Settings, tm, newton
         r, iters = sn.r, sn.iters
     end
     outer = o.converged ? CONVERGED : o.it >= s.maxiter ? MAXITER_REACHED : BRACKET_FAILED
-    q     = with_Oex(p, oxygen_demand(InnerTrial(p, pc, s, tm, f), tm, r))   # O shares are of the implied budget
+    D     = oxygen_demand(InnerTrial(p, pc, s, tm, f), tm, r)
+    q     = with_Oex(p, isfinite(D) ? D : oftype(D, p.Oex), dev)           # O shares are of the implied budget
     return merge(_root_result(q, pc, s, tm, f, r, iters, o.it, outer, dev), (point = q,))
 end
 
-# --- The point with the excess-oxygen budget Oex (p's own if Oex is not finite: no root); one type either way
-with_Oex(p::Point, Oex) = Point(P = p.P, T = p.T, phi = p.phi, Oex = isfinite(Oex) ? Oex : oftype(Oex, p.Oex),
-                                C = p.C, H = p.H, solid = p.solid, melt = p.melt)
+# --- The point with the excess-oxygen budget Oex: the checked constructor (full profile, promoted types); the lean
+#     (kernel) profile keeps the other fields of the already-checked p as they are (no throw in kernel code)
+@inline with_Oex(p::Point, Oex, ::CPUDevice) = Point(P = p.P, T = p.T, phi = p.phi, Oex = Oex, C = p.C, H = p.H,
+                                                     solid = p.solid, melt = p.melt)
+@inline with_Oex(p::Point, Oex, ::GPUDevice) = _with_Oex_lean(p, Oex)
+@inline _with_Oex_lean(p::Point{F}, Oex::F) where {F<:Real} =
+    Point{F}(Val(:unchecked), p.P, p.T, p.phi, Oex, p.C, p.H, p.solid, p.melt)
+@inline _with_Oex_lean(p::Point, Oex) = with_Oex(p, Oex, CPUDevice())    # promoted (Dual) budget: checked

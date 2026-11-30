@@ -128,3 +128,35 @@ end
     KernelAbstractions.supports_float64(GPU_KA) ||
         @test_throws ArgumentError solve_points(pts, src, s, GPUDevice(GPU_KA; precision = Float64))
 end
+
+# Imposed intensives (Fix): one kernel per set of modes, = the kernel's code run on the host (host_bulk)
+@testset "GPU bulk: $GPU_BACKEND, Fix" begin
+    ts  = synthetic_set(mktempdir()); src = TableSource(ts); s = Settings()
+    pts, moved = synthetic_points(100)
+    dev = GPUDevice(GPU_KA)
+    low = [k for k in eachindex(pts) if pts[k].P < s.fluid_Pmax]
+    ref = solve_points(pts, src, s)
+    fO2 = [Emblem.Fix(fO2 = r.status == CONVERGED ? r.logfO2 + 0.3 : -8.0) for r in ref]
+    for (fx0, ix) in ((Emblem.Fix(aC = :saturated, fH2 = 100.0), low),
+                      (Emblem.Fix(aC = :saturated, fH2 = 100.0, n = 1e-4, open = :O), low), (fO2, eachindex(pts)))
+        P  = pts[ix]
+        fx = fx0 isa Emblem.Fix ? fx0 : fx0[ix]
+        h32, _ = host_bulk(P, src, s, Float32; fix = fx)
+        g = solve_points(P, src, s, dev; fix = fx, batch = 32)
+        @test all(k -> g[k].status == h32[k].status, eachindex(P))
+        ok = [k for k in eachindex(P) if g[k].status == CONVERGED]
+        @test !isempty(ok) && maximum(k -> abs(g[k].logfO2 - h32[k].logfO2), ok) < 1e-2
+        if KernelAbstractions.supports_float64(GPU_KA)
+            h64, _ = host_bulk(P, src, s, Float64; fix = fx)
+            g64 = solve_points(P, src, s, GPUDevice(GPU_KA; precision = Float64); fix = fx, batch = 32)
+            @test all(k -> g64[k].status == h64[k].status, eachindex(P))
+            @test maximum(k -> h64[k].status == CONVERGED ? abs(g64[k].logfO2 - h64[k].logfO2) : 0.0, eachindex(P)) < 1e-10
+        end
+        # Seeded step: the state of the first call seeds the second, statuses as on the CPU
+        st = fill(PointState{Float64}(s), length(P))
+        solve_points(P, src, s, dev; fix = fx, state = st)
+        o2 = solve_points(moved[ix], src, s, dev; fix = fx, state = st)
+        c2 = solve_points(moved[ix], src, s; fix = fx)
+        @test all(k -> o2[k].status == c2[k].status, eachindex(P))
+    end
+end

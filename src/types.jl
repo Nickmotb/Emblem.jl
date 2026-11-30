@@ -166,6 +166,9 @@ struct Point{F<:Real}
         H >= 0        || throw(ArgumentError("Point: H must be ≥ 0, got $H"))
         return new{F}(P, T, phi, Oex, C, H, Composition{F}(solid.w), Composition{F}(melt.w))
     end
+    # Unchecked (internal): fields of an already-checked point, one of them replaced (kernel code: no throw)
+    Point{F}(::Val{:unchecked}, P::F, T::F, phi::F, Oex::F, C::F, H::F, solid::Composition{F},
+             melt::Composition{F}) where {F<:Real} = new{F}(P, T, phi, Oex, C, H, solid, melt)
 end
 
 # --- Input type promotion (set → float → dual)

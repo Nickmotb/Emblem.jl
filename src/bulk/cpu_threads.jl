@@ -45,8 +45,8 @@ entry is overwritten. A point that throws is reported `NOT_SOLVED` (one warning 
 With `dev = GPUDevice(backend; ...)` (table sources; the backend package loaded), the curves are built on `ntasks`
 CPU tasks and the points solved on the GPU in batches of `batch`; DEFERRED points are re-solved on the CPU.
 
-`fix`: imposed intensive variables (`Fix`), one for all points or a vector of one per point (same modes). CPU only
-for now.
+`fix`: imposed intensive variables (`Fix`), one for all points or a vector of one per point (same modes). On the GPU,
+each set of modes compiles its own kernel; a fixed fO2 is one inner solve per point (no outer root).
 """
 function solve_points!(out::AbstractVector{<:Result}, pts::AbstractVector{<:Point}, src::RecordSource,
                        s::Settings = Settings(), dev::Device = CPUDevice(); state = nothing, fix = Fix(),
@@ -61,7 +61,7 @@ function solve_points!(out::AbstractVector{<:Result}, pts::AbstractVector{<:Poin
     _check_fix(fix, n, dev)
     check_extras(s, dev)
     _check_eltypes(out, state, pts, s)
-    dev isa GPUDevice && return _gpu_points!(out, pts, src, s, dev, state, ntasks, batch)
+    dev isa GPUDevice && return _gpu_points!(out, pts, src, s, dev, state, ntasks, batch, fix)
     errs = _BulkErrors()
     if _bulk_threaded(src) && ntasks > 1 && n > 1
         ch   = chunk > 0 ? Int(chunk) : clamp(n ÷ (8ntasks), 1, 64)
@@ -80,8 +80,8 @@ function solve_points!(out::AbstractVector{<:Result}, pts::AbstractVector{<:Poin
     return out
 end
 
-# --- One Fix for all points, or one per point (an isbits vector: one set of modes); GPU: closed system only
-function _check_fix(fix, n, dev::Device)
+# --- One Fix for all points, or one per point (an isbits vector: one set of modes)
+function _check_fix(fix, n, ::Device)
     fix isa Fix || fix isa AbstractVector{<:Fix} ||
         throw(ArgumentError("fix must be a Fix or a vector of them, got $(typeof(fix))"))
     if fix isa AbstractVector
@@ -90,14 +90,15 @@ function _check_fix(fix, n, dev::Device)
         isconcretetype(eltype(fix)) || throw(ArgumentError("fix: every entry must impose the same variables " *
                                                            "(one Fix type), got $(eltype(fix))"))
     end
-    closed = fix isa Fix ? is_closed(fix) : (isempty(fix) || is_closed(first(fix)))
-    dev isa GPUDevice && !closed &&
-        throw(ArgumentError("Fix constraints are CPU-only for now (GPU path pending): use CPUDevice()"))
     return nothing
 end
 
 @inline _fix_at(fix::Fix, i) = fix
 @inline _fix_at(fix::AbstractVector, i) = fix[i]
+
+# --- The Fix type of a bulk call in float type T (its modes, values in T): one per batch slot on the GPU
+_fix_type(::Type{T}, ::Fix{F,M}) where {T,F,M} = Fix{T,M}
+_fix_type(::Type{T}, ::AbstractVector{Fix{F,M}}) where {T,F,M} = Fix{T,M}
 
 """
     solve_points(pts, src, s = Settings(), dev = CPUDevice(); kw...) -> Vector{Result}
@@ -111,14 +112,14 @@ function solve_points(pts::AbstractVector{<:Point}, src::RecordSource, s::Settin
 end
 
 # --- GPU bulk: host checks, then the launcher of the KernelAbstractions extension
-function _gpu_points!(out, pts, src::RecordSource, s::Settings, dev::GPUDevice, state, ntasks, batch)
+function _gpu_points!(out, pts, src::RecordSource, s::Settings, dev::GPUDevice, state, ntasks, batch, fix = Fix())
     dev.backend === nothing && throw(ArgumentError("GPU bulk solves need a backend: GPUDevice(MetalBackend()), " *
                                                    "GPUDevice(CUDABackend()) or GPUDevice(ROCBackend())"))
     src isa TableSource || throw(ArgumentError("GPU bulk solves need a TableSource (curves interpolated on the host): " *
                                                "use TableSource(:default) or another generated set (list_tables())"))
     (batch > 0 && ntasks > 0) || throw(ArgumentError("batch and ntasks must be positive"))
     errs = _BulkErrors()
-    isempty(pts) || _gpu_bulk!(out, pts, src, s, dev, state, Int(ntasks), Int(batch), errs)
+    isempty(pts) || _gpu_bulk!(out, pts, src, s, dev, state, Int(ntasks), Int(batch), errs, fix)
     _bulk_report(errs, length(pts))
     return out
 end

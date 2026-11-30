@@ -12,8 +12,18 @@
 # --- Every oxygen-balance term of one point, built once; `fix`: the imposed intensives (Fix(): closed system)
 function point_terms(p::Point, pc::PointConstants, s::Settings, fe_curve::SolidFeCurve, water_curve::SolidWaterCurve,
                      fix::Fix = Fix())
+    _check_point_fix(p, s, fix)
+    return _point_terms(p, pc, s, fe_curve, water_curve, fix)
+end
+
+# --- A Fix the point cannot take (checked on the host: the kernel builds its terms with _point_terms)
+_check_point_fix(p::Point, s::Settings, fix::Fix) =
     fH2_fixed(fix) && p.P > s.fluid_Pmax &&
         throw(ArgumentError("Fix: fH2 cannot be imposed above fluid_Pmax = $(s.fluid_Pmax) GPa (ideal pure water)"))
+
+# --- The terms, unchecked (kernel code: no throw)
+@inline function _point_terms(p::Point, pc::PointConstants, s::Settings, fe_curve::SolidFeCurve,
+                              water_curve::SolidWaterCurve, fix::Fix)
     return (iron_melt   = MeltIronTerm(p, pc, s),
             iron_solid  = SolidIronTerm(p, pc, s, fe_curve),
             C_melt      = MeltCarbonTerm(p, pc, s),
@@ -777,10 +787,10 @@ end
 #     Imposed a_C: what melt and fluid leave of p.C (R), at most what the solid holds at that a_C in the closed model
 #     (p.C × ramp: all at the cap, ~0 well below it); the rest is exchanged with the outside. A closed solution's a_C
 #     gives back its own state. R < 0 at the cap: C_UNDERSATURATED.
-@inline function _solid_carbon(tr::InnerTrial, tm, r::InnerResult)
+@inline function _solid_carbon(tr::InnerTrial{F}, tm, r::InnerResult) where {F}
     f = tr.f
     if aC_fixed(tr)
-        R  = tr.NC - carbon(tm.C_melt, r.x, f) - r.n * sum(SVector{N_SPECIES}(NU_C) .* r.X)
+        R  = tr.NC - carbon(tm.C_melt, r.x, f) - r.n * sum(SVector{N_SPECIES,F}(NU_C) .* r.X)   # F: Float32 stays Float32
         w  = carbon_ramp(tm.C_solid, r.x, f)
         Cs = primal(R) >= 0 ? min(R, tr.NC * w) : R * w
         return (solid = Cs, carbonate = carbonate_share(tm.C_solid, f) * Cs)

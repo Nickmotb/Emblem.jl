@@ -23,12 +23,13 @@ _to(::Type{T}, r::InnerResult) where {T}    = InnerResult{T}(ntuple(k -> getfiel
 # ======================================================================================================
 
 """
-    GPUBatch{T,F,RT}
+    GPUBatch{T,F,RT,FX}
 
 Host buffers of one batch of points (slots), point-major, in the kernel precision `T`: inputs, the per-slot
-solubility table over Fe³⁺/ΣFe and the outputs. `F` is the points' float type, `RT` the kernel Result type.
+solubility table over Fe³⁺/ΣFe and the outputs. `F` is the points' float type, `RT` the kernel Result type, `FX`
+the slots' `Fix` type (the call's modes, values in `T`).
 """
-struct GPUBatch{T,F,RT}
+struct GPUBatch{T,F,RT,FX}
     # Slots
     idx::Vector{Int}                        # point index of each slot
     ok::Vector{Bool}                        # staged (false: the host stage threw)
@@ -37,6 +38,7 @@ struct GPUBatch{T,F,RT}
     # Kernel inputs
     pts::Vector{Point{T}}
     pcs::Vector{PointConstants{T}}
+    fix::Vector{FX}                         # imposed intensives
     seedr::Vector{RT}                       # warm start (NOT_SOLVED: cold)
     seedi::Vector{InnerResult{T}}
     W::Matrix{T}                            # Fe curve: load [g O / g solid] (slot × node)
@@ -57,16 +59,18 @@ struct GPUBatch{T,F,RT}
     coldi::InnerResult{T}
 end
 
-function GPUBatch(::Type{T}, ::Type{F}, sT::Settings, sp::TableSpec, B::Integer) where {T,F}
+function GPUBatch(::Type{T}, ::Type{F}, sT::Settings, sp::TableSpec, B::Integer,
+                  ::Type{FX} = _fix_type(T, Fix())) where {T,F,FX}
     nfe, nwm, nc = length(sp.R), 3length(sp.cs.la) - 2, length(csat_nodes(sp))   # water: ≤ 2 DHMS nodes per interval
     cold = PointState{T}(sT)
     RT   = typeof(cold.result)
     v(E) = Vector{E}(undef, B)
     m(E, k) = Matrix{E}(undef, B, k)
-    return GPUBatch{T,F,RT}(zeros(Int, B), falses(B), v(Float64), falses(B), v(Point{T}), v(PointConstants{T}),
-                            fill(cold.result, B), fill(cold.inner, B), m(T, nfe), m(T, nfe), m(T, nfe), v(T), v(T), v(T),
-                            m(T, nwm), m(T, nwm), zeros(Int32, B), m(T, nc), fill(cold.result, B), fill(cold.inner, B),
-                            cold.result, cold.inner)
+    z    = zero(T)
+    return GPUBatch{T,F,RT,FX}(zeros(Int, B), falses(B), v(Float64), falses(B), v(Point{T}), v(PointConstants{T}),
+                               fill(FX(z, z, z, z), B), fill(cold.result, B), fill(cold.inner, B), m(T, nfe), m(T, nfe),
+                               m(T, nfe), v(T), v(T), v(T), m(T, nwm), m(T, nwm), zeros(Int32, B), m(T, nc),
+                               fill(cold.result, B), fill(cold.inner, B), cold.result, cold.inner)
 end
 
 # --- Fe³⁺/ΣFe nodes of the solubility table: those of the sb24 and buffered records (exact there, and
@@ -91,20 +95,23 @@ end
 # Host stage
 # ======================================================================================================
 
-# --- Slot k ← point i: constants, record, curves at the estimated Fe³⁺/ΣFe (cold: iron-only root; seeded: the
-#     previous step's), the solubility table, the seed
-function _stage!(b::GPUBatch{T}, k, ws, i, p::Point, src::TableSource, s::Settings, prev, nodes) where {T}
+# --- Slot k ← point i with its imposed intensives fix: constants, record, curves at the estimated Fe³⁺/ΣFe (cold:
+#     _R_stage; seeded: the previous step's), the solubility table, the seed (a fixed fO2 is never seeded: one inner
+#     solve, as solve_at_fO2)
+function _stage!(b::GPUBatch{T,F,RT,FX}, k, ws, i, p::Point, src::TableSource, s::Settings, prev, nodes,
+                 fix::Fix = Fix()) where {T,F,RT,FX}
+    _check_point_fix(p, s, fix)
     cs  = settings(src)
     pc  = point_constants(p.P * GPA_TO_BAR, p.T)
-    seeded = prev !== nothing && prev.result.status == CONVERGED
+    seeded = !fO2_fixed(fix) && prev !== nothing && prev.result.status == CONVERGED
     rec = _record(ws, p, src)
     fe  = _fe_curve(ws, rec.scan)
-    R   = seeded ? Float64(prev.R) : _R_guess(p, pc, s, rec, fe)
+    R   = seeded ? Float64(prev.R) : _R_stage(p, pc, s, cs, rec, fe, fix)
     R == cs.Rsol || (rec = _refresh(ws, rec, p, R, src))
     wc  = _water_curve(ws, nothing, rec, R, cs)
     length(fe.w) == size(b.W, 2) || throw(DimensionMismatch("Fe curve of $(length(fe.w)) nodes for $(size(b.W, 2)) slots"))
     b.idx[k], b.R[k], b.oog[k] = i, R, _out_of_grid(src, rec)
-    b.pts[k], b.pcs[k] = _to(T, p), _to(T, pc)
+    b.pts[k], b.pcs[k], b.fix[k] = _to(T, p), _to(T, pc), convert(FX, fix)
     for j in eachindex(fe.w)
         b.W[k, j], b.Fv[k, j], b.M[k, j] = fe.w[j], fe.f[j], fe.metal[j]
     end
@@ -124,7 +131,21 @@ function _stage!(b::GPUBatch{T}, k, ws, i, p::Point, src::TableSource, s::Settin
     return nothing
 end
 
-# --- Solid Fe³⁺/ΣFe at the iron-only root: where the water curve of a cold single pass is built
+# --- Solid Fe³⁺/ΣFe where the water curve of a cold single pass is built (the modes are compile-time): at an imposed
+#     fO2, there (exact; Rsol within R_tol, as solve_at_fO2); with fO2 from fluid saturation (O opened), at EMOG,
+#     where its root search starts; else at the iron-only root
+function _R_stage(p::Point, pc, s::Settings, cs, rec::SolidRecord, fe, fix::Fix)
+    if fO2_fixed(fix)
+        f  = convert(float_type(p.P, p.Oex, pc.lnK[1], fix.logfO2), fix.logfO2)
+        Rn = solid_R(rec.scan, SolidIronTerm(p, pc, s, fe), f)
+        return cs.R_consistent && abs(Rn - cs.Rsol) > cs.R_tol ? Rn : oftype(Rn, cs.Rsol)
+    elseif opened_budget(fix) === :O
+        return solid_R(rec.scan, SolidIronTerm(p, pc, s, fe), pc.logfO2_EMOG)
+    end
+    return _R_guess(p, pc, s, rec, fe)
+end
+
+# --- Solid Fe³⁺/ΣFe at the iron-only root
 _R_guess(p::Point, pc, s::Settings, rec::SolidRecord, fe) =
     (si = SolidIronTerm(p, pc, s, fe); solid_R(rec.scan, si, iron_root(p, pc, s, si, MeltIronTerm(p, pc, s))))
 
@@ -132,17 +153,32 @@ _R_guess(p::Point, pc, s::Settings, rec::SolidRecord, fe) =
 # Kernel side (generic: runs in the kernel, and on the host in tests)
 # ======================================================================================================
 
-# --- Slot k: its curves as views of the batch rows, terms, warm-form solve (a NOT_SOLVED seed starts cold), the
-#     solubility at the solid's Fe³⁺/ΣFe at the root from the slot's table. Always the plain profile tag
-#     GPUDevice(): one compiled lean tree for every backend and seed
-@inline function _slot_solve(k, pts, pcs, s, seedr, seedi, W, Fv, M, wfl, qfm, emog, LA, LC, nw, Rax, RC, CT)
+# --- Slot k: its curves as views of the batch rows, terms with the slot's Fix (fix: one per slot; nothing: closed),
+#     warm-form solve (a NOT_SOLVED seed starts cold) or, at an imposed fO2, one inner solve; the solubility at the
+#     solid's Fe³⁺/ΣFe at the root from the slot's table. Always the plain profile tag GPUDevice(): one compiled lean
+#     tree for every backend and seed, one per set of Fix modes
+@inline function _slot_solve(k, pts, pcs, s, seedr, seedi, W, Fv, M, wfl, qfm, emog, LA, LC, nw, Rax, RC, CT,
+                             fix = nothing)
     p, pc = pts[k], pcs[k]
     fe = SolidFeCurve(view(W, k, :), view(Fv, k, :), view(M, k, :), wfl[k], qfm[k], emog[k])
     m  = Int(nw[k])
     wc = SolidWaterCurve(view(LA, k, 1:m), view(LC, k, 1:m))
-    tm = point_terms(p, pc, s, fe, wc)
-    o  = solve_fO2(p, pc, s, tm, GPUDevice(), (result = seedr[k], inner = seedi[k]))
+    fx = _slot_fix(fix, k)
+    tm = _point_terms(p, pc, s, fe, wc, fx)                     # checked on the host (_stage!)
+    o  = _slot_root(p, pc, s, tm, fx, (result = seedr[k], inner = seedi[k]))
     return _csat_lookup(o.result, Rax, fe.w, tm.iron_solid, RC, view(CT, k, :)), o.inner
+end
+
+@inline _slot_fix(::Nothing, _) = Fix()
+@inline _slot_fix(fix::AbstractVector{<:Fix}, k) = fix[k]
+
+# --- The slot's root (the branch is on the Fix type: compile-time)
+@inline function _slot_root(p::Point, pc, s::Settings, tm, fx::Fix, seed)
+    if fO2_fixed(fx)
+        f = convert(float_type(p.P, p.Oex, pc.lnK[1], fx.logfO2), fx.logfO2)
+        return _at_fO2(p, pc, s, tm, f, GPUDevice())
+    end
+    return solve_fO2(p, pc, s, tm, GPUDevice(), seed)
 end
 
 # --- Result with the solubility at the solid's Fe³⁺/ΣFe at the root, from the slot's table (Rax: Fe scan nodes,
@@ -189,9 +225,9 @@ function _slot_chunks!(f::G, ws, n, next, ch) where {G}
 end
 
 # --- Host stage of slot k (point i); a throw marks the point unsolved and is recorded
-function _stage_slot!(b::GPUBatch, k, ws, i, out, state, pts, src, s, errs, nodes)
+function _stage_slot!(b::GPUBatch, k, ws, i, out, state, pts, src, s, errs, nodes, fix = Fix())
     try
-        _stage!(b, k, ws, i, pts[i], src, s, state === nothing ? nothing : state[i], nodes)
+        _stage!(b, k, ws, i, pts[i], src, s, state === nothing ? nothing : state[i], nodes, _fix_at(fix, i))
     catch err
         err isa InterruptException && rethrow()
         b.ok[k] = false

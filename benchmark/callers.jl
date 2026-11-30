@@ -5,7 +5,9 @@
 #     julia --project=benchmark -t auto benchmark/callers.jl
 # The `# Measured:` line under each header gives the median and mean time of one call and the throughput it implies
 # (Apple M2 Ultra, 16 performance + 8 efficiency cores, Julia 1.13.4, TableSource(:default), Float64; bulk blocks:
-# 20 000 random points from 0.5 to 125 GPa; measured 2026-11-30). GPU blocks (section D) use CUDA and are measured on the CUDA machine.
+# 20 000 random points from 0.5 to 125 GPa; measured 2026-11-30). GPU blocks (section D): NVIDIA RTX 4070 SUPER (12 GB,
+# CUDA 6.5.1) with an AMD Ryzen 7 9800X3D host (8 cores, 16 threads), Windows 11, Julia 1.13.4, TableSource(:default),
+# 100 000 points, measured 2026-11-30.
 #
 #   A. One point, one thread                        B. Bulk, one thread (ntasks = 1)
 #      A1 closed system, cold                          B1 closed system, cold
@@ -322,19 +324,23 @@ println("C3 bulk $(Threads.nthreads()) threads, imposed fO2: median $(round(medi
 
 
 # ╔════════════════════════════════════════════════════════════════════════════════════════════════════════════╗
-# ║  D. GPU (CUDA). Closed system only (Fix is CPU-only for now); TableSource only. Curves are built on the     ║
-# ║     host threads, points solved in batches on the device, DEFERRED points re-solved on the CPU.             ║
-# ║     Setup on the CUDA machine (once):  julia --project=benchmark -e 'using Pkg; Pkg.add("CUDA")'            ║
-# ║     The D blocks run only with EMBLEM_GPU=1 in the environment, all host threads:                         ║
-# ║       bash:        EMBLEM_GPU=1 julia --project=benchmark -t auto benchmark/callers.jl                    ║
-# ║       PowerShell:  $env:EMBLEM_GPU=1; julia --project=benchmark -t auto benchmark/callers.jl              ║
-# ║     (or set ENV["EMBLEM_GPU"] = "1" and paste a D block alone)                                            ║
+# ║  D. GPU (CUDA). Closed system here (`fix` works too: one kernel per set of Fix modes); TableSource only.   ║
+# ║     Curves are built on the host threads, points solved in batches on the device, DEFERRED points          ║
+# ║     re-solved on the CPU.                                                                                  ║
+# ║     Setup on the CUDA machine (once):  julia --project=benchmark -e 'using Pkg; Pkg.add("CUDA")'           ║
+# ║     (Julia 1.13: CUDA and MAGEMin_C 2.4 conflict, so use a separate env with Emblem (dev), CUDA,           ║
+# ║     BenchmarkTools and Statistics, and run the D blocks from it)                                           ║
+# ║     The D blocks run only with EMBLEM_GPU=1 in the environment, all host threads:                          ║
+# ║       bash:        EMBLEM_GPU=1 julia --project=benchmark -t auto benchmark/callers.jl                     ║
+# ║       PowerShell:  $env:EMBLEM_GPU=1; julia --project=benchmark -t auto benchmark/callers.jl               ║
+# ║     (or set ENV["EMBLEM_GPU"] = "1" and paste a D block alone)                                             ║
 # ╚════════════════════════════════════════════════════════════════════════════════════════════════════════════╝
 
 # ╔════════════════════════════════════════════════════════════════════════════════════════════════════════════╗
 # ║  D1. BULK, GPU (CUDA), Float32 kernels, cold                                                               ║
 # ╚════════════════════════════════════════════════════════════════════════════════════════════════════════════╝
-# Measured: to be measured on the CUDA machine (median __ s per 100 000 points -> __ points/s)
+# Measured (RTX 4070 SUPER, 16 host threads): median 0.390 s, mean 0.396 s per 100 000 points -> 3.90 µs/point,
+#   256 000 points/s (CPU, 16 threads, same points: 0.539 s, 185 000 points/s)
 if get(ENV, "EMBLEM_GPU", "0") == "1"
     using CUDA                                                # loads EMBLEM's GPU extension
 end
@@ -363,7 +369,8 @@ end
 # ╔════════════════════════════════════════════════════════════════════════════════════════════════════════════╗
 # ║  D2. BULK, GPU (CUDA), Float32 kernels, seeded (time stepping)                                             ║
 # ╚════════════════════════════════════════════════════════════════════════════════════════════════════════════╝
-# Measured: to be measured on the CUDA machine (median __ s per 100 000 points -> __ points/s)
+# Measured (RTX 4070 SUPER, 16 host threads): median 0.293 s, mean 0.292 s per 100 000 points -> 2.93 µs/point,
+#   342 000 points/s
 if get(ENV, "EMBLEM_GPU", "0") == "1"
     using CUDA
 end
@@ -395,7 +402,8 @@ end
 # ╔════════════════════════════════════════════════════════════════════════════════════════════════════════════╗
 # ║  D3. BULK, GPU (CUDA), Float64 kernels, cold (CUDA has Float64; slower on consumer cards)                  ║
 # ╚════════════════════════════════════════════════════════════════════════════════════════════════════════════╝
-# Measured: to be measured on the CUDA machine (median __ s per 100 000 points -> __ points/s)
+# Measured (RTX 4070 SUPER, 16 host threads): median 1.033 s, mean 1.045 s per 100 000 points -> 10.33 µs/point,
+#   96 800 points/s
 if get(ENV, "EMBLEM_GPU", "0") == "1"
     using CUDA
 end
