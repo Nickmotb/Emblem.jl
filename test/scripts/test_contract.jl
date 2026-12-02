@@ -70,6 +70,10 @@ end
             # Imposed fO2: the same path without the outer root
             contract(p -> _solve_at_fO2(ws, p, src, s, -8.0, CPUDevice()).result, pts[2])
             contract(p -> solve_at_fO2(p, src, s, -8.0).result, pts[3]; alloc = false)
+            # ... seeded from a previous solve of the point (curves at its R, inner state warm)
+            pf = PointState(_solve_at_fO2(ws, pts[2], src, s, -8.0, CPUDevice()))
+            contract((p, q, fx) -> _solve_point(ws, p, src, s, CPUDevice(), q; fix = fx).result, moved[2], pf,
+                     Fix(fO2 = -8.1))
             # Open-system constraints (Fix): imposed a_C + fH2 with the outer root; fO2 from fluid saturation
             shallow = first(q for q in first(synthetic_points(40)) if q.P < s.fluid_Pmax)  # fH2 only below it
             for fx in (Fix(aC = :saturated, fH2 = 100.0), Fix(aC = :saturated, fH2 = 100.0, n = 1e-4, open = :O))

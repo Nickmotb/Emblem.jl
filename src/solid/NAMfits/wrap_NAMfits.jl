@@ -13,6 +13,18 @@ _nam_kGPa(n) = (x, p) -> [p[1] * fh2o_ps94(x[i, 1], x[i, 2])^n * exp(-(p[2] + p[
 _nam_kPa(n)  = (x, p) -> [p[1] * fh2o_ps94(x[i, 1], x[i, 2])^n * exp(-(p[2] + 1e9p[3] * x[i, 1]) / (R_GAS * x[i, 2])) for i in axes(x, 1)]
 _nam_box(P, T) = (extrema(P), extrema(T))
 
+# --- Keppler form C = A f^n exp(-(ΔH + ΔV P)/RT) with n and ΔH fixed, fitted in ln C with each study weighted equally:
+#     ln C − n ln f + ΔH/RT = ln A + ΔV x, x = −P/RT: a weighted straight line, solved in closed form.
+#     P [GPa], T [K], C in the returned units; ΔV in J mol⁻¹ GPa⁻¹ (_nam_fit)
+function _nam_logfit(P, T, C, study; n, ΔH)
+    v = [1 / count(==(s), study) for s in study]                      # weights sum to 1 per study
+    y = @. log(C) - n * log(fh2o_ps94(P, T)) + ΔH / (R_GAS * T)
+    x = @. -P / (R_GAS * T)
+    S0, Sx, Sy = sum(v), sum(v .* x), sum(v .* y)
+    ΔV = (S0 * sum(v .* x .* y) - Sx * Sy) / (S0 * sum(v .* x .^ 2) - Sx^2)
+    return (p = SVector{3}(exp((Sy - ΔV * Sx) / S0), ΔH, ΔV), box = _nam_box(P, T))
+end
+
 function nam_fits()
     # wadsleyite (Dong; Litasov), wt%
     Pw = [14.5, 15.2, 15.2, 15.5, 16, 16, 17, 18.5, 19, 19, 20, 20, 20, 14.0, 14.0, 14.0, 15.0, 15.5, 16.0, 18.5, 20.0, 20.0]
@@ -27,12 +39,28 @@ function nam_fits()
     Ph = [8.0, 10, 10.2, 11.6, 13.4, 13.4]; Th = [1300.0, 1100, 1400, 1400, 1300, 1400] .+ T_ZERO_C
     Wh = [0.12, 0.10, 0.19, 0.16, 0.49, 0.35] .* 1e4
     hpx = (p = lm_fit(_nam_kPa(0.5), [Ph Th], Wh, [1e-2, -1e2, 1e-9]), box = _nam_box(Ph, Th))
-    # CaCl2-type stishovite, wt% (a ones(3) start lands in a negative-A minimum)
+    # pyrope, ppm (Bell et al. 1995 IR calibration), H2O-saturated (fluid or hydrous melt), Ni-NiO or unbuffered;
+    # n 1/2 (Lu & Keppler 1997), ΔH 2580 J/mol kept from the previous law (the data span 1000-1200 °C, too narrow to fit
+    # it); ΔV and A fitted, studies weighted equally:
+    #   Lu & Keppler 1997 Table 2 (Dora Maira, qz + ky; not the 800 °C, preannealed, 4 h or Fe-FeO runs);
+    #   Withers et al. 1998 Table 1 (synthetic, + coesite; not the runs below detection at >= 7 GPa);
+    #   Mookherjee & Karato 2010 Table 1 (not K670, K689: olivine-undersaturated; not K659: Fe-FeO);
+    #   Chen et al. 2025 Table 1 (<= 10 GPa)
+    Pg = [1.5, 2.0, 2.0, 2.5, 2.5, 3.0, 5.0, 7.5, 10.0,  2.0, 2.5, 3.0, 3.0, 3.5, 4.0, 6.0,
+          6.0, 6.0, 7.0, 8.0, 9.0,  5.0, 7.0, 10.0]
+    Tg = [1273.15, 1273.15, 1473.15, 1273.15, 1273.15, 1273.15, 1273.15, 1273.15, 1273.15,  fill(1273.15, 7)...,
+          1373.0, 1373.0, 1373.0, 1373.0, 1473.0,  1273.0, 1273.0, 1273.0]
+    Wg = [73.5, 95.7, 83.9, 99.7, 99.6, 100.0, 122.5, 154.4, 198.9,  140.0, 540.0, 550.0, 430.0, 640.0, 1010.0, 960.0,
+          578.0, 863.0, 1017.0, 1024.0, 778.0,  323.0, 486.0, 1622.0]
+    Sg = [fill(1, 9); fill(2, 7); fill(3, 5); fill(4, 3)]
+    grt = _nam_logfit(Pg, Tg, 1e-4Wg, Sg; n = 0.5, ΔH = 2580.0)
+    # CaCl2-type stishovite, wt%: Tsutsumi et al. 2024 Table 1, runs 1-11 (SIMS; run 9 is the CaCl2-type SiO2, 1.40, not
+    # the coexisting SiO2-AlOOH, 3.38). A ones(3) start lands in a negative-A minimum
     Tc = [2900.0, 2950, 3000, 3050, 3250, 3300, 3350, 3400, 3400, 3450, 3500]
     Pc = [25.0, 42.0, 41.0, 29, 58.0, 31.0, 51.0, 42.0, 59.0, 50.0, 100]
-    Wc = [0.51, 0.79, 1.27, 0.82, 3.38, 0.76, 1.18, 1.51, 1.85, 1.13, 2.58]
+    Wc = [0.51, 0.79, 1.27, 0.82, 1.40, 0.76, 1.18, 1.51, 1.85, 1.13, 2.58]
     cacl = (p = lm_fit(_nam_kGPa(0.5), [Pc Tc], Wc, [1e-2, 1e4, 3e3]), box = _nam_box(Pc, Tc))
-    # alpha-PbO2 silica (seifertite), wt%
+    # alpha-PbO2 silica (seifertite), wt%: Tsutsumi et al. 2024 Table 1, runs 15, 18, 19, 14, 16
     Ta = [3650.0, 3800.0, 3850.0, 3850.0, 4100.0]; Pa = [143.0, 144.0, 141.0, 128.0, 142.0]
     Wa = [1.99, 1.97, 1.84, 1.94, 1.74]
     apbo = (p = lm_fit(_nam_kGPa(0.5), [Pa Ta], Wa, [1e-6, -1e4, 1e3]), box = _nam_box(Pa, Ta))
@@ -50,7 +78,7 @@ function nam_fits()
     p0  = [1e-6, 1e-6, 1e-6, 1e-2, 1e-5, 1e-2]
     ppv = (al = lm_fit(dmod, [Pal Tal], Dal, p0), noal = lm_fit(dmod, [Pno Tno], Dno, p0))
     sv(f) = (p = SVector{3}(f.p), box = f.box)
-    return (wa = sv(wa), ri = sv(ri), hpx = sv(hpx), cacl = sv(cacl), apbo = sv(apbo),
+    return (wa = sv(wa), ri = sv(ri), hpx = sv(hpx), cacl = sv(cacl), apbo = sv(apbo), grt = grt,
             ppv = (al = SVector{6}(ppv.al), noal = SVector{6}(ppv.noal)))
 end
 

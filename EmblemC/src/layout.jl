@@ -1,0 +1,62 @@
+# The C boundary's data layout: the single source for the library, the generated C header and the Fortran module.
+# Per cell, all Float64 (C double, Fortran real(c_double)); column-major in Fortran: in(NIN, n), out(NOUT, n),
+# state(NSTATE, n).
+# ======================================================================================================
+
+# --- Input per cell: budgets as mass fractions of the cell; solid and melt as basalt fractions of the harzburgite-basalt line
+const INPUT_NAMES = (:P,        # pressure [GPa]
+                     :T,        # temperature [K]
+                     :phi,      # melt mass fraction [-]
+                     :Oex,      # excess oxygen [-], signed
+                     :C,        # carbon [-]
+                     :H,        # hydrogen as H2O [-]
+                     :x_solid,  # basalt fraction of the solid [-], 0..1
+                     :x_melt)   # basalt fraction of the melt [-], 0..1
+
+# --- Output per cell: the Result fields after status and iters (fractions of the cell mass, Csat in wt%), the
+#     extras below, then the cell's Oex (the input for closed solves, the implied budget for imposed-fO2 solves)
+const CORE_NAMES  = (:logfO2, :O_solid, :O_melt, :O_meltCO2, :O_carbonate, :O_fluid, :O_meltH2,
+                     :C_graphite, :C_carbonate, :C_melt, :C_fluid,
+                     :H_solid, :H_melt, :H_meltH2, :H_fluid,
+                     :Csat_solid, :Csat_melt)
+const EXTRA_NAMES = (:FeR_solid, :FeR_melt, :metal_wt, :dFMQ, :dIW, :n_fluid,
+                     :X_CH4, :X_H2O, :X_CO2, :X_H2, :X_CO, :X_O2, :X_C2H6, :V_fluid,
+                     :aH2O, :fH2, :S_H2O_melt, :S_OH_melt,
+                     :has_fluid, :graphite, :carbonate, :redox_regime, :carbon_regime, :out_of_grid,
+                     :solve_us)   # wall time spent on the cell [µs]: its predicted cost at the next step
+const OUTPUT_NAMES = (CORE_NAMES..., EXTRA_NAMES..., :Oex)
+
+const NIN    = length(INPUT_NAMES)
+const NOUT   = length(OUTPUT_NAMES)
+const NEXTRA = length(EXTRA_NAMES)
+
+# --- fO2 frame of the imposed-fO2 solve
+const FRAME_ABS  = Cint(0)            # absolute log10 fO2
+const FRAME_DFMQ = Cint(1)            # log10 fO2 − FMQ (EMBLEM's FMQ)
+const FRAME_DIW  = Cint(2)            # log10 fO2 − IW (SLB)
+
+# --- Device modes and device ids
+const DEVICE_AUTO = Cint(0)
+const DEVICE_CPU  = Cint(1)
+const DEVICE_GPU  = Cint(2)
+
+# --- Return codes of the entry points
+const OK              = Cint(0)
+const ERR_NOT_READY   = Cint(1)       # emblem_init not called (or failed)
+const ERR_INIT        = Cint(2)       # tables could not be loaded
+const ERR_ARGUMENT    = Cint(3)       # bad argument (n < 0, null pointer, unknown frame or mode)
+const ERR_NO_GPU      = Cint(4)       # GPU required but unavailable (or a CPU-only build)
+const ERR_INTERNAL    = Cint(5)       # an unexpected exception in the call
+const CELL_ERROR      = Cint(255)
+
+# --- emblem_last_timing / emblem_device_info vectors
+const TIMING_NAMES = (:wall_s, :busy_max_s, :busy_min_s, :n_seeded, :n_cold, :n_retry, :mean_iters, :device)
+const DEVICE_NAMES = (:device, :reason, :nthreads, :gpu_mem_gb, :n_star, :cpu_rate, :gpu_rate)
+const NTIMING = length(TIMING_NAMES)
+const NDEVICE = length(DEVICE_NAMES)
+
+# --- Reasons for the device choice (emblem_device_info)
+const REASON_REQUESTED  = 0.0         # the mode asked for it
+const REASON_NO_GPU_LIB = 1.0         # CPU-only build
+const REASON_NO_DEVICE  = 2.0         # GPU library but no functional device
+const REASON_CALIBRATED = 3.0         # auto: CPU for n < n*, GPU at n ≥ n*

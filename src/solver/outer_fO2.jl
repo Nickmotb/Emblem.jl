@@ -180,6 +180,12 @@ function _outer_tols(p::Point, s::Settings, si, mi, ::Type{T}) where {T}
     return atol, tol_for(1e-14, T, 4), convert(T, s.logfO2_lo), convert(T, s.logfO2_hi), convert(T, s.outer_step)
 end
 
+# --- Carbon too small for the outer O balance to resolve (its largest O demand, 2 O per C, under atol) --> solved as C = 0
+@inline function carbon_negligible(p::Point, s::Settings, si, mi, ::Type{T}) where {T}
+    atol = first(_outer_tols(p, s, si, mi, T))
+    return 2convert(T, ATOMIC_MASS.O) / convert(T, ATOMIC_MASS.C) * convert(T, p.C) <= atol
+end
+
 # --- log10 fO2 at which the iron terms alone hold the budget (EMOG where they cannot): the cold start's point
 function iron_root(p::Point, pc::PointConstants, s::Settings, si, mi)
     T = float_type(p.P, p.Oex, pc.lnK[1])

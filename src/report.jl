@@ -136,7 +136,8 @@ const _STATUS_TEXT = Dict(
     DEFERRED        => "handed back by the GPU profile: re-solve on the CPU",
     OVER_BUDGET     => "Oex above what all hosts hold at the upper fO2 bound: state at that bound",
     UNDER_BUDGET    => "Oex below what all hosts hold at the lower fO2 bound: state at that bound",
-    C_UNDERSATURATED => "saturated a_C imposed, but melt and fluid hold more carbon than the budget C")
+    C_UNDERSATURATED => "saturated a_C imposed, but melt and fluid hold more carbon than the budget C",
+    INVALID_INPUT   => "input rejected (non-finite, P < 0, T ≤ 0, phi outside [0, 1], C or H < 0): not solved")
 
 function _report_head(io, p, r, inner, fix = nothing, o = nothing)
     _rule(io, '═')

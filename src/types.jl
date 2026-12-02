@@ -171,6 +171,18 @@ struct Point{F<:Real}
              melt::Composition{F}) where {F<:Real} = new{F}(P, T, phi, Oex, C, H, solid, melt)
 end
 
+# --- The checks of the Point constructor without throwing: (true, point) or (false, a placeholder point). For callers
+#     that must not throw per point (the C boundary); same rules as Point{F}(P, T, phi, Oex, C, H, solid, melt)
+@inline function checked_point(P::F, T::F, phi::F, Oex::F, C::F, H::F, solid::Composition{F},
+                               melt::Composition{F}) where {F<:Real}
+    ok = isfinite(P) & isfinite(T) & isfinite(phi) & isfinite(Oex) & isfinite(C) & isfinite(H) &
+         (P >= 0) & (T > 0) & (0 <= phi <= 1) & (C >= 0) & (H >= 0)
+    z, o = zero(F), one(F)
+    # renormalised as the constructor does
+    return ok ? (true, Point{F}(Val(:unchecked), P, T, phi, Oex, C, H, Composition{F}(solid.w), Composition{F}(melt.w))) :
+                (false, Point{F}(Val(:unchecked), o, o, z, z, z, z, solid, melt))
+end
+
 # --- Input type promotion (set → float → dual)
 function Point(; P, T, phi, Oex, C, H, solid::Composition, melt::Composition)
     F = promote_type(typeof(P), typeof(T), typeof(phi), typeof(Oex), typeof(C), typeof(H),
@@ -337,8 +349,9 @@ GPUDevice(backend; devices = nothing, precision::Type{<:AbstractFloat} = Float32
 
 # --- Solution status (DEFERRED: handed back by the GPU profile, re-solve on the CPU;
 #     OVER/UNDER_BUDGET: Oex beyond what all hosts hold at the upper/lower fO2 bound, state at that bound;
-#     C_UNDERSATURATED: a saturated a_C fixed (Fix) but melt and fluid hold more carbon than p.C)
-@enum Status::UInt8 NOT_SOLVED CONVERGED BRACKET_FAILED MAXITER_REACHED CLOSURE_FAILED DEFERRED OVER_BUDGET UNDER_BUDGET C_UNDERSATURATED
+#     C_UNDERSATURATED: a saturated a_C fixed (Fix) but melt and fluid hold more carbon than p.C;
+#     INVALID_INPUT: rejected by checked_point, not solved (C boundary))
+@enum Status::UInt8 NOT_SOLVED CONVERGED BRACKET_FAILED MAXITER_REACHED CLOSURE_FAILED DEFERRED OVER_BUDGET UNDER_BUDGET C_UNDERSATURATED INVALID_INPUT
 
 # --- Solver output
 struct Result{F<:Real,E<:Tuple}

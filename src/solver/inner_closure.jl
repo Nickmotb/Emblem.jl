@@ -90,7 +90,8 @@ function InnerTrial(p::Point, pc::PointConstants, s::Settings, tm, f)
     NC   = convert(F, p.C) / convert(F, ATOMIC_MASS.C)
     NH   = 2convert(F, p.H) / convert(F, SPECIES_MASS.H2O)
     fixC, fixH, fixn = aC_fixed(fix), fH2_fixed(fix), n_fixed(fix)
-    hasC, hasH = NC > 0 || fixC, NH > 0 || fixH
+    hasC = (NC > 0 && !carbon_negligible(p, s, tm.iron_solid, tm.iron_melt, F)) || fixC
+    hasH = NH > 0 || fixH
     deep = p.P > s.fluid_Pmax
     a    = SVector{N_SPECIES,F}(ntuple(i -> pc.lnK[i] + convert(F, NU_O2[i]) * ln10 * fF - lnP, Val(N_SPECIES)))
     on   = ntuple(i -> s.species[i] && (hasC || NU_C[i] == 0) && (hasH || NU_H2[i] == 0), Val(N_SPECIES))
@@ -593,6 +594,7 @@ function _fallback(tr::InnerTrial{F}, tm, s::Settings, tol, ptol) where {F}
     z   = _fb_fixed(tr, tm, lnφ, tol)
     ok  = tr.deep
     it  = 1
+    pol = false                                                # coupled polish tried
     while !tr.deep && it < FALLBACK_PHI_PASSES
         it += 1
         new = _refresh(tr, z, lnφ).lnφ
@@ -601,6 +603,13 @@ function _fallback(tr::InnerTrial{F}, tm, s::Settings, tol, ptol) where {F}
         lnφ = new
         z   = _fb_fixed(tr, tm, lnφ, tol)
         dφ <= ptol && (ok = true; break)
+        # Fluid closures hold at this φ: the coupled Newton finishes φ from here (the damped passes contract ~0.6x,
+        # too slow near a graphite-saturation edge with a trace fluid); once, the passes go on if it fails
+        if !pol && isfinite(z[3]) && maximum(abs, _Res3(tr, tm, lnφ, true)(z)) <= 10tol
+            pol = true
+            c   = _coupled(tr, tm, z, lnφ, tr.lo, tr.hi, s, tol, ptol)
+            c.state == _CONVERGED && return (z = c.z, lnφ = c.lnφ, it = it + c.it, state = c.state)
+        end
     end
     # Illinois returns a bracket end without a sign change: converged only if the closures actually hold
     fl = isfinite(z[3])
@@ -827,7 +836,7 @@ function volatile_partition(tr::InnerTrial{F}, tm, r::InnerResult) where {F}
     mC  = convert(F, ATOMIC_MASS.C)
     mH  = convert(F, SPECIES_MASS.H2O) / 2                              # g H2O-eq per mol H
     sc  = _solid_carbon(tr, tm, r)
-    Cs  = tr.hasC ? sc.solid + Z : Z
+    Cs  = tr.hasC ? sc.solid + Z : tr.NC + Z                          # negligible carbon: O-free, as graphite
     Ccb = tr.hasC ? sc.carbonate + Z : Z
     la  = !tr.hasH ? Z : tr.deep ? (primal(r.y) > 0 ? zero(r.y) : r.y) + Z : ln_aw(tm.water, r.y, f) + Z
     return (C_graphite  = mC * (Cs - Ccb),

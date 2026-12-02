@@ -33,7 +33,7 @@ include("bulk/wrap_bulk.jl")
 export solve_point, solve_at_fO2, solve_points, solve_points!, PointState, outputs, report, Point, Composition, Settings, LiveSource,
        TableSource, CurveSettings, CPUDevice, GPUDevice, Fix,
        Status, NOT_SOLVED, CONVERGED, BRACKET_FAILED, MAXITER_REACHED, CLOSURE_FAILED, DEFERRED, OVER_BUDGET,
-       UNDER_BUDGET, C_UNDERSATURATED
+       UNDER_BUDGET, C_UNDERSATURATED, INVALID_INPUT
 
 # === Precompile workload (last: everything above defined)
 include("precompile.jl")

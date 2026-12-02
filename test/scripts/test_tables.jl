@@ -82,6 +82,11 @@ using Emblem: table_spec, table_sizes, table_arrays, nodes_sb24, nodes_um, grid_
                 @test a.result.status == CONVERGED && b.result.status == CONVERGED
                 @test isapprox(a.result.logfO2, b.result.logfO2; atol = 1e-8)
             end
+            # Below the lowest grid T of its sector: solved at that edge, flagged out of grid
+            src = TableSource(ts); Tl = sp.sectors[1][3]
+            pl(T) = Point(P = 0.3, T = T, phi = 0.0, Oex = 1e-4, C = 1e-3, H = 5e-2, solid = harz, melt = bas)
+            c, e = solve_point(pl(Tl - 130), src, Settings(), CPUDevice()), solve_point(pl(Tl), src, Settings(), CPUDevice())
+            @test c.out_of_grid && c.point.T == Tl && c.result.logfO2 == e.result.logfO2
             return nothing
         end
         load_and_interpolate()

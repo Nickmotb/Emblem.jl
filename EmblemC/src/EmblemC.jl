@@ -1,0 +1,326 @@
+# EmblemC: EMBLEM's C boundary, compiled into a shared library (PackageCompiler) for StagYY.
+# Init once per rank (tables, one workspace per thread), then batched or single-cell solves on caller-owned arrays.
+# No exception crosses the boundary: entry points return a code, cells a status.
+# ======================================================================================================
+module EmblemC
+
+using Emblem
+using Emblem: Point, Settings, TableSource, Workspace, PointState, Result, Fix, CPUDevice, CONVERGED, INVALID_INPUT,
+              select_outputs, workspace, table_solid, checked_point, settings, logfO2_FMQ, logfO2_IW, GPA_TO_BAR,
+              _solve_point, _solve_at_fO2, _with_fO2, _record, _fe_curve
+
+include("layout.jl")
+
+
+# Types and context
+# ======================================================================================================
+
+const SETTINGS = Settings(extras = select_outputs(EXTRA_NAMES...))
+const RES_T    = typeof(Result{Float64}(SETTINGS))
+const STATE_T  = typeof(PointState{Float64}(SETTINGS))
+const NSTATE   = cld(sizeof(STATE_T), sizeof(Float64))
+const NCORE    = length(CORE_NAMES)
+const CHUNK    = 64                           # cells per task chunk (upper bound) and serial threshold
+const OUT_US   = NCORE + findfirst(==(:solve_us), EXTRA_NAMES)   # output row of the cell's wall time
+
+@assert isbitstype(STATE_T)
+@assert fieldnames(RES_T)[3:2+NCORE] == CORE_NAMES
+
+mutable struct Context
+    src::TableSource
+    ws::Vector{Workspace}                     # one per thread
+    device::Cint
+    reason::Float64
+    n_star::Float64                           # auto: GPU from this batch size on (Inf: never)
+    cpu_rate::Float64
+    gpu_rate::Float64
+    gpu_mem::Float64
+    timing::Vector{Float64}                   # last bulk call (TIMING_NAMES)
+    stats::Vector{NTuple{5,Float64}}          # per task: busy [s], seeded, cold, retries, iterations
+end
+
+const CTX   = Ref{Context}()
+const READY = Ref(false)
+_ready() = READY[]
+_null(ps::Ptr...) = any(p -> p == C_NULL, ps)
+
+# --- GPU back end, set by a GPU extension (CUDA flavour); nothing in the CPU-only build
+const GPU_HOOK = Ref{Any}(nothing)
+
+
+# Cells
+# ======================================================================================================
+
+@inline _in(inp::Ptr{Float64}, k, j) = unsafe_load(inp, (k - 1) * NIN + j)
+@inline _statep(state::Ptr{Float64}, k) = Ptr{STATE_T}(state + (k - 1) * NSTATE * sizeof(Float64))
+
+# --- Cell k as a Point (basalt fractions -> compositions); false if rejected
+@inline function _point(inp::Ptr{Float64}, k)
+    P, T, phi, Oex, C, H, xs, xm = ntuple(j -> _in(inp, k, j), Val(NIN))
+    okx = isfinite(xs) & isfinite(xm) & (0 <= xs <= 1) & (0 <= xm <= 1)
+    ok, p = checked_point(P, T, phi, Oex, C, H, table_solid(okx ? xs : 0.0), table_solid(okx ? xm : 1.0))
+    return ok & okx, p
+end
+
+@inline function _write!(out::Ptr{Float64}, k, r::RES_T, oex::Float64)
+    b = (k - 1) * NOUT
+    for (j, v) in enumerate(ntuple(i -> getfield(r, i + 2), Val(NCORE)))
+        unsafe_store!(out, v, b + j)
+    end
+    for (j, v) in enumerate(r.extras)
+        unsafe_store!(out, v, b + NCORE + j)
+    end
+    unsafe_store!(out, oex, b + NOUT)
+    return nothing
+end
+
+@inline function _nan!(out::Ptr{Float64}, k)
+    b = (k - 1) * NOUT
+    for j in 1:NOUT
+        unsafe_store!(out, NaN, b + j)
+    end
+    return nothing
+end
+
+# --- EMBLEM's FMQ at the cell: the table QFM of its solid, SLB Gibbs where missing (as outputs' FMQ)
+@inline function _fmq(ws::Workspace, p::Point, src::TableSource)
+    q = _fe_curve(ws, _record(ws, p, src).scan).qfm
+    return isfinite(q) ? q : logfO2_FMQ(p.P * GPA_TO_BAR, p.T)
+end
+
+# --- Closed solve of cell k, seeded from its state when that converged (one cold retry if the seeded solve fails).
+#     Returns (seeded, cold, retry, iterations)
+@inline function _closed!(ws, src, inp, state, seeded::Bool, out, status, k)
+    t0 = time_ns()
+    ok, p = _point(inp, k)
+    if !ok
+        _nan!(out, k); unsafe_store!(status, Cint(INVALID_INPUT), k)
+        return (0, 0, 0, 0)
+    end
+    sp   = _statep(state, k)
+    prev = unsafe_load(sp)
+    warm = seeded && prev.result.status == CONVERGED
+    sol  = warm ? _solve_point(ws, p, src, SETTINGS, CPUDevice(), prev) : _solve_point(ws, p, src, SETTINGS, CPUDevice())
+    retry = warm && sol.result.status != CONVERGED
+    retry && (sol = _solve_point(ws, p, src, SETTINGS, CPUDevice()))
+    unsafe_store!(sp, PointState(sol))
+    _write!(out, k, sol.result, p.Oex)
+    unsafe_store!(out, (time_ns() - t0) / 1e3, (k - 1) * NOUT + OUT_US)   # whole cell, cold retry included
+    unsafe_store!(status, Cint(sol.result.status), k)
+    return (Int(warm), Int(!warm || retry), Int(retry), Int(sol.result.iters))
+end
+
+# --- Imposed-fO2 solve of cell k (frame: absolute, ΔFMQ, ΔIW); the implied Oex goes to the last output
+@inline function _at_fO2!(ws, src, inp, f::Ptr{Float64}, frame::Cint, state, seeded::Bool, out, status, k)
+    t0 = time_ns()
+    ok, p = _point(inp, k)
+    fk = unsafe_load(f, k)
+    if !ok || !isfinite(fk)
+        _nan!(out, k); unsafe_store!(status, Cint(INVALID_INPUT), k)
+        return (0, 0, 0, 0)
+    end
+    lf = frame == FRAME_ABS ? fk : frame == FRAME_DFMQ ? fk + _fmq(ws, p, src) : fk + logfO2_IW(p.P * GPA_TO_BAR, p.T)
+    fix  = _with_fO2(Fix(), lf)
+    sp   = _statep(state, k)
+    prev = unsafe_load(sp)
+    warm = seeded && prev.result.status == CONVERGED
+    sol  = warm ? _solve_at_fO2(ws, p, src, SETTINGS, fix, CPUDevice(), prev) :
+                  _solve_at_fO2(ws, p, src, SETTINGS, fix, CPUDevice())
+    unsafe_store!(sp, PointState(sol))
+    _write!(out, k, sol.result, Float64(sol.Oex))
+    unsafe_store!(out, (time_ns() - t0) / 1e3, (k - 1) * NOUT + OUT_US)
+    unsafe_store!(status, Cint(sol.result.status), k)
+    return (Int(warm), Int(!warm), 0, Int(sol.result.iters))
+end
+
+
+# Thread pool
+# ======================================================================================================
+
+# --- Cells lo..hi of the batch on workspace i, each guarded (a throw marks the cell, the batch goes on)
+function _run!(cell::C, ctx::Context, i::Int, next::Threads.Atomic{Int}, n::Int, ch::Int,
+               out::Ptr{Float64}, status::Ptr{Cint}) where {C}
+    ws = ctx.ws[i]
+    t0 = time_ns(); ns = nc = nr = it = 0
+    while true
+        lo = Threads.atomic_add!(next, ch)
+        lo > n && break
+        for k in lo:min(lo + ch - 1, n)
+            try
+                a, b, c, d = cell(ws, k)
+                ns += a; nc += b; nr += c; it += d
+            catch
+                _nan!(out, k); unsafe_store!(status, CELL_ERROR, k)
+            end
+        end
+    end
+    ctx.stats[i] = ((time_ns() - t0) / 1e9, ns, nc, nr, it)
+    return nothing
+end
+
+function _bulk!(cell::C, ctx::Context, n::Int, out::Ptr{Float64}, status::Ptr{Cint}) where {C}
+    t0 = time_ns()
+    nt = n <= CHUNK ? 1 : min(length(ctx.ws), cld(n, CHUNK))
+    ch = clamp(n ÷ (8nt), 1, CHUNK)
+    next = Threads.Atomic{Int}(1)
+    if nt == 1
+        _run!(cell, ctx, 1, next, n, n, out, status)
+    else
+        tasks = Vector{Task}(undef, nt)
+        for i in 1:nt
+            tasks[i] = Threads.@spawn _run!(cell, ctx, i, next, n, ch, out, status)
+        end
+        foreach(wait, tasks)
+    end
+    busy = (s[1] for s in view(ctx.stats, 1:nt))
+    tot  = reduce((a, b) -> a .+ b, view(ctx.stats, 1:nt))
+    ctx.timing .= ((time_ns() - t0) / 1e9, maximum(busy), minimum(busy), tot[2], tot[3], tot[4],
+                   tot[2] + tot[3] > 0 ? tot[5] / (tot[2] + tot[3]) : 0.0, Float64(DEVICE_CPU))
+    return nothing
+end
+
+
+# Entry points (C ABI)
+# ======================================================================================================
+
+# --- Tables `tag` from `dir`, one workspace per Julia thread, the device (§ device_mode); OK or an error code
+Base.@ccallable function emblem_init(dir::Cstring, tag::Cstring, device_mode::Cint, precision::Cint)::Cint
+    try
+        (dir == C_NULL || tag == C_NULL) && return ERR_ARGUMENT
+        device_mode in (DEVICE_AUTO, DEVICE_CPU, DEVICE_GPU) || return ERR_ARGUMENT
+        src = try
+            TableSource(unsafe_string(tag); dir = unsafe_string(dir))
+        catch
+            return ERR_INIT
+        end
+        nt  = Threads.nthreads()
+        ctx = Context(src, [workspace(src) for _ in 1:nt], DEVICE_CPU, REASON_REQUESTED, Inf, NaN, NaN, NaN,
+                      zeros(NTIMING), fill((0.0, 0.0, 0.0, 0.0, 0.0), nt))
+        if device_mode != DEVICE_CPU
+            if GPU_HOOK[] === nothing
+                device_mode == DEVICE_GPU && return ERR_NO_GPU
+                ctx.reason = REASON_NO_GPU_LIB
+            else
+                code = gpu_setup!(GPU_HOOK[], ctx, device_mode, precision)
+                code == OK || return code
+            end
+        end
+        CTX[] = ctx; READY[] = true
+        return OK
+    catch
+        return ERR_INTERNAL
+    end
+end
+
+# --- Layout sizes: [NIN, NOUT, NSTATE, NEXTRA, NTIMING, NDEVICE]
+Base.@ccallable function emblem_layout(sizes::Ptr{Cint})::Cint
+    sizes == C_NULL && return ERR_ARGUMENT
+    for (j, v) in enumerate((NIN, NOUT, NSTATE, NEXTRA, NTIMING, NDEVICE))
+        unsafe_store!(sizes, Cint(v), j)
+    end
+    return OK
+end
+
+Base.@ccallable function emblem_nthreads()::Cint
+    return _ready() ? Cint(length(CTX[].ws)) : Cint(Threads.nthreads())
+end
+
+# --- Blank states (NOT_SOLVED: the next solve of the cell is cold)
+Base.@ccallable function emblem_reset_state(n::Cint, state::Ptr{Float64})::Cint
+    (n < 0 || (n > 0 && state == C_NULL)) && return ERR_ARGUMENT
+    blank = PointState{Float64}(SETTINGS)
+    for k in 1:n
+        unsafe_store!(_statep(state, k), blank)
+    end
+    return OK
+end
+
+# --- Closed solve of n cells: in(NIN, n), state(NSTATE, n) read and written, out(NOUT, n), status(n)
+Base.@ccallable function emblem_solve_cells(n::Cint, inp::Ptr{Float64}, state::Ptr{Float64}, seeded::Cint,
+                                            out::Ptr{Float64}, status::Ptr{Cint})::Cint
+    _ready() || return ERR_NOT_READY
+    n < 0 && return ERR_ARGUMENT
+    n == 0 && return OK
+    _null(inp, state, out, status) && return ERR_ARGUMENT
+    try
+        ctx = CTX[]; src = ctx.src; sd = seeded != 0
+        cell = (ws, k) -> _closed!(ws, src, inp, state, sd, out, status, k)
+        if ctx.device != DEVICE_CPU && n >= ctx.n_star
+            return gpu_solve!(GPU_HOOK[], ctx, Int(n), inp, state, sd, out, status)
+        end
+        _bulk!(cell, ctx, Int(n), out, status)
+        return OK
+    catch
+        return ERR_INTERNAL
+    end
+end
+
+# --- One cell, serial, on the first workspace (the Darcy sweep's per-parcel call; always CPU)
+Base.@ccallable function emblem_solve_cell(inp::Ptr{Float64}, state::Ptr{Float64}, seeded::Cint, out::Ptr{Float64},
+                                           status::Ptr{Cint})::Cint
+    _ready() || return ERR_NOT_READY
+    _null(inp, state, out, status) && return ERR_ARGUMENT
+    try
+        ctx = CTX[]
+        try
+            _closed!(ctx.ws[1], ctx.src, inp, state, seeded != 0, out, status, 1)
+        catch
+            _nan!(out, 1); unsafe_store!(status, CELL_ERROR, 1)
+        end
+        return OK
+    catch
+        return ERR_INTERNAL
+    end
+end
+
+# --- Imposed-fO2 solve of n cells: fO2(n) in `frame` (FRAME_ABS, FRAME_DFMQ, FRAME_DIW); implied Oex in the last output
+Base.@ccallable function emblem_solve_cells_at_fO2(n::Cint, inp::Ptr{Float64}, fO2::Ptr{Float64}, frame::Cint,
+                                                   state::Ptr{Float64}, seeded::Cint, out::Ptr{Float64},
+                                                   status::Ptr{Cint})::Cint
+    _ready() || return ERR_NOT_READY
+    (n < 0 || !(frame in (FRAME_ABS, FRAME_DFMQ, FRAME_DIW))) && return ERR_ARGUMENT
+    n == 0 && return OK
+    _null(inp, fO2, state, out, status) && return ERR_ARGUMENT
+    try
+        ctx = CTX[]; src = ctx.src; sd = seeded != 0
+        cell = (ws, k) -> _at_fO2!(ws, src, inp, fO2, frame, state, sd, out, status, k)
+        _bulk!(cell, ctx, Int(n), out, status)
+        return OK
+    catch
+        return ERR_INTERNAL
+    end
+end
+
+# --- Last bulk call: TIMING_NAMES
+Base.@ccallable function emblem_last_timing(t::Ptr{Float64})::Cint
+    _ready() || return ERR_NOT_READY
+    t == C_NULL && return ERR_ARGUMENT
+    for (j, v) in enumerate(CTX[].timing)
+        unsafe_store!(t, v, j)
+    end
+    return OK
+end
+
+# --- Device choice: DEVICE_NAMES
+Base.@ccallable function emblem_device_info(info::Ptr{Float64})::Cint
+    _ready() || return ERR_NOT_READY
+    info == C_NULL && return ERR_ARGUMENT
+    c = CTX[]
+    for (j, v) in enumerate((Float64(c.device), c.reason, Float64(length(c.ws)), c.gpu_mem, c.n_star, c.cpu_rate,
+                             c.gpu_rate))
+        unsafe_store!(info, v, j)
+    end
+    return OK
+end
+
+Base.@ccallable function emblem_finalize()::Cint
+    READY[] = false
+    isassigned(CTX) && empty!(CTX[].ws)                    # workspaces released; tables stay mapped until exit
+    return OK
+end
+
+# --- GPU interface, implemented by a GPU extension (methods on its hook type)
+function gpu_setup! end
+function gpu_solve! end
+
+end # module

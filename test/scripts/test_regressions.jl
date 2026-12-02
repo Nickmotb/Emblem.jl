@@ -1,5 +1,5 @@
 using Emblem: point_terms, point_constants, InnerTrial, solve_inner, solve_fO2, Settings, SolidFeCurve, SolidWaterCurve,
-              Composition, Point, SVector, GPUDevice, table_solid, OVER_BUDGET, UNDER_BUDGET
+              Composition, Point, SVector, GPUDevice, table_solid, OVER_BUDGET, UNDER_BUDGET, CONVERGED
 
 # Points that failed before their fixes (kept in CI while test_inner / test_outer run locally only)
 @testset "Regressions" begin
@@ -61,6 +61,35 @@ using Emblem: point_terms, point_constants, InnerTrial, solve_inner, solve_fO2, 
             O  = r.O_solid + r.O_melt + r.O_meltCO2 + r.O_carbonate + r.O_fluid + r.O_meltH2
             @test r.status == st && r.logfO2 == fb && sign(Oex - O) == sign(Oex)
         end
+    end
+
+    # Trace fluid at the graphite-saturation edge (StagYY cell, 0.27 GPa, 775 K, :default water curve): the main
+    # Newton paths fail on the solid-carbon ramp; the fallback closes at fixed φ and the coupled Newton finishes it
+    @testset "Graphite-saturation edge, trace fluid" begin
+        p  = Point(P = 0.2654455, T = 774.7939, phi = 0.0, Oex = 4.2804e-6, C = 1.82778e-7, H = 0.03472918,
+                   solid = table_solid(0.0130187), melt = table_solid(0.0130187))
+        pc = point_constants(1e4 * p.P, p.T)
+        wg = SolidWaterCurve([-6.907755279, -6.44723826, -5.986721242, -5.526204223, -5.065687205, -4.605170186,
+                              -4.144653167, -3.684136149, -3.22361913, -2.763102112, -2.302585093, -1.842068074,
+                              -1.381551056, -0.9210340372, -0.4605170186, 0.0],
+                             [-7.885672726, -7.653228273, -7.420224601, -7.186520818, -5.079601034, -4.004399267,
+                              -3.569901618, -3.252854667, -1.759091816, -1.73532866, -1.718940631, -0.3827989918,
+                              0.2024369355, 0.2647797611, 0.2888732996, 1.368911514])
+        tm = point_terms(p, pc, s, fe, wg)
+        for f in (-23.917, -23.915, -23.91)
+            r = solve_inner(InnerTrial(p, pc, s, tm, f), tm, s)
+            @test r.converged && r.fallback && -0.02 < r.x < 0                # just below graphite saturation
+        end
+    end
+
+    # Carbon dust (StagYY cell, 2 GPa): below what the O balance resolves, solved as C = 0, held as graphite
+    @testset "Negligible carbon" begin
+        q(C) = Point(P = 2.0, T = 1711.7, phi = 0.0, Oex = 8.77e-5, C = C, H = 9.32e-7, solid = harz, melt = basalt)
+        res(p) = (pc = point_constants(1e4 * p.P, p.T); solve_fO2(p, pc, s, point_terms(p, pc, s, fe, wc)).result)
+        r0, rd = res(q(0.0)), res(q(1.26e-44))
+        @test rd.status == r0.status == CONVERGED && rd.logfO2 == r0.logfO2
+        @test rd.C_graphite == 1.26e-44 && rd.C_carbonate == rd.C_melt == rd.C_fluid == 0
+        @test rd.O_solid + rd.O_melt + rd.O_fluid == r0.O_solid + r0.O_melt + r0.O_fluid
     end
 
 end

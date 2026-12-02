@@ -21,7 +21,7 @@ const RUN_GPU  = true          # GPU bulk: needs a backend package (Metal on App
 
 # --- Budgets as mass fractions of the point (H as H2O-equivalent); oxides in OX order
 #     (SiO2 MgO FeO CaO Al2O3 Na2O Cr2O3, normalised on construction)
-p = Point(P     = 5.0,                        # pressure [GPa]
+p = Point(P     = 1.0,                        # pressure [GPa]
           T     = 1600.0,                      # temperature [K]
           phi   = 0.05,                        # melt mass fraction [-]
           Oex   = 1e-4,                        # excess oxygen [-], may be < 0
@@ -101,7 +101,7 @@ end
 # ╚════════════════════════════════════════════════════════════════════════════════════╝
 
 # --- A batch of cells (here: cells along a P-T path, solids along the harzburgite-basalt line)
-n   = 200000
+n   = 49152 # 512 x 96
 pts = [Point(P = 5.0 + 20i / n, T = 1500.0 + 300i / n, phi = isodd(i) ? 0.0 : 0.02, Oex = 2e-4 * cos(i),
              C = 1e-4, H = 5e-3, solid = table_solid(0.3 * (i % 10) / 10), melt = Composition(BASALT)) for i in 1:n]
 

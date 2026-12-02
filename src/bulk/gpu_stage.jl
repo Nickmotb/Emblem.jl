@@ -101,6 +101,7 @@ end
 function _stage!(b::GPUBatch{T,F,RT,FX}, k, ws, i, p::Point, src::TableSource, s::Settings, prev, nodes,
                  fix::Fix = Fix()) where {T,F,RT,FX}
     _check_point_fix(p, s, fix)
+    p, low = _T_floor(p, src)
     cs  = settings(src)
     pc  = point_constants(p.P * GPA_TO_BAR, p.T)
     seeded = !fO2_fixed(fix) && prev !== nothing && prev.result.status == CONVERGED
@@ -110,7 +111,7 @@ function _stage!(b::GPUBatch{T,F,RT,FX}, k, ws, i, p::Point, src::TableSource, s
     R == cs.Rsol || (rec = _refresh(ws, rec, p, R, src))
     wc  = _water_curve(ws, nothing, rec, R, cs)
     length(fe.w) == size(b.W, 2) || throw(DimensionMismatch("Fe curve of $(length(fe.w)) nodes for $(size(b.W, 2)) slots"))
-    b.idx[k], b.R[k], b.oog[k] = i, R, _out_of_grid(src, rec)
+    b.idx[k], b.R[k], b.oog[k] = i, R, _out_of_grid(src, rec) | low
     b.pts[k], b.pcs[k], b.fix[k] = _to(T, p), _to(T, pc), convert(FX, fix)
     for j in eachindex(fe.w)
         b.W[k, j], b.Fv[k, j], b.M[k, j] = fe.w[j], fe.f[j], fe.metal[j]

@@ -23,5 +23,9 @@ DevLog
 # Literature, and the experiment benchmark suite (Literature/Benchmark; only its PDFs are kept, benchmark/AccuracyBenchmark.pdf and benchmark/TimingBenchmark.pdf)
 Literature
 
+# Shared library build output (EmblemC/build/build_library.jl)
+EmblemC/build/libemblem/
+EmblemC/build/smoke/
+
 # Inactive CIs
 .github/workflows-disabled/README.md

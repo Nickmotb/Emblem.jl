@@ -176,7 +176,11 @@ Emblem.refresh(rec::SolidRecord, ::Point, R, ::_FixedSource) = rec
                 v = startswith(string(k), "X_") ? o.X_fluid[getfield(Emblem.SP, Symbol(string(k)[3:end]))] : getfield(o, k)
                 v isa Enum ? Float64(Integer(v)) : Float64(v)
             end
-            @test all(isequal(a, b) || isapprox(a, b; rtol = 1e-12) for (a, b) in zip(x.extras, ref))
+            same = (isequal(a, b) || isapprox(a, b; rtol = 1e-12) for (k, a, b) in zip(Emblem._SELECTABLE, x.extras, ref)
+                    if k !== :solve_us)                               # wall time: run-dependent, checked below
+            @test all(same)
+            us = x.extras[findfirst(==(:solve_us), Emblem._SELECTABLE)]
+            @test isfinite(us) && us > 0 && o.solve_us == sol.solve_us > 0
             # Lean (GPU) profile: same values for the kernel-safe fields
             ks = Emblem.select_outputs(:FeR_solid, :aH2O, :C_fluid, :H_solid, :X_H2O, :carbon_regime)
             g  = solve_point(p, src, Settings(extras = ks), GPUDevice()).result

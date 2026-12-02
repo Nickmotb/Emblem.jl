@@ -23,6 +23,7 @@ struct Outputs{F<:Real,E<:Tuple}
     redox_regime::RedoxRegime       # iron/oxygen sinks
     carbon_regime::CarbonRegime     # solid carbon
     inner_iters::Int32              # inner iterations at the root
+    solve_us::F                     # wall time of the point solve [µs] (NaN in kernels): the cell's cost next step
     # Buffers
     FMQ::F                          # log10 fO2 of FMQ (MAGEMin QFM, SLB Gibbs where unavailable)
     IW::F                           # log10 fO2 of IW (SLB Gibbs)
@@ -167,7 +168,7 @@ function outputs(p::Point, sol, s::Settings = Settings())
     tm = point_terms(p, pc, s, sol.curves.fe, sol.curves.water, get(sol, :fix, Fix()))
     tr = InnerTrial(p, pc, s, tm, res.logfO2)
     c  = (p = p, pc = pc, s = s, tm = tm, tr = tr, r = sol.inner, res = res, iters = sol.inner_iters,
-          oog = get(sol, :out_of_grid, false))
+          oog = get(sol, :out_of_grid, false), us = get(sol, :solve_us, NaN))
     return typeof(_nan_outputs(res))(res, _out_fields(c)...)
 end
 
@@ -191,6 +192,7 @@ end
 _out(::Extra{:redox_regime}, c)  = _state(c).redox
 _out(::Extra{:carbon_regime}, c) = _state(c).carbon
 _out(::Extra{:inner_iters}, c)   = Int32(c.iters)
+_out(::Extra{:solve_us}, c)      = convert(_ftype(c), get(c, :us, NaN))   # set by the point solve once timed
 
 # --- Buffers: FMQ from the curve's MAGEMin QFM, SLB Gibbs where it is missing; IW from SLB Gibbs
 function _out(::Extra{:FMQ}, c)
@@ -207,6 +209,7 @@ _out(::Extra{:dIW}, c)  = c.res.logfO2 - _out(Extra{:IW}(), c)
 @inline _out_lean(::Extra{:dFMQ}, c)    = c.res.logfO2 - _out_lean(Extra{:FMQ}(), c)
 @inline _out_lean(::Extra{:IW}, c)      = convert(_ftype(c), NaN)
 @inline _out_lean(::Extra{:dIW}, c)     = convert(_ftype(c), NaN)
+@inline _out_lean(::Extra{:solve_us}, c) = convert(_ftype(c), NaN)      # no per-point clock in a kernel
 
 # --- Iron redox (TOex rules): metal from MAGEMin's assemblage, net oxygen from the solve
 @inline function _iron(c)

@@ -41,9 +41,11 @@ const BDG_W  = (1e-2, 0.14, 7.5e-3)
     return BDG_W[q] + (BDG_W[q+1] - BDG_W[q]) * (a - BDG_AL[q]) / (BDG_AL[q+1] - BDG_AL[q])
 end
 
-# --- CaCl2-type transition of stishovite (Umemoto 2006 points), P [GPa] against T [K]
-const CACL_T = SVector(563.2, 706.0, 833.9, 945.3, 1055.0, 1141.0, 1212.0, 1282.0, 1347.0, 1400.0, 1476.0, 1544.0, 1652.0, 1894.0)
-const CACL_P = SVector(19.00, 22.80, 26.60, 30.40, 34.20, 38.00, 41.80, 45.60, 49.40, 53.20, 57.00, 60.80, 64.60, 68.40)
+# --- Stishovite → CaCl2-type transition of H2O- and Al-bearing silica, P [GPa] at T [K]: 25 GPa up to 2900 K (Ishii et
+#     al. 2022: hydrous aluminous silica transforms near 25 GPa at 1200-2400 K; Tsutsumi et al. 2024: CaCl2 type down to
+#     25 GPa at 2900 K), then their in situ Clapeyron slope, 76 K/GPa (Ishii et al. 2022)
+const CACL_PB = (P0 = 25.0, T0 = 2900.0, dTdP = 76.0)
+@inline cacl_boundary(T) = CACL_PB.P0 + max(T - CACL_PB.T0, zero(T)) / CACL_PB.dTdP
 
 # --- Keppler form, f [GPa]; A [ppm bar⁻ⁿ], ΔH [J mol⁻¹], ΔV [m³ mol⁻¹] → wt%
 @inline _keppler(f, P, T, A, n, ΔH, ΔV) = 1e-4A * (1e4f)^n * exp(-(ΔH + ΔV * 1e9P) / (R_GAS * T))
@@ -79,17 +81,15 @@ function nam_laws(P, T)
     cpxAl = _keppler(fh2o_ps94(Pk, Tk), Pk, Tk, 0.1134, 0.5, -75381.0, 8.033e-6)
     Pc, Tc = clamp(P, 1e-4, 10.0), clamp(T, 873.0, 973.0)
     jd = _keppler(fh2o_ps94(Pc, Tc), Pc, Tc, 7.144, 0.5, 0.0, 8.019e-6)                       # Bromiley & Keppler 2004
-    Pg, Tg = clamp(P, 0.01, 10.0), clamp(T, 700.0, 1500.0)
-    grt = _keppler(fh2o_ps94(Pg, Tg), Pg, Tg, 0.866, 0.5, 2580.0, 5.71e-6)                     # Lu & Keppler 1997 form
+    grt = _nam_fit(F.grt, P, T, 0.5)                                    # pyrope, Bell-scale studies (NAMfits)
     coe = 1e-4max(-49.0 + 6.0clamp(P, 1e-4, 10.0) + 0.06clamp(T, 800.0, 1073.0), 0.0)
     wa, ri = _nam_fit(F.wa, P, T, 1.0), _nam_fit(F.ri, P, T, 1.0)
     h = F.hpx; Ph, Th = clamp(P, h.box[1]...), clamp(T, h.box[2]...)
     hpx = 1e-4h.p[1] * fh2o_ps94(Ph, Th)^0.5 * exp(-(h.p[2] + 1e9h.p[3] * Ph) / (R_GAS * Th))
-    # stishovite: Chen et al. 2021 below the CaCl2 transition (Umemoto 2006, linear beyond), CaCl2-type fit above
-    k  = clamp(searchsortedlast(CACL_T, T), 1, length(CACL_T) - 1)
-    Pb = CACL_P[k] + (CACL_P[k+1] - CACL_P[k]) * (T - CACL_T[k]) / (CACL_T[k+1] - CACL_T[k])
+    # stishovite: Chen et al. 2024 (Al term left out) below the CaCl2-type transition, CaCl2-type fit at and above it
     Ps, Ts = clamp(P, 0.01, 60.01), clamp(T, 800.0, 1500.0)
-    st = P <= Pb ? 1e-4 * 24.0 * fh2o_ps94(Ps, Ts)^0.5 * exp(-(-3065.0 + 4.29e-6 * 1e9Ps) / (R_GAS * Ts)) : _nam_fit(F.cacl, P, T, 0.5)
+    st = P < cacl_boundary(T) ? 1e-4 * 24.0 * fh2o_ps94(Ps, Ts)^0.5 * exp(-(-3065.0 + 4.29e-6 * 1e9Ps) / (R_GAS * Ts)) :
+                                _nam_fit(F.cacl, P, T, 0.5)
     apbo = _nam_fit(F.apbo, P, T, 0.5)
     # ppv/pv water ratios: the fitted Townsend et al. (2016) D is C_pv/C_ppv, so ppv holds pv/D
     dm(p, Pd, Td) = exp((p[1] + p[2] * Pd - Td * (p[3] + p[4] * Pd + p[5] * Td + p[6])) / Td)

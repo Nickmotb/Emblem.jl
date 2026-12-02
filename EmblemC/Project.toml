@@ -1,0 +1,19 @@
+name = "EmblemC"
+uuid = "5ecc824a-f826-4e18-9961-d25f256b2b5f"
+version = "0.1.0"
+authors = ["Nickolas Moccetti Bardi"]
+
+[deps]
+Emblem = "e49deed7-5017-4b50-b5cc-fd2763974161"
+
+[sources]
+Emblem = {path = ".."}
+
+[compat]
+julia = "1.11"
+
+[extras]
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+
+[targets]
+test = ["Test"]

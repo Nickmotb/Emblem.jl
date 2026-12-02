@@ -86,34 +86,46 @@ end
 _solve_at_fO2(ws, p::Point, src::RecordSource, s::Settings, logfO2::Real, dev::Device) =
     _solve_at_fO2(ws, p, src, s, _with_fO2(Fix(), logfO2), dev)
 
-function _solve_at_fO2(ws, p::Point, src::RecordSource, s::Settings, fix::Fix, dev::Device)
+_solve_at_fO2(ws, p::Point, src::RecordSource, s::Settings, fix::Fix, dev::Device) =
+    _fO2_point(ws, p, src, s, fix, dev, settings(src).Rsol, nothing)
+
+# --- Seeded: curves at the previous solve's Fe³⁺/ΣFe (no refresh when the solid's R at f is within R_tol of it),
+#     inner solve started from its state; cold when the previous solve did not converge
+function _solve_at_fO2(ws, p::Point, src::RecordSource, s::Settings, fix::Fix, dev::Device, prev)
+    prev.result.status == CONVERGED || return _solve_at_fO2(ws, p, src, s, fix, dev)
+    return _fO2_point(ws, p, src, s, fix, dev, prev.R, prev.inner)
+end
+
+function _fO2_point(ws, p::Point, src::RecordSource, s::Settings, fix::Fix, dev::Device, R0, warm)
+    t0  = time_ns()
+    p, low = _T_floor(p, src)
     cs  = settings(src)
     pc  = point_constants(p.P * GPA_TO_BAR, p.T)
     f   = convert(float_type(p.P, p.Oex, pc.lnK[1], fix.logfO2), fix.logfO2)
-    rec, fe, wc = _curves(ws, p, src, cs.Rsol)
+    rec, fe, wc = _curves(ws, p, src, R0)
     tm  = point_terms(p, pc, s, fe, wc, fix)
     # Water curve at the solid's Fe³⁺/ΣFe at f: one step is exact (the iron terms do not depend on the water curve)
     Rn  = solid_R(rec.scan, tm.iron_solid, f)
-    go  = cs.R_consistent && abs(Rn - cs.Rsol) > cs.R_tol
-    R   = go ? Rn : oftype(Rn, cs.Rsol)
+    go  = cs.R_consistent && abs(Rn - R0) > cs.R_tol
+    R   = go ? Rn : oftype(Rn, R0)
     if go
         rec = _refresh(ws, rec, p, R, src)
         wc  = _water_curve(ws, wc, rec, R, cs)
         tm  = merge(tm, (water_solid = SolidWaterTerm(p, pc, s, wc),))
     end
-    o   = _at_fO2(p, pc, s, tm, f, dev)
+    o   = _at_fO2(p, pc, s, tm, f, dev, warm)
     q, Oex = o.point, o.Oex
-    oog = _out_of_grid(src, rec)
+    oog = _out_of_grid(src, rec) | low
     res = _set_extra(_csat_at_root(ws, q, src, cs, rec, tm, o.result), s.extras, Extra{:out_of_grid}(), oog)
-    return merge(o, (result = res, curves = (fe = fe, water = wc), record = rec, R = R, out_of_grid = oog, point = q,
-                     settings = s, fix = fix, Oex = Oex))
+    return _timed(merge(o, (result = res, curves = (fe = fe, water = wc), record = rec, R = R, out_of_grid = oog,
+                            point = q, settings = s, fix = fix, Oex = Oex)), s, t0)
 end
 
 # --- State at the imposed log10 fO2 f with the terms tm (one inner solve, no outer root) and the point with the
 #     excess oxygen it implies (generic: also the GPU kernel's fixed-fO2 path)
-@inline function _at_fO2(p::Point, pc::PointConstants, s::Settings, tm, f, dev::Device)
+@inline function _at_fO2(p::Point, pc::PointConstants, s::Settings, tm, f, dev::Device, warm = nothing)
     tr  = InnerTrial(p, pc, s, tm, f)
-    r   = solve_inner(tr, tm, s, dev)
+    r   = warm === nothing ? solve_inner(tr, tm, s, dev) : solve_inner(tr, tm, s, warm, dev)
     Oex = oxygen_demand(tr, tm, r)
     q   = with_Oex(p, Oex, dev)
     o   = _root_result(q, pc, s, tm, f, r, r.iters, 0, CONVERGED, dev)
@@ -123,25 +135,29 @@ end
 # --- The point solve, records and curves built in ws (a Workspace, or nothing: allocating path)
 function _solve_point(ws, p::Point, src::RecordSource, s::Settings, dev::Device; fix::Fix = Fix())
     fO2_fixed(fix) && return _solve_at_fO2(ws, p, src, s, fix, dev)
+    t0  = time_ns()
+    p, low = _T_floor(p, src)
     cs  = settings(src)
     pc  = point_constants(p.P * GPA_TO_BAR, p.T)
     R   = cs.Rsol
     rec, fe, wc = _curves(ws, p, src, R)
     tm  = point_terms(p, pc, s, fe, wc, fix)
     o   = solve_fO2(p, pc, s, tm, dev)
-    return _R_passes(ws, p, src, s, dev, cs, pc, rec, fe, R, wc, tm, o)
+    return _timed(_R_passes(ws, p, src, s, dev, cs, pc, rec, fe, R, wc, tm, o, low), s, t0)
 end
 
 function _solve_point(ws, p::Point, src::RecordSource, s::Settings, dev::Device, prev; fix::Fix = Fix())
-    fO2_fixed(fix) && return _solve_at_fO2(ws, p, src, s, fix, dev)
+    fO2_fixed(fix) && return _solve_at_fO2(ws, p, src, s, fix, dev, prev)
     prev.result.status == CONVERGED || return _solve_point(ws, p, src, s, dev; fix)
+    t0  = time_ns()
+    p, low = _T_floor(p, src)
     cs  = settings(src)
     pc  = point_constants(p.P * GPA_TO_BAR, p.T)
     R   = prev.R
     rec, fe, wc = _curves(ws, p, src, R)
     tm  = point_terms(p, pc, s, fe, wc, fix)
     o   = solve_fO2(p, pc, s, tm, dev, prev)
-    return _R_passes(ws, p, src, s, dev, cs, pc, rec, fe, R, wc, tm, o)
+    return _timed(_R_passes(ws, p, src, s, dev, cs, pc, rec, fe, R, wc, tm, o, low), s, t0)
 end
 
 # --- Record and curves of a point, the water curve at Fe³⁺/ΣFe R (cold: Rsol; seeded: the previous step's)
@@ -162,14 +178,14 @@ _water_curve(_, _, rec::SolidRecord, R, cs::CurveSettings)  = water_curve(rec, R
 _water_pt(_, P, T)                                         = water_pt(P, T)
 
 # --- R-consistency passes after the first solve
-function _R_passes(ws, p::Point, src::RecordSource, s::Settings, dev::Device, cs, pc, rec, fe, R, wc, tm, o)
+function _R_passes(ws, p::Point, src::RecordSource, s::Settings, dev::Device, cs, pc, rec, fe, R, wc, tm, o, low::Bool)
     for _ in 2:(cs.R_consistent ? cs.R_maxpass : 1)
         st = _R_step(ws, p, src, s, cs, pc, rec, R, wc, tm, o)
         st.go || break
         R, rec, wc, tm = st.R, st.rec, st.wc, st.tm
         o = solve_fO2(p, pc, s, tm, dev, o)                          # warm: from the previous pass's root
     end
-    oog = _out_of_grid(src, rec)
+    oog = _out_of_grid(src, rec) | low
     q   = haskey(o, :point) ? o.point : p                     # fO2 from fluid saturation: the implied budget
     r   = _set_extra(_csat_at_root(ws, q, src, cs, rec, tm, o.result), s.extras, Extra{:out_of_grid}(), oog)
     return merge(o, (result = r, curves = (fe = fe, water = wc), record = rec, R = R, out_of_grid = oog, point = q,
@@ -179,6 +195,22 @@ end
 # --- (P, T) outside the table grid (records at its edge); live and custom sources compute at the point itself
 _out_of_grid(::RecordSource, rec::SolidRecord) = false
 _out_of_grid(src::TableSource, rec::SolidRecord) = out_of_grid(src.ts.spec, rec)
+
+# --- Table sources: a point below the lowest grid T of its P sector is solved at that edge (records, constants and
+#     fluid at one T; flagged out_of_grid). Live and custom sources solve at the point itself
+_T_floor(p::Point, ::RecordSource) = (p, false)
+@inline function _T_floor(p::Point{F}, src::TableSource) where {F<:Real}
+    sp = src.ts.spec
+    Tl = convert(F, sp.sectors[_sector(sp, p.P)][3])
+    p.T >= Tl && return (p, false)
+    return (Point{F}(Val(:unchecked), p.P, Tl, p.phi, p.Oex, p.C, p.H, p.solid, p.melt), true)
+end
+
+# --- Wall time of the solve since t0 [µs] into sol: field solve_us, and the extra when selected (CPU paths only)
+@inline function _timed(sol, s::Settings, t0::UInt64)
+    us = (time_ns() - t0) / 1e3
+    return merge(sol, (result = _set_extra(sol.result, s.extras, Extra{:solve_us}(), us), solve_us = us))
+end
 
 # --- Result with the solid water solubility (a_H2O = 1) at the solid's Fe³⁺/ΣFe at the root, not at the R the
 #     water curve was built at (the curve's capacity barely moves the root, the ceiling can move a lot)

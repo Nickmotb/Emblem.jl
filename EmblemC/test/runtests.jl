@@ -1,0 +1,135 @@
+# EmblemC entry points called as Julia functions on the :coarse tables identical to EMBLEM's own point solves,
+# warm starts, imposed fO2 in each frame, invalid input, timing counters, per-call allocation.
+using EmblemC, Emblem, Test
+using Emblem: _solve_point, _solve_at_fO2, _with_fO2, Fix, PointState, CPUDevice, CONVERGED, INVALID_INPUT, table_solid,
+              workspace, logfO2_IW, GPA_TO_BAR
+using EmblemC: NIN, NOUT, NSTATE, SETTINGS, OK, FRAME_ABS, FRAME_DFMQ, FRAME_DIW, emblem_init, emblem_layout,
+               emblem_reset_state, emblem_solve_cells, emblem_solve_cell, emblem_solve_cells_at_fO2, emblem_last_timing,
+               emblem_device_info, emblem_finalize
+
+const GEN = joinpath(pkgdir(Emblem), "gen")
+const IUS = findfirst(==(:solve_us), EmblemC.EXTRA_NAMES)
+
+# --- n cells over the upper mantle and transition zone, with melt and volatiles in part of them
+function cells(n; seed = 1)
+    r = seed
+    rnd() = (r = (1103515245r + 12345) % 2^31; r / 2^31)
+    x = zeros(NIN, n)
+    for k in 1:n
+        P = 0.5 + 20rnd(); T = 1200 + 600rnd()
+        x[:, k] .= (P, T, rnd() < 0.3 ? 0.1rnd() : 0.0, 2e-4rnd() - 5e-5, 1e-3rnd(), 2e-3rnd(), rnd(), 1.0)
+    end
+    return x
+end
+point(x, k) = Point(P = x[1, k], T = x[2, k], phi = x[3, k], Oex = x[4, k], C = x[5, k], H = x[6, k],
+                    solid = table_solid(x[7, k]), melt = table_solid(x[8, k]))
+core(r) = (getfield(r, i) for i in 3:2+length(EmblemC.CORE_NAMES))
+
+@testset "EmblemC" begin
+    @test emblem_init(Base.unsafe_convert(Cstring, GEN), Base.unsafe_convert(Cstring, "coarse"), Cint(1), Cint(64)) == OK
+    sz = zeros(Cint, 6); @test emblem_layout(pointer(sz)) == OK
+    @test sz[1:3] == [NIN, NOUT, NSTATE]
+    src = EmblemC.CTX[].src; ws = workspace(src)
+    n   = 200
+    x   = cells(n)
+    st  = zeros(NSTATE, n); out = zeros(NOUT, n); status = zeros(Cint, n)
+    @test emblem_reset_state(Cint(n), pointer(st)) == OK
+
+    @testset "Cold solve = solve_point" begin
+        @test emblem_solve_cells(Cint(n), pointer(x), pointer(st), Cint(1), pointer(out), pointer(status)) == OK
+        nconv = 0
+        for k in 1:n
+            ref = _solve_point(ws, point(x, k), src, SETTINGS, CPUDevice()).result
+            @test status[k] == Cint(ref.status)
+            @test isequal(collect(core(ref)), out[1:length(EmblemC.CORE_NAMES), k])
+            ex = [v for (j, v) in enumerate(ref.extras) if j != IUS]   # wall time aside: run-dependent
+            @test isequal(ex, [out[length(EmblemC.CORE_NAMES)+j, k] for j in eachindex(ref.extras) if j != IUS])
+            @test isfinite(out[EmblemC.OUT_US, k]) && out[EmblemC.OUT_US, k] > 0
+            @test out[end, k] == x[4, k]
+            nconv += ref.status == CONVERGED
+        end
+        @test nconv >= 0.9n
+        t = zeros(8); @test emblem_last_timing(pointer(t)) == OK
+        @test t[5] == n && t[4] == 0                                  # all cold (blank states)
+    end
+
+    @testset "Seeded = seeded solve_point" begin
+        x2 = copy(x); x2[2, :] .+= 10.0; x2[6, :] .*= 1.05               # next step: warmer, a little wetter
+        prev = [unsafe_load(Ptr{EmblemC.STATE_T}(pointer(st, (k - 1) * NSTATE + 1))) for k in 1:n]
+        @test emblem_solve_cells(Cint(n), pointer(x2), pointer(st), Cint(1), pointer(out), pointer(status)) == OK
+        for k in 1:n
+            prev[k].result.status == CONVERGED || continue
+            ref = _solve_point(ws, point(x2, k), src, SETTINGS, CPUDevice(), prev[k]).result
+            ref.status == CONVERGED || continue                       # the library retried it cold
+            @test isequal(collect(core(ref)), out[1:length(EmblemC.CORE_NAMES), k])
+        end
+        t = zeros(8); emblem_last_timing(pointer(t))
+        @test t[4] >= 0.9n && t[4] + t[5] - t[6] == n                 # seeded + cold − retries = cells
+    end
+
+    @testset "Single cell (Darcy sweep): seeded steps take fewer iterations than cold" begin
+        k = findfirst(==(Cint(CONVERGED)), status)
+        xc = x[:, k:k]; sc = st[:, k:k]; oc = zeros(NOUT, 1); s1 = zeros(Cint, 1)
+        seeded = cold = 0
+        for _ in 1:5
+            xc[6, 1] += 1e-5
+            @test emblem_solve_cell(pointer(xc), pointer(sc), Cint(1), pointer(oc), pointer(s1)) == OK
+            seeded += unsafe_load(Ptr{EmblemC.STATE_T}(pointer(sc))).result.iters
+            cold   += _solve_point(ws, point(xc, 1), src, SETTINGS, CPUDevice()).result.iters
+        end
+        @test s1[1] == Cint(CONVERGED)
+        @test seeded <= cold
+    end
+
+    @testset "Imposed fO2: frames, implied Oex, capacity independent of H" begin
+        m = 40; xs = x[:, 1:m]; fo = zeros(m); sf = zeros(NSTATE, m); of = zeros(NOUT, m); stf = zeros(Cint, m)
+        emblem_reset_state(Cint(m), pointer(sf))
+        for (frame, shift) in ((FRAME_ABS, k -> 0.0), (FRAME_DIW, k -> logfO2_IW(xs[1, k] * GPA_TO_BAR, xs[2, k])))
+            fo .= [frame == FRAME_ABS ? -8.0 : 2.0 for _ in 1:m]
+            @test emblem_solve_cells_at_fO2(Cint(m), pointer(xs), pointer(fo), frame, pointer(sf), Cint(0),
+                                            pointer(of), pointer(stf)) == OK
+            for k in 1:m
+                ref = _solve_at_fO2(ws, point(xs, k), src, SETTINGS, _with_fO2(Fix(), fo[k] + shift(k)), CPUDevice())
+                @test isequal(ref.result.logfO2, of[1, k]) && isequal(Float64(ref.Oex), of[end, k])
+            end
+        end
+        fo .= 0.0                                                     # ΔFMQ = 0
+        @test emblem_solve_cells_at_fO2(Cint(m), pointer(xs), pointer(fo), FRAME_DFMQ, pointer(sf), Cint(1),
+                                        pointer(of), pointer(stf)) == OK
+        dFMQ = of[length(EmblemC.CORE_NAMES)+4, :]
+        @test all(d -> !isfinite(d) || abs(d) < 1e-9, dFMQ)
+        # Capacity: the same with H = 0 (initialisation: hydrate to capacity)
+        x0 = copy(xs); x0[6, :] .= 0.0; o0 = similar(of)
+        emblem_solve_cells_at_fO2(Cint(m), pointer(x0), pointer(fo), FRAME_DFMQ, pointer(sf), Cint(0), pointer(o0),
+                                  pointer(stf))
+        ic = length(EmblemC.CORE_NAMES) - 1                           # Csat_solid
+        @test all(k -> !isfinite(of[ic, k]) || isapprox(of[ic, k], o0[ic, k]; rtol = 1e-6), 1:m)
+        # A closed solve at the implied Oex gives the imposed fO2 back
+        xb = copy(xs); xb[4, :] .= of[end, :]; ob = similar(of); sb = zeros(NSTATE, m); emblem_reset_state(Cint(m), pointer(sb))
+        emblem_solve_cells(Cint(m), pointer(xb), pointer(sb), Cint(0), pointer(ob), pointer(stf))
+        ok = [k for k in 1:m if stf[k] == Cint(CONVERGED) && isfinite(of[1, k])]
+        @test length(ok) >= 0.8m
+        @test all(k -> abs(ob[1, k] - of[1, k]) < 5e-3, ok)
+    end
+
+    @testset "Invalid input: status, no throw" begin
+        xb = cells(3); xb[1, 1] = -1.0; xb[3, 2] = 2.0; xb[7, 3] = NaN
+        sb = zeros(NSTATE, 3); ob = zeros(NOUT, 3); sb3 = zeros(Cint, 3); emblem_reset_state(Cint(3), pointer(sb))
+        @test emblem_solve_cells(Cint(3), pointer(xb), pointer(sb), Cint(1), pointer(ob), pointer(sb3)) == OK
+        @test all(==(Cint(INVALID_INPUT)), sb3) && all(isnan, ob)
+        @test emblem_solve_cells(Cint(-1), pointer(xb), pointer(sb), Cint(1), pointer(ob), pointer(sb3)) == EmblemC.ERR_ARGUMENT
+    end
+
+    @testset "Per-call allocation does not grow with n (1 thread)" begin
+        a(n) = @allocated emblem_solve_cells(Cint(n), pointer(x), pointer(st), Cint(1), pointer(out), pointer(status))
+        for _ in 1:3; a(10); a(n); end                                # compile the branches these states reach
+        @test a(n) - a(10) < 1024
+    end
+
+    @testset "Device info and finalize" begin
+        d = zeros(7); @test emblem_device_info(pointer(d)) == OK
+        @test d[1] == EmblemC.DEVICE_CPU && d[3] == Threads.nthreads()
+        @test emblem_finalize() == OK
+        @test emblem_solve_cells(Cint(n), pointer(x), pointer(st), Cint(1), pointer(out), pointer(status)) == EmblemC.ERR_NOT_READY
+    end
+end
