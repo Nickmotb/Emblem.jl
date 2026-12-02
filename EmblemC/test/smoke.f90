@@ -1,11 +1,12 @@
 ! libemblem smoke test (Fortran): start, init, layout check, cold solve of the reference cells, compare, finalize.
-! usage: smoke_f <tables_dir> <tag> <ref_dir> <nthreads>
+! usage: smoke_f <tables_dir> <tag> <ref_dir> <nthreads> [device_mode precision rtol]  (default: CPU, 64, 1e-12)
 program smoke_f
   use, intrinsic :: iso_c_binding
   use emblem_api
   implicit none
   character(len=4096) :: tables, tag, refdir, arg
-  integer(c_int) :: nt, n, rc, k
+  integer(c_int) :: nt, n, rc, k, mode, prec
+  real(c_double) :: rtol, tm(EMB_NTIMING)
   real(c_double), allocatable :: inp(:,:), ref(:,:), rst(:), state(:,:), out(:,:)
   integer(c_int), allocatable :: status(:)
   integer :: bad, badst, u, nbytes
@@ -13,9 +14,15 @@ program smoke_f
   call get_command_argument(1, tables); call get_command_argument(2, tag)
   call get_command_argument(3, refdir); call get_command_argument(4, arg)
   read(arg, *) nt
+  mode = EMB_DEVICE_CPU; prec = 64; rtol = 1d-12
+  if (command_argument_count() >= 7) then
+    call get_command_argument(5, arg); read(arg, *) mode
+    call get_command_argument(6, arg); read(arg, *) prec
+    call get_command_argument(7, arg); read(arg, *) rtol
+  end if
 
   nt = emblem_start(nt)
-  rc = emblem_init(tables, tag, EMB_DEVICE_AUTO, 64_c_int)
+  rc = emblem_init(tables, tag, mode, prec)
   if (rc /= EMB_OK) stop 'emblem_init failed'
   if (.not. emblem_layout_ok()) stop 'layout mismatch'
 
@@ -32,10 +39,12 @@ program smoke_f
   rc = emblem_reset_state(n, state)
   rc = emblem_solve_cells(n, inp, state, 1_c_int, out, status)
   if (rc /= EMB_OK) stop 'emblem_solve_cells failed'
+  rc = emblem_last_timing(tm)
+  if (nint(tm(EMB_TIMING_device)) /= mode) stop 'cold call not on the requested device'
 
   out(EMB_OUT_solve_us, :) = ref(EMB_OUT_solve_us, :)          ! wall time: run-dependent
   bad = count(.not. (out == ref .or. (out /= out .and. ref /= ref) .or. &
-                     abs(out - ref) <= 1d-12 * (abs(out) + abs(ref)) + 1d-18))
+                     abs(out - ref) <= rtol * (abs(out) + abs(ref)) + 1d-18))
   badst = 0
   do k = 1, n
     if (status(k) /= nint(rst(k))) badst = badst + 1

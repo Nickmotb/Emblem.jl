@@ -49,9 +49,11 @@ const ERR_NO_GPU      = Cint(4)       # GPU required but unavailable (or a CPU-o
 const ERR_INTERNAL    = Cint(5)       # an unexpected exception in the call
 const CELL_ERROR      = Cint(255)
 
-# --- emblem_last_timing / emblem_device_info vectors
-const TIMING_NAMES = (:wall_s, :busy_max_s, :busy_min_s, :n_seeded, :n_cold, :n_retry, :mean_iters, :device)
-const DEVICE_NAMES = (:device, :reason, :nthreads, :gpu_mem_gb, :n_star, :cpu_rate, :gpu_rate)
+# --- emblem_last_timing / emblem_device_info vectors (append only: Fortran indexes them)
+#     n_redo: cells the GPU path handed back to the CPU (re-solved there in Float64); 0 on the CPU
+#     precision: bits the solve runs in (64, 32)
+const TIMING_NAMES = (:wall_s, :busy_max_s, :busy_min_s, :n_seeded, :n_cold, :n_retry, :mean_iters, :device, :n_redo)
+const DEVICE_NAMES = (:device, :reason, :nthreads, :gpu_mem_gb, :n_star, :cpu_rate, :gpu_rate, :precision)
 const NTIMING = length(TIMING_NAMES)
 const NDEVICE = length(DEVICE_NAMES)
 
@@ -60,3 +62,4 @@ const REASON_REQUESTED  = 0.0         # the mode asked for it
 const REASON_NO_GPU_LIB = 1.0         # CPU-only build
 const REASON_NO_DEVICE  = 2.0         # GPU library but no functional device
 const REASON_CALIBRATED = 3.0         # auto: CPU for n < n*, GPU at n ≥ n*
+const REASON_GPU_FAILED = 4.0         # the device failed during a solve: that call re-run on the CPU, CPU from then on

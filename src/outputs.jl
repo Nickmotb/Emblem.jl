@@ -147,10 +147,16 @@ end
 
 # --- The extra `k`, if selected in `tags` (Settings.extras), set to v after the solve (fields only the point solve
 #     knows, e.g. out_of_grid); unchanged otherwise
-@inline function _set_extra(r::Result{F,E}, tags::Tuple, ::Extra{k}, v) where {F,E,k}
-    ex = map((t, x) -> t isa Extra{k} ? _num(F, v) : x, tags, r.extras)
+@inline function _set_extra(r::Result{F,E}, tags::Tuple, e::Extra, v) where {F,E}
+    # Unrolled over the selection, the slot picked by dispatch: no type parameter captured in the closure (inferred
+    # and allocation-free for long selections, e.g. the library's 25 extras)
+    w  = _num(F, v)
+    ex = ntuple(i -> _pick(tags[i], e, w, r.extras[i]), Val(length(tags)))
     return Result{F,E}(ntuple(i -> getfield(r, i), Val(fieldcount(Result{F,E}) - 1))..., ex)
 end
+
+@inline _pick(::Extra{k}, ::Extra{k}, w, _) where {k} = w
+@inline _pick(::Extra, ::Extra, _, x) = x
 
 """
     outputs(sol) -> Outputs

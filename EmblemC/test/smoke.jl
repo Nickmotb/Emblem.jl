@@ -1,10 +1,34 @@
 # Library smoke test: Julia reference (10^4 cells, :coarse), then the C and Fortran callers against the built libemblem
-# with 1 and 4 threads. Run after build_library.jl:  julia --project=EmblemC EmblemC/test/smoke.jl
+# with 1 and 4 threads, on the device the build is tested for. Run after build_library.jl:
+#   julia --project=EmblemC EmblemC/test/smoke.jl                                     # CPU
+#   julia --project=EmblemC/build/flavour/cuda EmblemC/test/smoke.jl --device=gpu [--precision=32]
+#   julia --project=EmblemC EmblemC/test/smoke.jl --flavour=cuda                     # a GPU flavour on the CPU
+# The reference runs the same device and precision through the Julia entry points, so the library must reproduce it
+# (RTOL below; the GPU against the CPU is EmblemC/test/gpu.jl's). Compilers: CC (else cc, gcc, clang) and FC
+# (else gfortran).
 using EmblemC, Emblem
-using EmblemC: NIN, NOUT, NSTATE, OK
+using EmblemC: NIN, NOUT, NSTATE, OK, DEVICE_CPU, DEVICE_GPU
+
+opt(name, default) = (i = findlast(a -> startswith(a, "--$name="), ARGS);
+                      i === nothing ? default : String(split(ARGS[i], "="; limit = 2)[2]))
+const DEVICE = opt("device", "cpu")
+const PREC   = parse(Int, opt("precision", "64"))
+const MODE   = DEVICE == "gpu" ? DEVICE_GPU : DEVICE_CPU
+# --- Relative tolerance on the rows (statuses exact). The library's code (PackageCompiler's multi-versioned CPU target)
+#     and this session's JIT round differently, moved by up to ~3e-8 through the iterative solve (x86; on the Mac they
+#     match to 1e-12); a Float32 kernel amplifies that
+const RTOL   = DEVICE == "gpu" && PREC == 32 ? "1e-4" : "1e-7"
+backend = nothing
+if DEVICE == "gpu"                                            # the flavour's backend: EmblemC<Backend>Ext sets the adapter
+    for pkg in (:CUDA, :Metal, :AMDGPU)
+        Base.find_package(string(pkg)) === nothing || (@eval using $pkg; global backend = lowercase(string(pkg)); break)
+    end
+    backend === nothing && error("--device=gpu: run from a GPU flavour project (EmblemC/build/flavour/<gpu>)")
+end
+const FLAVOUR = opt("flavour", something(backend, "none"))   # which build: build/libemblem[-<gpu>]
 
 const ROOT = dirname(@__DIR__)
-const LIB  = joinpath(ROOT, "build", "libemblem")
+const LIB  = joinpath(ROOT, "build", FLAVOUR == "none" ? "libemblem" : "libemblem-$FLAVOUR")
 const WORK = joinpath(ROOT, "build", "smoke")
 const GEN  = joinpath(pkgdir(Emblem), "gen")
 const N    = 10_000
@@ -26,33 +50,45 @@ function reference()
     GC.@preserve GEN begin
         tag = "coarse"
         GC.@preserve tag EmblemC.emblem_init(Base.unsafe_convert(Cstring, GEN), Base.unsafe_convert(Cstring, tag),
-                                             EmblemC.DEVICE_CPU, Cint(64)) == OK || error("init")
+                                             MODE, Cint(PREC)) == OK || error("init ($DEVICE, Float$PREC)")
     end
     x = cells(N); st = zeros(NSTATE, N); out = zeros(NOUT, N); status = zeros(Cint, N)
-    EmblemC.emblem_reset_state(Cint(N), pointer(st))
-    EmblemC.emblem_solve_cells(Cint(N), pointer(x), pointer(st), Cint(1), pointer(out), pointer(status)) == OK ||
-        error("solve")
+    GC.@preserve x st out status begin                        # raw pointers: the arrays must outlive the calls
+        EmblemC.emblem_reset_state(Cint(N), pointer(st))
+        EmblemC.emblem_solve_cells(Cint(N), pointer(x), pointer(st), Cint(1), pointer(out), pointer(status)) == OK ||
+            error("solve")
+    end
     write(joinpath(WORK, "in.bin"), x); write(joinpath(WORK, "out.bin"), out)
     write(joinpath(WORK, "status.bin"), Float64.(status))
     EmblemC.emblem_finalize()
 end
 
+# --- Compilers and link flags (Unix: lib/ + rpath; Windows: the DLLs in bin/, found through PATH at run time)
+compiler(var, names) = something(get(ENV, var, nothing), (c for c in names if Sys.which(c) !== nothing)...,
+                                 Some(nothing))
+const BIN = joinpath(LIB, Sys.iswindows() ? "bin" : "lib")
+const EXE = Sys.iswindows() ? ".exe" : ""
+link() = Sys.iswindows() ? ["-L$BIN", "-lemblem"] :
+         ["-L$BIN", "-lemblem", "-Wl,-rpath,$BIN", "-Wl,-rpath,$(joinpath(BIN, "julia"))"]
+
 function build()
-    inc, lib = joinpath(LIB, "include"), joinpath(LIB, "lib")
-    link = ["-L$lib", "-lemblem", "-Wl,-rpath,$lib", "-Wl,-rpath,$(joinpath(lib, "julia"))"]
-    run(`cc -O2 -Wall -I$inc $(joinpath(@__DIR__, "smoke.c")) $link -lm -o $(joinpath(WORK, "smoke_c"))`)
+    cc, fc = compiler("CC", ("cc", "gcc", "clang")), compiler("FC", ("gfortran",))
+    (cc === nothing || fc === nothing) && error("need a C compiler (CC) and gfortran (FC)")
+    inc = joinpath(LIB, "include")
+    run(`$(Base.shell_split(cc)) -O2 -Wall -I$inc $(joinpath(@__DIR__, "smoke.c")) $(link()) -lm -o $(joinpath(WORK, "smoke_c$EXE"))`)
     cd(WORK) do
-        run(`gfortran -O2 -Wall -fdefault-real-8 $(joinpath(ROOT, "fortran", "emblem_api.f90"))
-             $(joinpath(@__DIR__, "smoke.f90")) $link -o smoke_f`)
+        run(`$(Base.shell_split(fc)) -O2 -Wall -fdefault-real-8 $(joinpath(ROOT, "fortran", "emblem_api.f90"))
+             $(joinpath(@__DIR__, "smoke.f90")) $(link()) -o smoke_f$EXE`)
     end
 end
 
 isdir(LIB) || error("build libemblem first (EmblemC/build/build_library.jl)")
 reference(); build()
 ok = true
+runenv(cmd) = Sys.iswindows() ? addenv(cmd, "PATH" => BIN * ";" * get(ENV, "PATH", "")) : cmd
 for exe in ("smoke_c", "smoke_f"), nt in (1, 4)
-    p = run(ignorestatus(`$(joinpath(WORK, exe)) $GEN coarse $WORK $nt`))
+    p = run(ignorestatus(runenv(`$(joinpath(WORK, exe * EXE)) $GEN coarse $WORK $nt $MODE $PREC $RTOL`)))
     global ok &= success(p)
-    println(exe, " (", nt, " threads): ", success(p) ? "PASS" : "FAIL")
+    println(exe, " (", DEVICE, ", Float", PREC, ", ", nt, " threads): ", success(p) ? "PASS" : "FAIL")
 end
 ok || exit(1)

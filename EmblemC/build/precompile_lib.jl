@@ -1,11 +1,17 @@
 # Precompile execution for the library build: every entry point, cold and seeded, serial and threaded
-# (the build sets JULIA_NUM_THREADS=2), closed and imposed fO2 in each frame, on the :coarse tables. Fails loudly without clean execution.
+# (the build sets JULIA_NUM_THREADS=2), closed and imposed fO2 in each frame, on the :coarse tables; in a GPU flavour also
+# on the device (Float64 and Float32, GPU and auto mode, the A/B). Fails loudly without clean execution.
 # ===========================================================================================================================================
 # ===========================================================================================================================================
 
 using EmblemC, Emblem
 using EmblemC: NIN, NOUT, NSTATE, NTIMING, NDEVICE, OK, FRAME_ABS, FRAME_DFMQ, FRAME_DIW, DEVICE_AUTO, DEVICE_CPU,
                DEVICE_GPU, ERR_NO_GPU
+
+# --- GPU flavour (build_library.jl --gpu=...): its backend loaded, so EmblemC<Backend>Ext sets the adapter
+const GPU_PKG = Dict("cuda" => :CUDA, "metal" => :Metal, "amdgpu" => :AMDGPU)
+const FLAVOUR = get(ENV, "EMBLEM_BUILD_GPU", "none")
+FLAVOUR == "none" || @eval using $(GPU_PKG[FLAVOUR])
 
 function cells(n)
     r = 1
@@ -21,39 +27,56 @@ end
 
 check(c) = c == OK || error("libemblem precompile: entry point returned $c")
 
-function exercise()
-    gen = joinpath(pkgdir(Emblem), "gen")
-    GC.@preserve gen begin
-        cs(s) = Base.unsafe_convert(Cstring, s)
-        tag = "coarse"
-        GC.@preserve tag begin
-            EmblemC.emblem_init(cs(gen), cs(tag), DEVICE_GPU, Cint(64)) == ERR_NO_GPU || error("GPU mode in a CPU build")
-            check(EmblemC.emblem_init(cs(gen), cs(tag), DEVICE_AUTO, Cint(64)))
-            check(EmblemC.emblem_init(cs(gen), cs(tag), DEVICE_CPU, Cint(64)))
-        end
-    end
-    sz = zeros(Cint, 6); check(EmblemC.emblem_layout(pointer(sz)))
+const GEN = joinpath(pkgdir(Emblem), "gen")
+init(mode, prec) = GC.@preserve GEN EmblemC.emblem_init(Base.unsafe_convert(Cstring, GEN),
+                                                        Base.unsafe_convert(Cstring, "coarse"), Cint(mode), Cint(prec))
+
+# --- Every entry point on the device init chose; on a GPU, also calls of PROBE_MIN+ cells (the A/B: CPU, then GPU)
+function calls(sizes)
+    sz = zeros(Cint, 6); GC.@preserve sz check(EmblemC.emblem_layout(pointer(sz)))
     EmblemC.emblem_nthreads()
-    for n in (10, 200)                                        # serial, threaded
+    for n in sizes
         x = cells(n); st = zeros(NSTATE, n); out = zeros(NOUT, n); status = zeros(Cint, n); fo = zeros(n)
-        check(EmblemC.emblem_reset_state(Cint(n), pointer(st)))
-        for sd in (Cint(0), Cint(1), Cint(1))                 # cold, seeded, seeded again
-            check(EmblemC.emblem_solve_cells(Cint(n), pointer(x), pointer(st), sd, pointer(out), pointer(status)))
-            x[2, :] .+= 5.0
-        end
-        for (frame, f) in ((FRAME_ABS, -8.0), (FRAME_DFMQ, 0.0), (FRAME_DIW, 2.0)), sd in (Cint(0), Cint(1))
-            fo .= f
-            check(EmblemC.emblem_solve_cells_at_fO2(Cint(n), pointer(x), pointer(fo), frame, pointer(st), sd,
-                                                    pointer(out), pointer(status)))
-        end
-        for _ in 1:3                                          # Darcy-like single-cell sequence
-            x[6, 1] += 1e-5
-            check(EmblemC.emblem_solve_cell(pointer(x), pointer(st), Cint(1), pointer(out), pointer(status)))
+        GC.@preserve x st out status fo begin                 # raw pointers: the arrays must outlive the calls
+            check(EmblemC.emblem_reset_state(Cint(n), pointer(st)))
+            for sd in (Cint(0), Cint(1), Cint(1))             # cold, seeded, seeded again
+                check(EmblemC.emblem_solve_cells(Cint(n), pointer(x), pointer(st), sd, pointer(out), pointer(status)))
+                x[2, :] .+= 5.0
+            end
+            for (frame, f) in ((FRAME_ABS, -8.0), (FRAME_DFMQ, 0.0), (FRAME_DIW, 2.0)), sd in (Cint(0), Cint(1))
+                fo .= f
+                check(EmblemC.emblem_solve_cells_at_fO2(Cint(n), pointer(x), pointer(fo), frame, pointer(st), sd,
+                                                        pointer(out), pointer(status)))
+            end
+            for _ in 1:3                                      # Darcy-like single-cell sequence
+                x[6, 1] += 1e-5
+                check(EmblemC.emblem_solve_cell(pointer(x), pointer(st), Cint(1), pointer(out), pointer(status)))
+            end
         end
     end
-    t = zeros(NTIMING); check(EmblemC.emblem_last_timing(pointer(t)))
-    d = zeros(NDEVICE); check(EmblemC.emblem_device_info(pointer(d)))
+    t = zeros(NTIMING); GC.@preserve t check(EmblemC.emblem_last_timing(pointer(t)))
+    d = zeros(NDEVICE); GC.@preserve d check(EmblemC.emblem_device_info(pointer(d)))
     check(EmblemC.emblem_finalize())
+    return nothing
+end
+
+function exercise()
+    if FLAVOUR == "none"
+        init(DEVICE_GPU, 64) == ERR_NO_GPU || error("GPU mode in a CPU build")
+    else
+        EmblemC.GPU_HOOK[] isa EmblemC.GPUAdapter || error("$FLAVOUR flavour: no GPU adapter (extension not loaded)")
+        probe = (10, 200, 2EmblemC.PROBE_MIN)
+        if init(DEVICE_GPU, 64) == OK                         # GPU branch, both precisions (Float32 only: 32 twice)
+            calls(probe)
+            check(init(DEVICE_GPU, 32)); calls(probe)
+            check(init(DEVICE_AUTO, 64)); calls(probe)
+        else
+            @warn "libemblem precompile: $FLAVOUR flavour built without a usable device: GPU code compiles at run time"
+            init(DEVICE_GPU, 64) == ERR_NO_GPU || error("GPU mode without a device must give ERR_NO_GPU")
+        end
+    end
+    check(init(DEVICE_AUTO, 64))
+    check(init(DEVICE_CPU, 64)); calls((10, 200))           # serial, threaded
     return nothing
 end
 

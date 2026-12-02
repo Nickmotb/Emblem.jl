@@ -31,10 +31,11 @@ mutable struct Context
     ws::Vector{Workspace}                     # one per thread
     device::Cint
     reason::Float64
-    n_star::Float64                           # auto: GPU from this batch size on (Inf: never)
+    n_star::Float64                           # calls of at least this many cells go to the GPU (auto: the A/B's call size; Inf: CPU)
     cpu_rate::Float64
     gpu_rate::Float64
     gpu_mem::Float64
+    precision::Float64                        # bits of the solve (64 on the CPU)
     timing::Vector{Float64}                   # last bulk call (TIMING_NAMES)
     stats::Vector{NTuple{5,Float64}}          # per task: busy [s], seeded, cold, retries, iterations
 end
@@ -44,7 +45,8 @@ const READY = Ref(false)
 _ready() = READY[]
 _null(ps::Ptr...) = any(p -> p == C_NULL, ps)
 
-# --- GPU back end, set by a GPU extension (CUDA flavour); nothing in the CPU-only build
+# --- GPU back end (gpu.jl): a backend extension (EmblemCCUDAExt, EmblemCMetalExt, EmblemCAMDGPUExt) sets its adapter
+#     here at load; gpu_setup! replaces it with the set-up solver. Nothing in the CPU-only build
 const GPU_HOOK = Ref{Any}(nothing)
 
 
@@ -175,7 +177,7 @@ function _bulk!(cell::C, ctx::Context, n::Int, out::Ptr{Float64}, status::Ptr{Ci
     busy = (s[1] for s in view(ctx.stats, 1:nt))
     tot  = reduce((a, b) -> a .+ b, view(ctx.stats, 1:nt))
     ctx.timing .= ((time_ns() - t0) / 1e9, maximum(busy), minimum(busy), tot[2], tot[3], tot[4],
-                   tot[2] + tot[3] > 0 ? tot[5] / (tot[2] + tot[3]) : 0.0, Float64(DEVICE_CPU))
+                   tot[2] + tot[3] > 0 ? tot[5] / (tot[2] + tot[3]) : 0.0, Float64(DEVICE_CPU), 0.0)
     return nothing
 end
 
@@ -194,7 +196,7 @@ Base.@ccallable function emblem_init(dir::Cstring, tag::Cstring, device_mode::Ci
             return ERR_INIT
         end
         nt  = Threads.nthreads()
-        ctx = Context(src, [workspace(src) for _ in 1:nt], DEVICE_CPU, REASON_REQUESTED, Inf, NaN, NaN, NaN,
+        ctx = Context(src, [workspace(src) for _ in 1:nt], DEVICE_CPU, REASON_REQUESTED, Inf, NaN, NaN, NaN, 64.0,
                       zeros(NTIMING), fill((0.0, 0.0, 0.0, 0.0, 0.0), nt))
         if device_mode != DEVICE_CPU
             if GPU_HOOK[] === nothing
@@ -307,7 +309,7 @@ Base.@ccallable function emblem_device_info(info::Ptr{Float64})::Cint
     info == C_NULL && return ERR_ARGUMENT
     c = CTX[]
     for (j, v) in enumerate((Float64(c.device), c.reason, Float64(length(c.ws)), c.gpu_mem, c.n_star, c.cpu_rate,
-                             c.gpu_rate))
+                             c.gpu_rate, c.precision))
         unsafe_store!(info, v, j)
     end
     return OK
@@ -319,8 +321,11 @@ Base.@ccallable function emblem_finalize()::Cint
     return OK
 end
 
-# --- GPU interface, implemented by a GPU extension (methods on its hook type)
+# --- GPU interface: gpu_setup!(hook, ctx, device_mode, precision) and gpu_solve!(hook, ctx, n, in, state, seeded, out,
+#     status), methods in gpu.jl on the hook's type
 function gpu_setup! end
 function gpu_solve! end
+
+include("gpu.jl")
 
 end # module

@@ -38,8 +38,12 @@ static int emblem_resolve_threads(int req) {
 int emblem_start(int nthreads_req) {
     if (emblem_started) return emblem_threads_used;
     int nt = emblem_resolve_threads(nthreads_req);
-    // UCX (OpenMPI) and Julia both handle SIGSEGV: leave it to Julia
+    // UCX (OpenMPI) and Julia both handle SIGSEGV: leave it to Julia (only if unset)
+#ifdef _WIN32
+    if (getenv("UCX_ERROR_SIGNALS") == NULL) _putenv_s("UCX_ERROR_SIGNALS", "");
+#else
     setenv("UCX_ERROR_SIGNALS", "", 0);
+#endif
     char targ[32];
     snprintf(targ, sizeof(targ), "--threads=%d", nt);
     char *argv[] = {"emblem", targ, NULL};

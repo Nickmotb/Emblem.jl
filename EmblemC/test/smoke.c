@@ -1,5 +1,5 @@
 // libemblem smoke test (C): start, init, layout, cold + seeded solve of the reference cells, compare, finalize.
-// usage: smoke <tables_dir> <tag> <ref_dir> <nthreads>
+// usage: smoke <tables_dir> <tag> <ref_dir> <nthreads> [device_mode precision rtol]  (default: CPU, 64, 1e-12)
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,19 +19,30 @@ static double *read_doubles(const char *dir, const char *name, long *count) {
     return a;
 }
 
+#ifdef _WIN32
+#include <windows.h>
+static double now(void) {
+    LARGE_INTEGER c, f; QueryPerformanceCounter(&c); QueryPerformanceFrequency(&f);
+    return (double)c.QuadPart / (double)f.QuadPart;
+}
+#else
 static double now(void) {
     struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
     return t.tv_sec + 1e-9 * t.tv_nsec;
 }
+#endif
 
 #define CHECK(c) do { int32_t r_ = (c); if (r_ != EMBLEM_OK) { fprintf(stderr, "%s -> %d\n", #c, r_); return 1; } } while (0)
 
 int main(int argc, char **argv) {
-    if (argc < 5) { fprintf(stderr, "usage: smoke <tables_dir> <tag> <ref_dir> <nthreads>\n"); return 2; }
+    if (argc < 5) { fprintf(stderr, "usage: smoke <tables_dir> <tag> <ref_dir> <nthreads> [device precision rtol]\n"); return 2; }
+    int32_t mode = argc > 5 ? atoi(argv[5]) : EMBLEM_DEVICE_CPU;
+    int32_t prec = argc > 6 ? atoi(argv[6]) : 64;
+    double rtol  = argc > 7 ? atof(argv[7]) : 1e-12;
     double t0 = now();
     int nt = emblem_start(atoi(argv[4]));
     double t1 = now();
-    CHECK(emblem_init(argv[1], argv[2], EMBLEM_DEVICE_AUTO, 64));
+    CHECK(emblem_init(argv[1], argv[2], mode, prec));
     double t2 = now();
 
     int32_t sz[6];
@@ -55,17 +66,25 @@ int main(int argc, char **argv) {
     CHECK(emblem_solve_cells(n, in, state, 1, out, status));      // blank states: cold
     double t4 = now();
 
-    long bad = 0, badst = 0;
+    long bad = 0, badst = 0, worst = -1;
+    double maxrel = 0.0;
     for (long i = 0; i < (long)EMBLEM_NOUT * n; i++) {
         if (i % EMBLEM_NOUT == EMBLEM_OUT_solve_us) continue;     // wall time: run-dependent
         double a = out[i], b = ref[i];
-        int same = (isnan(a) && isnan(b)) || a == b || fabs(a - b) <= 1e-12 * (fabs(a) + fabs(b)) + 1e-18;
+        int same = (isnan(a) && isnan(b)) || a == b || fabs(a - b) <= rtol * (fabs(a) + fabs(b)) + 1e-18;
         bad += !same;
+        double rel = fabs(a - b) / (fabs(a) + fabs(b) + 1e-300);
+        if (!same && rel > maxrel) { maxrel = rel; worst = i; }
     }
+    if (bad > 0) printf("max relative difference %.2e (row %ld, cell %ld)\n", maxrel, worst % EMBLEM_NOUT, worst / EMBLEM_NOUT);
     for (int k = 0; k < n; k++) badst += status[k] != (int32_t)rst[k];
 
-    double tm[EMBLEM_NTIMING];
+    double tm[EMBLEM_NTIMING], dev[EMBLEM_NDEVICE];
     CHECK(emblem_last_timing(tm));
+    CHECK(emblem_device_info(dev));
+    if ((int32_t)tm[EMBLEM_TIMING_device] != mode) {
+        fprintf(stderr, "cold call on device %g, not %d\n", tm[EMBLEM_TIMING_device], mode); return 1;
+    }
     for (int k = 0; k < n; k++) in[k * EMBLEM_NIN + EMBLEM_IN_T] += 10.0;   // next step, seeded
     double t5 = now();
     CHECK(emblem_solve_cells(n, in, state, 1, out, status));
@@ -76,9 +95,10 @@ int main(int argc, char **argv) {
     if (emblem_solve_cells(-1, in, state, 1, out, status) != EMBLEM_ERR_ARGUMENT) { fprintf(stderr, "n<0\n"); return 1; }
     CHECK(emblem_finalize());
 
-    printf("threads %d  start %.2f s  init %.2f s  cells %d\n", nt, t1 - t0, t2 - t1, n);
-    printf("cold   %.3f s (%.1f us/cell, busy max %.3f min %.3f)  mismatched values %ld  statuses %ld\n",
-           t4 - t3, 1e6 * (t4 - t3) / n, tm[1], tm[2], bad, badst);
+    printf("threads %d  device %d  precision %g  start %.2f s  init %.2f s  cells %d\n", nt, mode,
+           dev[EMBLEM_DEVICE_precision], t1 - t0, t2 - t1, n);
+    printf("cold   %.3f s (%.1f us/cell, busy max %.3f min %.3f, re-solved on the CPU %g)  mismatched values %ld  "
+           "statuses %ld\n", t4 - t3, 1e6 * (t4 - t3) / n, tm[1], tm[2], tm[EMBLEM_TIMING_n_redo], bad, badst);
     printf("seeded %.3f s (%.1f us/cell)  seeded %g cold %g retry %g  mean iters %.2f\n",
            t6 - t5, 1e6 * (t6 - t5) / n, ts[3], ts[4], ts[5], ts[6]);
     emblem_stop();

@@ -49,8 +49,8 @@ core(r) = (getfield(r, i) for i in 3:2+length(EmblemC.CORE_NAMES))
             nconv += ref.status == CONVERGED
         end
         @test nconv >= 0.9n
-        t = zeros(8); @test emblem_last_timing(pointer(t)) == OK
-        @test t[5] == n && t[4] == 0                                  # all cold (blank states)
+        t = zeros(EmblemC.NTIMING); @test emblem_last_timing(pointer(t)) == OK
+        @test t[5] == n && t[4] == 0 && t[9] == 0                     # all cold (blank states), none handed back
     end
 
     @testset "Seeded = seeded solve_point" begin
@@ -63,7 +63,7 @@ core(r) = (getfield(r, i) for i in 3:2+length(EmblemC.CORE_NAMES))
             ref.status == CONVERGED || continue                       # the library retried it cold
             @test isequal(collect(core(ref)), out[1:length(EmblemC.CORE_NAMES), k])
         end
-        t = zeros(8); emblem_last_timing(pointer(t))
+        t = zeros(EmblemC.NTIMING); emblem_last_timing(pointer(t))
         @test t[4] >= 0.9n && t[4] + t[5] - t[6] == n                 # seeded + cold − retries = cells
     end
 
@@ -120,16 +120,37 @@ core(r) = (getfield(r, i) for i in 3:2+length(EmblemC.CORE_NAMES))
         @test emblem_solve_cells(Cint(-1), pointer(xb), pointer(sb), Cint(1), pointer(ob), pointer(sb3)) == EmblemC.ERR_ARGUMENT
     end
 
+    # With more threads n = 200 is threaded (tasks allocate) and 10 is not: the comparison holds on 1 thread only
     @testset "Per-call allocation does not grow with n (1 thread)" begin
         a(n) = @allocated emblem_solve_cells(Cint(n), pointer(x), pointer(st), Cint(1), pointer(out), pointer(status))
         for _ in 1:3; a(10); a(n); end                                # compile the branches these states reach
-        @test a(n) - a(10) < 1024
+        Threads.nthreads() == 1 ? (@test a(n) - a(10) < 1024) : (@test_skip a(n) - a(10) < 1024)
     end
 
     @testset "Device info and finalize" begin
-        d = zeros(7); @test emblem_device_info(pointer(d)) == OK
-        @test d[1] == EmblemC.DEVICE_CPU && d[3] == Threads.nthreads()
+        d = zeros(EmblemC.NDEVICE); @test emblem_device_info(pointer(d)) == OK
+        @test d[1] == EmblemC.DEVICE_CPU && d[3] == Threads.nthreads() && d[8] == 64
         @test emblem_finalize() == OK
         @test emblem_solve_cells(Cint(n), pointer(x), pointer(st), Cint(1), pointer(out), pointer(status)) == EmblemC.ERR_NOT_READY
     end
+end
+
+# --- GPU branch: on the first functional backend the environment provides (e.g. the flavour project:
+#     julia --project=EmblemC/build/flavour/cuda EmblemC/test/runtests.jl); skipped otherwise or with ARGS "nogpu"
+function _detect_gpu()
+    "nogpu" in ARGS && return nothing
+    for (pkg, host) in ((:Metal, Sys.isapple()), (:CUDA, !Sys.isapple()), (:AMDGPU, Sys.islinux()))
+        host && Base.find_package(string(pkg)) !== nothing || continue
+        try
+            @eval using $pkg
+            Base.invokelatest(() -> getfield(Main, pkg).functional()) && return pkg
+        catch
+        end
+    end
+    return nothing
+end
+if _detect_gpu() === nothing
+    @info "No functional GPU backend in this environment: GPU branch tests skipped"
+else
+    include("gpu.jl")
 end

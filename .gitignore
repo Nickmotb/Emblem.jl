@@ -25,7 +25,9 @@ Literature
 
 # Shared library build output (EmblemC/build/build_library.jl)
 EmblemC/build/libemblem/
+EmblemC/build/libemblem-*/
 EmblemC/build/smoke/
+EmblemC/build/flavour/
 
 # Inactive CIs
 .github/workflows-disabled/README.md

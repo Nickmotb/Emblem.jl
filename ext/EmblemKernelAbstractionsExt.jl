@@ -30,7 +30,9 @@ end
 # Launcher
 # ======================================================================================================
 
-function Emblem._gpu_bulk!(out, pts, src::TableSource, s::Settings, dev::GPUDevice, state, ntasks, batch, errs, fix)
+# --- wss: the caller's host workspaces (one per host task, reused across calls), or nothing (new ones per call)
+function Emblem._gpu_bulk!(out, pts, src::TableSource, s::Settings, dev::GPUDevice, state, ntasks, batch, errs, fix,
+                           wss = nothing)
     backend = dev.backend
     T = _precision(dev)
     T === Float64 && !KA.supports_float64(backend) &&
@@ -42,47 +44,54 @@ function Emblem._gpu_bulk!(out, pts, src::TableSource, s::Settings, dev::GPUDevi
     nb   = cld(n, B)
     nd   = min(length(ids), nb)
     sT   = _to(T, s)
-    FX   = _fix_type(T, fix)                                               # the slots' Fix type (modes: compile-time)
     next = Threads.Atomic{Int}(1)                                          # next batch
     nh   = max(1, ntasks ÷ nd)                                             # host tasks per driver
-    drivers = [_spawn_driver(backend, Int(ids[d]), out, state, pts, src, s, sT, B, nb, next, nh, errs, fix, FX)
-               for d in 1:nd]
+    drivers = [_spawn_driver(backend, Int(ids[d]), out, state, pts, src, s, sT, B, nb, next, errs, fix,
+                             _driver_ws(wss, src, d, nh)) for d in 1:nd]
     foreach(wait, drivers)
     return nothing
 end
 
+# --- Host workspaces of driver d: its slice of the caller's, else new ones
+_driver_ws(::Nothing, src, _, nh) = [workspace(src) for _ in 1:nh]
+_driver_ws(wss::AbstractVector, src, d, nh) =
+    length(wss) >= d * nh ? view(wss, (d - 1) * nh + 1:d * nh) : [workspace(src) for _ in 1:nh]
+
 # --- One driver task per device (KA.@spawn: the task runs on that device, its queued work done when it ends)
 _spawn_driver(backend, id, args...) = KA.@spawn backend device=id _driver!(backend, id, args...)
 
-# --- A driver: two buffer sets, so the host work of one batch (stage of the next, CPU re-solves and results of
-#     the last) overlaps the device work of the other
-function _driver!(backend, id, out, state, pts, src, s, sT::Settings{T}, B, nb, next, nh, errs, fix,
-                  ::Type{FX}) where {T,FX}
+# --- A driver: two buffer sets and the device axes, pooled per device (the key holds the axes' values)
+function _driver!(backend, id, out, state, pts, src, s, sT::Settings{T}, B, nb, next, errs, fix, wss) where {T}
     sp    = src.ts.spec
     F     = _pfloat(eltype(pts))
+    FX    = _fix_type(T, fix)                       # the slots' Fix type (modes: compile-time; here, not through the spawn)
     nodes = csat_nodes(sp)
-    key   = (T, F, typeof(sT), FX, B, length(sp.R), length(sp.cs.la), length(nodes))
-    sets  = _take(backend, id, key, () -> (_bufset(backend, T, F, sT, sp, B, FX), _bufset(backend, T, F, sT, sp, B, FX)))
-    ax    = (Rax = _device(backend, T.(sp.R)), RC = _device(backend, T.(nodes)))
-    wss   = [workspace(src) for _ in 1:nh]
-    a, b  = sets
-    n     = length(pts)
+    key   = (T, F, typeof(sT), FX, B, sp.R, length(sp.cs.la), nodes)
+    pool  = _take(backend, id, key, () -> (_bufset(backend, T, F, sT, sp, B, FX), _bufset(backend, T, F, sT, sp, B, FX),
+                                           (Rax = _device(backend, T.(sp.R)), RC = _device(backend, T.(nodes)))))
     try
-        j = _claim!(next, nb, B, n)
-        j === nothing && return nothing
-        _prepare!(a, j, wss, out, state, pts, src, s, errs, nodes, fix)
-        _launch!(backend, a, ax, sT)
-        while true
-            jn = _claim!(next, nb, B, n)
-            jn === nothing || _prepare!(b, jn, wss, out, state, pts, src, s, errs, nodes, fix)
-            _collect!(a)
-            jn === nothing || _launch!(backend, b, ax, sT)
-            _finish!(a, wss, out, state, pts, src, s, errs, fix)
-            jn === nothing && return nothing
-            a, b = b, a
-        end
+        _drive!(pool, backend, sT, B, nb, next, wss, out, state, pts, src, s, errs, nodes, fix)
     finally
-        _give(backend, id, key, sets)
+        _give(backend, id, key, pool)
+    end
+end
+
+# --- The batch loop on the pooled sets (function barrier: one dispatch on the untyped pool entry per call); the host
+#     work of one batch (stage of the next, CPU re-solves and results of the last) overlaps the device work of the other
+function _drive!((a, b, ax)::Tuple, backend, sT, B, nb, next, wss, out, state, pts, src, s, errs, nodes, fix)
+    n = length(pts)
+    j = _claim!(next, nb, B, n)
+    j === nothing && return nothing
+    _prepare!(a, j, wss, out, state, pts, src, s, errs, nodes, fix)
+    _launch!(backend, a, ax, sT)
+    while true
+        jn = _claim!(next, nb, B, n)
+        jn === nothing || _prepare!(b, jn, wss, out, state, pts, src, s, errs, nodes, fix)
+        _collect!(a)
+        jn === nothing || _launch!(backend, b, ax, sT)
+        _finish!(a, wss, out, state, pts, src, s, errs, fix)
+        jn === nothing && return nothing
+        a, b = b, a
     end
 end
 
@@ -119,17 +128,28 @@ end
 
 _device(backend, a::Array) = (d = KA.allocate(backend, eltype(a), size(a)); copyto!(d, a); d)
 
-# --- Reused across calls: one entry per backend and device, kept while the sizes match (a call in progress
-#     holds its sets; a concurrent call on the same device allocates its own)
-const _POOL = Dict{Any,Any}()
+# --- Reused across calls: buffer sets and device axes per backend, device and key (the batch size is in the key: the
+#     uploads copy whole buffers, so sizes are not shared), the POOL_MAX most recent kept (callers alternating sizes,
+#     e.g. a calibration, reuse theirs). A call in progress holds its entry; a concurrent call allocates its own
+const _POOL = Any[]
 const _POOL_LOCK = ReentrantLock()
+const _POOL_MAX = 8
 
 function _take(backend, id, key, make)
-    e = lock(() -> pop!(_POOL, (backend, id), nothing), _POOL_LOCK)
-    return e !== nothing && e.key == key ? e.sets : make()
+    e = lock(_POOL_LOCK) do
+        i = findlast(e -> e.backend == backend && e.id == id && e.key == key, _POOL)
+        i === nothing ? nothing : popat!(_POOL, i)
+    end
+    return e === nothing ? make() : e.sets
 end
 
-_give(backend, id, key, sets) = lock(() -> (_POOL[(backend, id)] = (key = key, sets = sets)), _POOL_LOCK)
+function _give(backend, id, key, sets)
+    lock(_POOL_LOCK) do
+        push!(_POOL, (backend = backend, id = id, key = key, sets = sets))
+        length(_POOL) > _POOL_MAX && popfirst!(_POOL)              # the least recently used
+    end
+    return nothing
+end
 
 
 # Batch steps
@@ -150,12 +170,19 @@ end
 function _launch!(backend, set::_BufSet, ax, sT)
     set.na == 0 && return nothing
     hb, db = set.hb, set.db
-    for name in (:pts, :pcs, :fix, :seedr, :seedi, :W, :Fv, :M, :wfl, :qfm, :emog, :LA, :LC, :nw, :CT)
-        copyto!(getfield(db, name), getfield(hb, name))
-    end
+    _upload!(db, hb)
     copyto!(db.act, 1, set.act, 1, set.na)
     _fO2_kernel!(backend)(db.res, db.inn, db.act, db.pts, db.pcs, sT, db.seedr, db.seedi, db.W, db.Fv, db.M, db.wfl,
                           db.qfm, db.emog, db.LA, db.LC, db.nw, ax.Rax, ax.RC, db.CT, db.fix; ndrange = set.na)
+    return nothing
+end
+
+# --- The batch inputs, host -> device (one concrete copyto! per field)
+@inline function _upload!(db, hb)
+    copyto!(db.pts, hb.pts); copyto!(db.pcs, hb.pcs); copyto!(db.fix, hb.fix); copyto!(db.seedr, hb.seedr)
+    copyto!(db.seedi, hb.seedi); copyto!(db.W, hb.W); copyto!(db.Fv, hb.Fv); copyto!(db.M, hb.M)
+    copyto!(db.wfl, hb.wfl); copyto!(db.qfm, hb.qfm); copyto!(db.emog, hb.emog); copyto!(db.LA, hb.LA)
+    copyto!(db.LC, hb.LC); copyto!(db.nw, hb.nw); copyto!(db.CT, hb.CT)
     return nothing
 end
 

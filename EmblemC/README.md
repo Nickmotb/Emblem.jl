@@ -6,16 +6,37 @@ EmblemC is a subproject: `using Emblem` never loads it, and its build tools (Pac
 ## Build
 
 ```sh
-julia --project=EmblemC/build EmblemC/build/build_library.jl            # generic CPU target
+julia --project=EmblemC/build EmblemC/build/build_library.jl            # CPU flavour, generic CPU target
 julia --project=EmblemC/build EmblemC/build/build_library.jl --cpu=native   # this machine only
+julia --project=EmblemC/build EmblemC/build/build_library.jl --gpu=cuda     # GPU flavour (cuda, metal, amdgpu)
 julia --project=EmblemC EmblemC/test/runtests.jl                         # entry points as Julia functions
 julia --project=EmblemC EmblemC/test/smoke.jl                            # C and Fortran callers against the library
 ```
 
-The output goes to `EmblemC/build/libemblem/{lib,include,share}`. Build on each target architecture (Euler for production).
-`include/emblem.h` and `fortran/emblem_api.f90` are generated from `src/layout.jl` (`build/gen_interfaces.jl`).
+The output goes to `EmblemC/build/libemblem/{lib,include,share}` (a GPU flavour: `build/libemblem-<gpu>/`; Windows:
+the DLLs in `bin/`). Build on each target
+architecture (Euler for production). `include/emblem.h` and `fortran/emblem_api.f90` are generated from
+`src/layout.jl` (`build/gen_interfaces.jl`). The C compiler: `--cc`, else `JULIA_CC`, else the first of cc, gcc,
+clang that links; on Windows PackageCompiler's own MinGW if none.
 
-Link: `-L<libemblem>/lib -lemblem -Wl,-rpath,<libemblem>/lib -Wl,-rpath,<libemblem>/lib/julia`.
+Link: `-L<libemblem>/lib -lemblem -Wl,-rpath,<libemblem>/lib -Wl,-rpath,<libemblem>/lib/julia` (Windows:
+`-L<libemblem>/bin -lemblem`, and `bin/` on `PATH` at run time).
+
+**Flavours.** One API and layout; the flavour only decides which devices `emblem_init` can use. The CPU flavour
+compiles EmblemC alone. A GPU flavour (`--gpu=cuda|metal|amdgpu`) compiles a generated project,
+`build/flavour/<gpu>/` (EmblemC, Emblem and the backend package), so the library also holds the backend and
+`EmblemC<Backend>Ext`, and bundles the backend's runtime (lazy artifacts: for CUDA, CUDA_Runtime_jll). Build a GPU
+flavour where that GPU is present: its precompile run then exercises the GPU branch. A GPU flavour's default CPU
+target is PackageCompiler's with `+aes` in every clone (Random123, in every GPU stack, emits AES intrinsics that
+Julia's named targets cannot compile; AES: x86_64 since 2010, ARMv8 crypto). The kernel itself is compiled at run
+time, in `emblem_init` (CUDA on the RTX 4070 SUPER: ~28 s Float64, ~16 s Float32). Its tests and smoke run from the
+flavour project:
+
+```sh
+julia --project=EmblemC/build/flavour/cuda EmblemC/test/runtests.jl           # CPU tests + GPU branch tests
+julia --project=EmblemC/build/flavour/cuda EmblemC/test/smoke.jl --device=gpu [--precision=32]
+julia --project=EmblemC EmblemC/test/smoke.jl --flavour=cuda                  # the CUDA build on the CPU
+```
 
 ## Calls
 
@@ -32,6 +53,37 @@ Link: `-L<libemblem>/lib -lemblem -Wl,-rpath,<libemblem>/lib -Wl,-rpath,<libembl
 | `emblem_finalize()`, `emblem_stop()` | release workspaces, shut the runtime down |
 
 Pass `seeded = 1` always: a cell is warm-started only when its previous solve converged, and a seeded failure is retried cold.
+
+## Devices
+
+`emblem_init(dir, tag, device, precision)`: `EMBLEM_DEVICE_CPU`, `EMBLEM_DEVICE_GPU` or `EMBLEM_DEVICE_AUTO`;
+`precision` 64 or 32 (the GPU's; the CPU always solves in Float64; Metal has no Float64 and runs 32). The rows,
+statuses and states are the same on every device: states move freely between devices and calls. Only
+`emblem_solve_cells` runs on the GPU; `emblem_solve_cell` and `emblem_solve_cells_at_fO2` stay on the CPU.
+
+- **GPU** without a usable device or in the CPU flavour: `EMBLEM_ERR_NO_GPU`. **AUTO** then runs on the CPU
+  (`reason` in `emblem_device_info`: `REASON_NO_GPU_LIB`, `REASON_NO_DEVICE`). To hide the devices from a GPU
+  flavour: `CUDA_VISIBLE_DEVICES=-1` (an empty value is dropped on Windows).
+- **A/B on the caller's cells.** The first seeded call of at least 1024 cells (90 % of them warm) runs on the CPU,
+  the next on the GPU, both timed. A rank calls with its own cells every step, so this settles it for that call
+  size: AUTO keeps the faster device (`n_star` = the probed call size if the GPU won, Inf if the CPU did; calls of
+  at least `n_star` cells go to the GPU). GPU mode stays on the GPU and warns once, with the ratio, if the CPU was
+  faster. `cpu_rate` and `gpu_rate` (cells/s) report the A/B.
+- **Device failure** during a call (memory, launch, kernel): that call is re-run on the CPU and returns `OK`; the
+  process stays on the CPU (`REASON_GPU_FAILED`).
+- **GPU cells** solved on the CPU, in Float64: cells the kernel hands back (`n_redo` in `emblem_last_timing`) and
+  cold retries of failed seeded cells (`n_retry`, as on the CPU). `solve_us` of a GPU cell is the call's wall
+  time over its cells (plus the cell's own time where the CPU re-solved it).
+- **Ranks and devices.** The device is the node-local rank (`SLURM_LOCALID`, `OMPI_COMM_WORLD_LOCAL_RANK`,
+  `MPI_LOCALRANKID`, `PMI_LOCAL_RANK`) modulo the visible devices. The batch (up to 2^16 cells) is sized so that
+  two buffer sets take at most half the device's free memory (`gpu_mem_gb`); ranks share a device.
+- **When the GPU pays.** Only the root solve runs on the device; curve assembly (staging) and the dIW row stay on
+  the rank's CPU threads (~29 of ~41 µs per cell on one thread). On StagYY cells with an RTX 4070 SUPER (consumer
+  card, Float64 at 1/64 rate) the GPU is at most ~1.25× faster in Float64 (1-4 threads, ≥ 12k cells per call),
+  break-even at 3k cells, and slower than 8-16 CPU threads; Float32 up to ~1.6× (benchmark/TimingBenchmark.pdf,
+  section 5). Each GPU process holds ~3.2 GB (Float64; ~1.9 GB Float32) of device memory, mostly the kernel's
+  reserved local memory: count ranks per GPU accordingly. Data-centre GPUs (Float64 at half rate) and large calls
+  per rank (3D, or one rank gathering its node's cells) are where it is meant to pay; AUTO measures it per rank.
 
 ## Threads and Slurm
 

@@ -8,25 +8,30 @@
 extern "C" {
 #endif
 
-#define EMBLEM_NIN            8
-#define EMBLEM_NOUT           43
-#define EMBLEM_NSTATE         64
-#define EMBLEM_NEXTRA         25
-#define EMBLEM_NTIMING        8
-#define EMBLEM_NDEVICE        7
-#define EMBLEM_FRAME_ABS      0
-#define EMBLEM_FRAME_DFMQ     1
-#define EMBLEM_FRAME_DIW      2
-#define EMBLEM_DEVICE_AUTO    0
-#define EMBLEM_DEVICE_CPU     1
-#define EMBLEM_DEVICE_GPU     2
-#define EMBLEM_OK             0
-#define EMBLEM_ERR_NOT_READY  1
-#define EMBLEM_ERR_INIT       2
-#define EMBLEM_ERR_ARGUMENT   3
-#define EMBLEM_ERR_NO_GPU     4
-#define EMBLEM_ERR_INTERNAL   5
-#define EMBLEM_CELL_ERROR     255
+#define EMBLEM_NIN               8
+#define EMBLEM_NOUT              43
+#define EMBLEM_NSTATE            64
+#define EMBLEM_NEXTRA            25
+#define EMBLEM_NTIMING           9
+#define EMBLEM_NDEVICE           8
+#define EMBLEM_FRAME_ABS         0
+#define EMBLEM_FRAME_DFMQ        1
+#define EMBLEM_FRAME_DIW         2
+#define EMBLEM_DEVICE_AUTO       0
+#define EMBLEM_DEVICE_CPU        1
+#define EMBLEM_DEVICE_GPU        2
+#define EMBLEM_OK                0
+#define EMBLEM_ERR_NOT_READY     1
+#define EMBLEM_ERR_INIT          2
+#define EMBLEM_ERR_ARGUMENT      3
+#define EMBLEM_ERR_NO_GPU        4
+#define EMBLEM_ERR_INTERNAL      5
+#define EMBLEM_CELL_ERROR        255
+#define EMBLEM_REASON_REQUESTED  0
+#define EMBLEM_REASON_NO_GPU_LIB 1
+#define EMBLEM_REASON_NO_DEVICE  2
+#define EMBLEM_REASON_CALIBRATED 3
+#define EMBLEM_REASON_GPU_FAILED 4
 
 /* Cell status (EMBLEM Status) */
 #define EMBLEM_STATUS_NOT_SOLVED      0
@@ -104,6 +109,7 @@ extern "C" {
 #define EMBLEM_TIMING_n_retry        5
 #define EMBLEM_TIMING_mean_iters     6
 #define EMBLEM_TIMING_device         7
+#define EMBLEM_TIMING_n_redo         8
 
 /* DEVICE rows */
 #define EMBLEM_DEVICE_device         0
@@ -113,6 +119,7 @@ extern "C" {
 #define EMBLEM_DEVICE_n_star         4
 #define EMBLEM_DEVICE_cpu_rate       5
 #define EMBLEM_DEVICE_gpu_rate       6
+#define EMBLEM_DEVICE_precision      7
 
 /* Runtime (emblem_start.c): threads explicit, else EMBLEM_NUM_THREADS, SLURM_CPUS_PER_TASK, 1 under Slurm/MPI,
    affinity (Linux), 1. Returns the thread count. Once per process, before any other call. */

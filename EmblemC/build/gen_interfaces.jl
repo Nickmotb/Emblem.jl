@@ -17,7 +17,10 @@ const SCALARS = [("NIN", NIN), ("NOUT", NOUT), ("NSTATE", NSTATE), ("NEXTRA", NE
                  ("DEVICE_AUTO", EmblemC.DEVICE_AUTO), ("DEVICE_CPU", EmblemC.DEVICE_CPU), ("DEVICE_GPU", EmblemC.DEVICE_GPU),
                  ("OK", EmblemC.OK), ("ERR_NOT_READY", EmblemC.ERR_NOT_READY), ("ERR_INIT", EmblemC.ERR_INIT),
                  ("ERR_ARGUMENT", EmblemC.ERR_ARGUMENT), ("ERR_NO_GPU", EmblemC.ERR_NO_GPU),
-                 ("ERR_INTERNAL", EmblemC.ERR_INTERNAL), ("CELL_ERROR", EmblemC.CELL_ERROR)]
+                 ("ERR_INTERNAL", EmblemC.ERR_INTERNAL), ("CELL_ERROR", EmblemC.CELL_ERROR),
+                 ("REASON_REQUESTED", EmblemC.REASON_REQUESTED), ("REASON_NO_GPU_LIB", EmblemC.REASON_NO_GPU_LIB),
+                 ("REASON_NO_DEVICE", EmblemC.REASON_NO_DEVICE), ("REASON_CALIBRATED", EmblemC.REASON_CALIBRATED),
+                 ("REASON_GPU_FAILED", EmblemC.REASON_GPU_FAILED)]
 const STATUS  = [(string(s), Int(s)) for s in instances(Emblem.Status)]
 const GROUPS  = [("IN", INPUT_NAMES), ("OUT", OUTPUT_NAMES), ("TIMING", TIMING_NAMES), ("DEVICE", DEVICE_NAMES)]
 
@@ -40,7 +43,7 @@ function header()
     #endif
     """)
     for (k, v) in SCALARS
-        println(io, "#define EMBLEM_$(rpad(k, 14)) $(Int(v))")
+        println(io, "#define EMBLEM_$(rpad(k, 17)) $(Int(v))")
     end
     println(io, "\n/* Cell status (EMBLEM Status) */")
     for (k, v) in STATUS
@@ -79,7 +82,7 @@ function header()
     return String(take!(io))
 end
 
-fparam(k, v) = "  integer(c_int), parameter :: EMB_$(rpad(k, 15)) = $(Int(v))"
+fparam(k, v) = "  integer(c_int), parameter :: EMB_$(rpad(k, 17)) = $(Int(v))"
 
 function fortran()
     io = IOBuffer()
