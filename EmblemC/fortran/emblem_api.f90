@@ -5,12 +5,14 @@ module emblem_api
   use, intrinsic :: iso_c_binding
   implicit none
 
+  logical, parameter :: EMB_LIB_PRESENT = .true.
   integer(c_int), parameter :: EMB_NIN               = 8
-  integer(c_int), parameter :: EMB_NOUT              = 43
-  integer(c_int), parameter :: EMB_NSTATE            = 64
-  integer(c_int), parameter :: EMB_NEXTRA            = 25
+  integer(c_int), parameter :: EMB_NOUT              = 47
+  integer(c_int), parameter :: EMB_NSTATE            = 68
+  integer(c_int), parameter :: EMB_NEXTRA            = 29
   integer(c_int), parameter :: EMB_NTIMING           = 9
   integer(c_int), parameter :: EMB_NDEVICE           = 8
+  integer(c_int), parameter :: EMB_NSET              = 3
   integer(c_int), parameter :: EMB_FRAME_ABS         = 0
   integer(c_int), parameter :: EMB_FRAME_DFMQ        = 1
   integer(c_int), parameter :: EMB_FRAME_DIW         = 2
@@ -91,8 +93,12 @@ module emblem_api
   integer(c_int), parameter :: EMB_OUT_redox_regime  = 39
   integer(c_int), parameter :: EMB_OUT_carbon_regime = 40
   integer(c_int), parameter :: EMB_OUT_out_of_grid   = 41
-  integer(c_int), parameter :: EMB_OUT_solve_us      = 42
-  integer(c_int), parameter :: EMB_OUT_Oex           = 43
+  integer(c_int), parameter :: EMB_OUT_FeM_solid     = 42
+  integer(c_int), parameter :: EMB_OUT_FeR_bulk      = 43
+  integer(c_int), parameter :: EMB_OUT_XCO2_melt     = 44
+  integer(c_int), parameter :: EMB_OUT_XH2_melt      = 45
+  integer(c_int), parameter :: EMB_OUT_solve_us      = 46
+  integer(c_int), parameter :: EMB_OUT_Oex           = 47
   ! TIMING rows
   integer(c_int), parameter :: EMB_TIMING_wall_s     = 1
   integer(c_int), parameter :: EMB_TIMING_busy_max_s = 2
@@ -112,6 +118,10 @@ module emblem_api
   integer(c_int), parameter :: EMB_DEVICE_cpu_rate   = 6
   integer(c_int), parameter :: EMB_DEVICE_gpu_rate   = 7
   integer(c_int), parameter :: EMB_DEVICE_precision  = 8
+  ! SET rows
+  integer(c_int), parameter :: EMB_SET_fluid_Pmax    = 1
+  integer(c_int), parameter :: EMB_SET_XCO2_max      = 2
+  integer(c_int), parameter :: EMB_SET_XH2_max       = 3
 
   interface
     integer(c_int) function emblem_start(nthreads_req) bind(C, name="emblem_start")
@@ -120,6 +130,10 @@ module emblem_api
     end function
     subroutine emblem_stop() bind(C, name="emblem_stop")
     end subroutine
+    integer(c_int) function emblem_settings(values) bind(C, name="emblem_settings")
+      import :: c_int, c_double
+      real(c_double), intent(in) :: values(*)
+    end function
     integer(c_int) function emblem_init_c(tables_dir, tag, device_mode, precision) bind(C, name="emblem_init")
       import :: c_int, c_char
       character(kind=c_char), dimension(*), intent(in) :: tables_dir, tag
@@ -137,7 +151,8 @@ module emblem_api
       integer(c_int), value :: n
       real(c_double), intent(out) :: state(*)
     end function
-    integer(c_int) function emblem_solve_cells(n, inp, state, seeded, out, status) bind(C, name="emblem_solve_cells")
+    integer(c_int) function emblem_solve_cells(n, inp, state, seeded, out, status) &
+        bind(C, name="emblem_solve_cells")
       import :: c_int, c_double
       integer(c_int), value :: n, seeded
       real(c_double), intent(in) :: inp(*)
@@ -145,7 +160,8 @@ module emblem_api
       real(c_double), intent(out) :: out(*)
       integer(c_int), intent(out) :: status(*)
     end function
-    integer(c_int) function emblem_solve_cell(inp, state, seeded, out, status) bind(C, name="emblem_solve_cell")
+    integer(c_int) function emblem_solve_cell(inp, state, seeded, out, status) &
+        bind(C, name="emblem_solve_cell")
       import :: c_int, c_double
       integer(c_int), value :: seeded
       real(c_double), intent(in) :: inp(*)
@@ -186,10 +202,10 @@ contains
 
   ! The library's layout matches this module's constants
   logical function emblem_layout_ok()
-    integer(c_int) :: sz(6)
+    integer(c_int) :: sz(7)
     emblem_layout_ok = emblem_layout(sz) == EMB_OK
     emblem_layout_ok = emblem_layout_ok .and. all(sz == [EMB_NIN, EMB_NOUT, EMB_NSTATE, EMB_NEXTRA, &
-                                                        EMB_NTIMING, EMB_NDEVICE])
+                                                        EMB_NTIMING, EMB_NDEVICE, EMB_NSET])
   end function
 
 end module emblem_api

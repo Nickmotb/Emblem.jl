@@ -162,6 +162,14 @@ Emblem.refresh(rec::SolidRecord, ::Point, R, ::_FixedSource) = rec
             @test o.Cw_solid <= exp(sol.curves.water.lC[end]) * (1 + 1e-12)
             @test o.C_solid + o.C_melt + o.C_fluid ≈ (p.C > 0 ? 1 : 0) atol = 1e-10
             @test o.H_solid + o.H_melt + o.H_fluid ≈ 1 atol = 1e-10
+            # Melt mole fractions give back the melt's carbon and H2; bulk Fe³⁺/ΣFe between solid and melt
+            nox = p.phi * sum(Emblem.oxide_moles(p.melt))
+            Xc, Xh = o.XCO2_melt, o.XH2_melt
+            @test r.C_melt ≈ Emblem.ATOMIC_MASS.C * nox * Xc / (1 - Xc) atol = 1e-15
+            @test r.H_meltH2 ≈ Emblem.SPECIES_MASS.H2O * nox * Xh / (1 - Xh) atol = 1e-15
+            p.phi == 0 && @test Xc == Xh == 0 && o.FeR_bulk ≈ o.FeR_solid
+            @test min(o.FeR_solid, p.phi > 0 ? o.FeR_melt : o.FeR_solid) - 1e-12 <= o.FeR_bulk <=
+                  max(o.FeR_solid, p.phi > 0 ? o.FeR_melt : o.FeR_solid) + 1e-12
             # Carbon regime follows the side of EMOG; no carbon is its own regime
             fE = point_constants(1e4 * p.P, p.T).logfO2_EMOG
             p.C == 0 && @test o.carbon_regime == Emblem.NO_CARBON
@@ -182,7 +190,8 @@ Emblem.refresh(rec::SolidRecord, ::Point, R, ::_FixedSource) = rec
             us = x.extras[findfirst(==(:solve_us), Emblem._SELECTABLE)]
             @test isfinite(us) && us > 0 && o.solve_us == sol.solve_us > 0
             # Lean (GPU) profile: same values for the kernel-safe fields
-            ks = Emblem.select_outputs(:FeR_solid, :aH2O, :C_fluid, :H_solid, :X_H2O, :carbon_regime)
+            ks = Emblem.select_outputs(:FeR_solid, :FeR_bulk, :aH2O, :C_fluid, :H_solid, :X_H2O, :XCO2_melt,
+                                       :XH2_melt, :carbon_regime)
             g  = solve_point(p, src, Settings(extras = ks), GPUDevice()).result
             c  = solve_point(p, src, Settings(extras = ks)).result
             @test all(isapprox(a, b; rtol = 1e-6, atol = 1e-12) for (a, b) in zip(g.extras, c.extras))

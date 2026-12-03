@@ -15,8 +15,9 @@ julia --project=EmblemC EmblemC/test/smoke.jl                            # C and
 
 The output goes to `EmblemC/build/libemblem/{lib,include,share}` (a GPU flavour: `build/libemblem-<gpu>/`; Windows:
 the DLLs in `bin/`). Build on each target
-architecture (Euler for production). `include/emblem.h` and `fortran/emblem_api.f90` are generated from
-`src/layout.jl` (`build/gen_interfaces.jl`). The C compiler: `--cc`, else `JULIA_CC`, else the first of cc, gcc,
+architecture (Euler for production). `include/emblem.h`, `fortran/emblem_api.f90` and `fortran/emblem_api_dummy.f90`
+(the same module with failing stubs and `EMB_LIB_PRESENT = .false.`, for consumer builds without the library) are
+generated from `src/layout.jl` (`build/gen_interfaces.jl`). The C compiler: `--cc`, else `JULIA_CC`, else the first of cc, gcc,
 clang that links; on Windows PackageCompiler's own MinGW if none.
 
 Link: `-L<libemblem>/lib -lemblem -Wl,-rpath,<libemblem>/lib -Wl,-rpath,<libemblem>/lib/julia` (Windows:
@@ -43,6 +44,7 @@ julia --project=EmblemC EmblemC/test/smoke.jl --flavour=cuda                  # 
 | Call | Purpose |
 |---|---|
 | `emblem_start(n)` | start the runtime once per rank; returns the thread count |
+| `emblem_settings(values)` | before `emblem_init`: EMBLEM settings (`SET` rows: `fluid_Pmax`, `XCO2_max`, `XH2_max`), NaN = default |
 | `emblem_init(dir, tag, device, precision)` | load the tables, one workspace per thread |
 | `emblem_layout_ok()` (Fortran) | compiled constants match the library |
 | `emblem_reset_state(n, state)` | blank warm-start states (allocation, restart) |

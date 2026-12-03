@@ -9,11 +9,12 @@ extern "C" {
 #endif
 
 #define EMBLEM_NIN               8
-#define EMBLEM_NOUT              43
-#define EMBLEM_NSTATE            64
-#define EMBLEM_NEXTRA            25
+#define EMBLEM_NOUT              47
+#define EMBLEM_NSTATE            68
+#define EMBLEM_NEXTRA            29
 #define EMBLEM_NTIMING           9
 #define EMBLEM_NDEVICE           8
+#define EMBLEM_NSET              3
 #define EMBLEM_FRAME_ABS         0
 #define EMBLEM_FRAME_DFMQ        1
 #define EMBLEM_FRAME_DIW         2
@@ -49,7 +50,7 @@ extern "C" {
 #define EMBLEM_IN_P              0  /* pressure [GPa] */
 #define EMBLEM_IN_T              1  /* temperature [K] */
 #define EMBLEM_IN_phi            2  /* melt mass fraction [-] */
-#define EMBLEM_IN_Oex            3  /* excess oxygen [-], signed */
+#define EMBLEM_IN_Oex            3  /* --- Settings the caller may set (emblem_settings, before emblem_init); NaN keeps EMBLEM's default */
 #define EMBLEM_IN_C              4  /* carbon [-] */
 #define EMBLEM_IN_H              5  /* hydrogen as H2O [-] */
 #define EMBLEM_IN_x_solid        6  /* basalt fraction of the solid [-], 0..1 */
@@ -97,8 +98,12 @@ extern "C" {
 #define EMBLEM_OUT_redox_regime   38
 #define EMBLEM_OUT_carbon_regime  39
 #define EMBLEM_OUT_out_of_grid    40
-#define EMBLEM_OUT_solve_us       41
-#define EMBLEM_OUT_Oex            42
+#define EMBLEM_OUT_FeM_solid      41
+#define EMBLEM_OUT_FeR_bulk       42
+#define EMBLEM_OUT_XCO2_melt      43
+#define EMBLEM_OUT_XH2_melt       44
+#define EMBLEM_OUT_solve_us       45
+#define EMBLEM_OUT_Oex            46
 
 /* TIMING rows */
 #define EMBLEM_TIMING_wall_s         0
@@ -121,11 +126,17 @@ extern "C" {
 #define EMBLEM_DEVICE_gpu_rate       6
 #define EMBLEM_DEVICE_precision      7
 
+/* SET rows */
+#define EMBLEM_SET_fluid_Pmax     0
+#define EMBLEM_SET_XCO2_max       1
+#define EMBLEM_SET_XH2_max        2
+
 /* Runtime (emblem_start.c): threads explicit, else EMBLEM_NUM_THREADS, SLURM_CPUS_PER_TASK, 1 under Slurm/MPI,
    affinity (Linux), 1. Returns the thread count. Once per process, before any other call. */
 int  emblem_start(int nthreads_req);
 void emblem_stop(void);
 
+int32_t emblem_settings(const double *values);    /* NSET values (SET rows), NaN = default; before emblem_init */
 int32_t emblem_init(const char *tables_dir, const char *tag, int32_t device_mode, int32_t precision);
 int32_t emblem_layout(int32_t *sizes);
 int32_t emblem_nthreads(void);

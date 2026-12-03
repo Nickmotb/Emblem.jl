@@ -5,7 +5,7 @@ using Emblem: _solve_point, _solve_at_fO2, _with_fO2, Fix, PointState, CPUDevice
               workspace, logfO2_IW, GPA_TO_BAR
 using EmblemC: NIN, NOUT, NSTATE, SETTINGS, OK, FRAME_ABS, FRAME_DFMQ, FRAME_DIW, emblem_init, emblem_layout,
                emblem_reset_state, emblem_solve_cells, emblem_solve_cell, emblem_solve_cells_at_fO2, emblem_last_timing,
-               emblem_device_info, emblem_finalize
+               emblem_device_info, emblem_finalize, emblem_settings
 
 const GEN = joinpath(pkgdir(Emblem), "gen")
 const IUS = findfirst(==(:solve_us), EmblemC.EXTRA_NAMES)
@@ -27,8 +27,8 @@ core(r) = (getfield(r, i) for i in 3:2+length(EmblemC.CORE_NAMES))
 
 @testset "EmblemC" begin
     @test emblem_init(Base.unsafe_convert(Cstring, GEN), Base.unsafe_convert(Cstring, "coarse"), Cint(1), Cint(64)) == OK
-    sz = zeros(Cint, 6); @test emblem_layout(pointer(sz)) == OK
-    @test sz[1:3] == [NIN, NOUT, NSTATE]
+    sz = zeros(Cint, 7); @test emblem_layout(pointer(sz)) == OK
+    @test sz[1:3] == [NIN, NOUT, NSTATE] && sz[7] == EmblemC.NSET
     src = EmblemC.CTX[].src; ws = workspace(src)
     n   = 200
     x   = cells(n)
@@ -132,6 +132,29 @@ core(r) = (getfield(r, i) for i in 3:2+length(EmblemC.CORE_NAMES))
         @test d[1] == EmblemC.DEVICE_CPU && d[3] == Threads.nthreads() && d[8] == 64
         @test emblem_finalize() == OK
         @test emblem_solve_cells(Cint(n), pointer(x), pointer(st), Cint(1), pointer(out), pointer(status)) == EmblemC.ERR_NOT_READY
+    end
+
+    @testset "Settings: before init, NaN = default, solves follow them" begin
+        v(a...) = collect(Float64, a)
+        @test emblem_settings(pointer(v(-1.0, NaN, NaN))) == EmblemC.ERR_ARGUMENT     # Pmax > 0
+        @test emblem_settings(pointer(v(NaN, 1.0, NaN))) == EmblemC.ERR_ARGUMENT      # X ceilings in (0, 1)
+        @test emblem_settings(pointer(v(10.0, NaN, 0.2))) == OK
+        @test emblem_init(Base.unsafe_convert(Cstring, GEN), Base.unsafe_convert(Cstring, "coarse"), Cint(1), Cint(64)) == OK
+        s = EmblemC.CTX[].settings
+        @test s.fluid_Pmax == 10.0 && s.XCO2_max == SETTINGS.XCO2_max && s.XH2_max == 0.2 && s.extras == SETTINGS.extras
+        @test emblem_settings(pointer(v(NaN, NaN, NaN))) == EmblemC.ERR_ARGUMENT      # after init: refused
+        m = 60; xm = x[:, 1:m]; sm = zeros(NSTATE, m); om = zeros(NOUT, m); stm = zeros(Cint, m)
+        emblem_reset_state(Cint(m), pointer(sm))
+        @test emblem_solve_cells(Cint(m), pointer(xm), pointer(sm), Cint(1), pointer(om), pointer(stm)) == OK
+        nd = 0
+        for k in 1:m
+            ref = _solve_point(ws, point(xm, k), src, s, CPUDevice()).result
+            @test isequal(collect(core(ref)), om[1:length(EmblemC.CORE_NAMES), k])
+            nd += !isequal(ref.logfO2, _solve_point(ws, point(xm, k), src, SETTINGS, CPUDevice()).result.logfO2)
+        end
+        @test nd > 0                                                  # cells above 10 GPa see the lower fluid_Pmax
+        @test emblem_finalize() == OK
+        @test emblem_settings(pointer(v(NaN, NaN, NaN))) == OK && EmblemC.NEXT[] == SETTINGS
     end
 end
 

@@ -91,7 +91,7 @@ function InnerTrial(p::Point, pc::PointConstants, s::Settings, tm, f)
     NH   = 2convert(F, p.H) / convert(F, SPECIES_MASS.H2O)
     fixC, fixH, fixn = aC_fixed(fix), fH2_fixed(fix), n_fixed(fix)
     hasC = (NC > 0 && !carbon_negligible(p, s, tm.iron_solid, tm.iron_melt, F)) || fixC
-    hasH = NH > 0 || fixH
+    hasH = (NH > 0 && !hydrogen_negligible(p, s, tm.iron_solid, tm.iron_melt, F)) || fixH
     deep = p.P > s.fluid_Pmax
     a    = SVector{N_SPECIES,F}(ntuple(i -> pc.lnK[i] + convert(F, NU_O2[i]) * ln10 * fF - lnP, Val(N_SPECIES)))
     on   = ntuple(i -> s.species[i] && (hasC || NU_C[i] == 0) && (hasH || NU_H2[i] == 0), Val(N_SPECIES))
@@ -138,7 +138,7 @@ struct InnerResult{F<:Real}
     converged::Bool
     escalated::Bool                 # φ stalled: full (z, ln φ) Newton used
     fallback::Bool                  # nested 1D fallback used
-    hfloor::Bool                    # solid water exceeds the hydrogen budget at the lowest fH2
+    hfloor::Bool                    # solid water exceeds the hydrogen budget at the lowest fH2: y pinned, solid holds it
     deferred::Bool                  # lean (GPU) profile could not solve it: re-solve on the CPU
 end
 
@@ -183,18 +183,22 @@ end
     return SVector(promote(r1, r2, r3)...)
 end
 
-# --- Residual in z = (x, y, u)
+# --- Residual in z = (x, y, u). hpin: y pinned at the box floor (hydrogen floor), the H row is the pin: the solid
+#     takes the budget there
 struct _Res3{A,B,P}
     tr::A
     tm::B
     lnφ::P
     fluid::Bool
+    hpin::Bool
 end
+
+_Res3(tr, tm, lnφ, fluid::Bool) = _Res3(tr, tm, lnφ, fluid, false)
 
 @inline function (r::_Res3)(z)
     n  = r.fluid ? exp(z[3]) : zero(z[3])
     FC, FH, S, _ = _balances(r.tr, r.tm, z[1], z[2], n, r.lnφ)
-    return _rows(r.tr, z, FC, FH, S, r.fluid)
+    return _rows(r.tr, z, FC, r.hpin ? z[2] - r.tr.lo[2] : FH, S, r.fluid)
 end
 
 # --- Residual in w = (x, y, u, ln φ₁…₇)
@@ -349,9 +353,9 @@ const _RUNNING, _CONVERGED, _ESCALATE, _FAILED = Int8(0), Int8(1), Int8(2), Int8
 
 # --- Trust-region Newton in z at lagged φ --> acceptance means lnφ refresh
 function _lagged(tr::InnerTrial, tm, z::SVector{3,T}, lnφ, lo, hi, fluid::Bool, s::Settings, tol, ptol,
-                 esc::Bool = true) where {T}
+                 esc::Bool = true, hpin::Bool = false) where {T}
     Δ     = convert(T, s.tr_radius)
-    R     = _Res3(tr, tm, lnφ, fluid)
+    R     = _Res3(tr, tm, lnφ, fluid, hpin)
     F, J  = _valjac(R, z)
     lag   = fluid && !tr.deep                                 # φ only enters through the fluid moles
     dφ    = lag ? convert(T, Inf) : zero(T)
@@ -404,7 +408,7 @@ function _lagged(tr::InnerTrial, tm, z::SVector{3,T}, lnφ, lo, hi, fluid::Bool,
             acc = acc || (!esc && slow)
             Gp, rp = G, r
             lnφ   = new
-            R = _Res3(tr, tm, lnφ, fluid)
+            R = _Res3(tr, tm, lnφ, fluid, hpin)
             F, J = _valjac(R, z)
         elseif moved
             F, J = _valjac(R, z)
@@ -623,14 +627,14 @@ end
 # ======================================================================================================
 
 # --- One exact Newton step for Dual inputs: the implicit derivative through the closures (and φ)
-@inline function _final_step(tr::InnerTrial, tm, z, lnφ, fluid::Bool)
+@inline function _final_step(tr::InnerTrial, tm, z, lnφ, fluid::Bool, hpin::Bool = false)
     if fluid && !tr.deep
         w = SVector(z..., lnφ...)
         F, J = _valjac(_Res10(tr, tm, _dstart(tr, z, lnφ)), w)
         w = w - _linsolve(J, F)
         return _zpart(w), _φpart(w)
     end
-    F, J = _valjac(_Res3(tr, tm, lnφ, fluid), z)
+    F, J = _valjac(_Res3(tr, tm, lnφ, fluid, hpin), z)
     return z - _linsolve(J, F), lnφ
 end
 
@@ -699,10 +703,12 @@ function _solve(tr::InnerTrial{F}, tm, s::Settings, x0, y0, φ0, zw, wf::Bool, i
     oy     = tr.hasH && !fH2_fixed(tr)
     forced = oy && _balances(tr, tm, x0, tr.ycap, nz, lnφ)[2] < 0
     hfloor = oy && _balances(tr, tm, x0, tr.lo[2], nz, lnφ)[2] > 0
-    if hfloor                                                  # solid water holds more than the budget
+    if hfloor                                                  # solid water holds more than the budget even here:
+        # the root lies below the floor, where every other H host holds less still (nothing at fH2 ~ e^-140). y pinned,
+        # the solid takes the budget (volatile_partition), x closes carbon
         lo = SVector(tr.lo[1], tr.lo[2], nz)
         r  = _lagged(tr, tm, SVector(x0, tr.lo[2], nz), lnφ, lo, lo .+ SVector(tr.hi[1] - tr.lo[1], 0, 0),
-                     false, s, tol, ptol)
+                     false, s, tol, ptol, true, true)
         q  = _phi_fixed(tr, r.z, φ0, s, ptol, dev)
         return _finish(tr, tm, r.z, q.lnφ, false, it0 + r.it, r.state, false, false, true)
     end
@@ -767,11 +773,11 @@ function _from_fallback(tr::InnerTrial{F}, tm, ::Settings, tol, ptol, it, ::GPUD
                      _FAILED, false, false, false, true)
 end
 
-# --- Result with the exact derivative step for Dual inputs (not at the floor, where F_H ≠ 0 pins y)
+# --- Result with the exact derivative step for Dual inputs (at the hydrogen floor with the pinned H row)
 function _finish(tr::InnerTrial{F}, tm, z, lnφ, fluid::Bool, it, state, escalated, fallback, hfloor) where {F}
-    if !(F <: AbstractFloat) && state == _CONVERGED && (tr.hasC || tr.hasH) && !hfloor
+    if !(F <: AbstractFloat) && state == _CONVERGED && (tr.hasC || tr.hasH)
         zf = fluid ? z : SVector(z[1], z[2], zero(F))
-        zf, lnφ = _final_step(tr, tm, zf, lnφ, fluid)
+        zf, lnφ = _final_step(tr, tm, zf, lnφ, fluid, hfloor)
         z = fluid ? zf : SVector(zf[1], zf[2], z[3])
     end
     return _assemble(tr, z, lnφ, fluid, it, state, escalated, fallback, hfloor, false)
@@ -839,12 +845,17 @@ function volatile_partition(tr::InnerTrial{F}, tm, r::InnerResult) where {F}
     Cs  = tr.hasC ? sc.solid + Z : tr.NC + Z                          # negligible carbon: O-free, as graphite
     Ccb = tr.hasC ? sc.carbonate + Z : Z
     la  = !tr.hasH ? Z : tr.deep ? (primal(r.y) > 0 ? zero(r.y) : r.y) + Z : ln_aw(tm.water, r.y, f) + Z
+    Hm  = tr.hasH ? mH * hydrogen(tm.water_melt, la) + Z : Z
+    Hm2 = tr.hasH && !tr.deep ? mH * hydrogen(tm.H2_melt, r.y) + Z : Z
+    Hf  = mH * r.n * sum(2 .* SVector{N_SPECIES,F}(NU_H2) .* r.X) + Z
+    # Negligible H, and the hydrogen floor: the solid holds the budget (what the other hosts leave of it)
+    Hs  = !tr.hasH ? mH * tr.NH + Z : r.hfloor ? mH * tr.NH - Hm - Hm2 - Hf : mH * hydrogen(tm.water_solid, la) + Z
     return (C_graphite  = mC * (Cs - Ccb),
             C_carbonate = mC * Ccb,
             C_melt      = tr.hasC ? mC * carbon(tm.C_melt, r.x, f) + Z : Z,
             C_fluid     = mC * r.n * sum(SVector{N_SPECIES,F}(NU_C) .* r.X) + Z,
-            H_solid     = tr.hasH ? mH * hydrogen(tm.water_solid, la) + Z : Z,
-            H_melt      = tr.hasH ? mH * hydrogen(tm.water_melt, la) + Z : Z,
-            H_meltH2    = tr.hasH && !tr.deep ? mH * hydrogen(tm.H2_melt, r.y) + Z : Z,
-            H_fluid     = mH * r.n * sum(2 .* SVector{N_SPECIES,F}(NU_H2) .* r.X) + Z)
+            H_solid     = Hs,
+            H_melt      = Hm,
+            H_meltH2    = Hm2,
+            H_fluid     = Hf)
 end

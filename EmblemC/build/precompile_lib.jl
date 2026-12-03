@@ -33,7 +33,7 @@ init(mode, prec) = GC.@preserve GEN EmblemC.emblem_init(Base.unsafe_convert(Cstr
 
 # --- Every entry point on the device init chose; on a GPU, also calls of PROBE_MIN+ cells (the A/B: CPU, then GPU)
 function calls(sizes)
-    sz = zeros(Cint, 6); GC.@preserve sz check(EmblemC.emblem_layout(pointer(sz)))
+    sz = zeros(Cint, 7); GC.@preserve sz check(EmblemC.emblem_layout(pointer(sz)))
     EmblemC.emblem_nthreads()
     for n in sizes
         x = cells(n); st = zeros(NSTATE, n); out = zeros(NOUT, n); status = zeros(Cint, n); fo = zeros(n)
@@ -61,6 +61,8 @@ function calls(sizes)
 end
 
 function exercise()
+    s = fill(NaN, EmblemC.NSET)                              # settings: defaults (before any init)
+    GC.@preserve s check(EmblemC.emblem_settings(pointer(s)))
     if FLAVOUR == "none"
         init(DEVICE_GPU, 64) == ERR_NO_GPU || error("GPU mode in a CPU build")
     else

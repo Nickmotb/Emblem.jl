@@ -32,6 +32,7 @@ struct Outputs{F<:Real,E<:Tuple}
     # Iron redox
     FeR_solid::F                    # solid Fe³⁺/ΣFe (metal-aware) [-]
     FeR_melt::F                     # melt Fe³⁺/ΣFe [-]
+    FeR_bulk::F                     # solid + melt Fe³⁺/ΣFe, weighted by their Fe moles [-]
     metal_wt::F                     # native Fe mass fraction of the solid [-]
     FeM_solid::F                    # solid Fe⁰/ΣFe, total [-]
     FeM_net::F                      # solid Fe⁰/ΣFe from the net oxygen alone (lower bound) [-]
@@ -62,13 +63,16 @@ struct Outputs{F<:Real,E<:Tuple}
     Cw_solid::F                     # solid water content [wt% H2O of the solid]
     S_H2O_melt::F                   # melt molecular H2O [wt%]
     S_OH_melt::F                    # melt OH, as H2O [wt%]
+    # Melt volatiles (0 without melt)
+    XCO2_melt::F                    # melt CO2 mole fraction [-]
+    XH2_melt::F                     # melt H2 mole fraction [-] (0 above fluid_Pmax)
     # Flags
     graphite::Bool                  # graphite / diamond present
     carbonate::Bool                 # carbonate present
     has_fluid::Bool                 # free fluid present
     pinned::Bool                    # a sink at one of its ends (or absent): fO2 equality may not hold
     deep::Bool                      # above fluid_Pmax (ideal pure water)
-    hfloor::Bool                    # solid water exceeds the hydrogen budget at the lowest fH2
+    hfloor::Bool                    # solid water exceeds the hydrogen budget at the lowest fH2: the solid holds it
     escalated::Bool                 # coupled (z, ln φ) Newton used
     fallback::Bool                  # nested fallback used
     out_of_grid::Bool               # P or T outside the table grid: records taken at its edge (table sources)
@@ -233,10 +237,14 @@ _out(::Extra{:dIW}, c)  = c.res.logfO2 - _out(Extra{:IW}(), c)
     clip = disp - min(disp, dcap) > convert(F, 1e-9)
     disp = min(disp, dcap)
     FeM  = diss + disp
-    return (FeR_solid = clamp(Rnet + 2FeM, Z, one(F)), FeR_melt = mi.cap > 0 ? res.O_melt / mi.cap : Z,
-            metal_wt = metal, FeM_solid = FeM, FeM_net = FeMn, FeM_diss = diss, FeM_disp = disp, fe_clipped = clip)
+    Rs   = clamp(Rnet + 2FeM, Z, one(F))
+    Rm   = mi.cap > 0 ? res.O_melt / mi.cap : Z
+    nFem = 2mi.cap / convert(F, ATOMIC_MASS.O)                       # Fe in the melt [mol / g point]
+    Rb   = nFe + nFem > 0 ? (Rs * nFe + Rm * nFem) / (nFe + nFem) : Z
+    return (FeR_solid = Rs, FeR_melt = Rm, FeR_bulk = Rb, metal_wt = metal, FeM_solid = FeM, FeM_net = FeMn,
+            FeM_diss = diss, FeM_disp = disp, fe_clipped = clip)
 end
-for k in (:FeR_solid, :FeR_melt, :metal_wt, :FeM_solid, :FeM_net, :FeM_diss, :FeM_disp, :fe_clipped)
+for k in (:FeR_solid, :FeR_melt, :FeR_bulk, :metal_wt, :FeM_solid, :FeM_net, :FeM_diss, :FeM_disp, :fe_clipped)
     @eval _out(::Extra{$(QuoteNode(k))}, c) = _iron(c).$k
 end
 
@@ -276,6 +284,12 @@ _out(::Extra{:aH2O}, c)       = exp(_la(c))
 _out(::Extra{:Cw_solid}, c)   = c.tr.hasH ? capacity(c.tm.water_solid, _la(c)) : zero(_ftype(c))
 _out(::Extra{:S_H2O_melt}, c) = c.tr.hasH ? solubility(c.tm.water_melt, _la(c)).H2O : zero(_ftype(c))
 _out(::Extra{:S_OH_melt}, c)  = c.tr.hasH ? solubility(c.tm.water_melt, _la(c)).OH : zero(_ftype(c))
+
+# --- Melt volatiles at the root (the terms the closure used: inner_closure.jl, volatile_partition)
+_out(::Extra{:XCO2_melt}, c) = c.tr.hasC && c.p.phi > 0 ? convert(_ftype(c), XCO2(c.tm.C_melt, c.r.x, c.tr.f)) :
+                                                         zero(_ftype(c))
+_out(::Extra{:XH2_melt}, c)  = c.tr.hasH && !c.tr.deep && c.p.phi > 0 ?
+                               convert(_ftype(c), XH2(c.tm.H2_melt, c.r.y)) : zero(_ftype(c))
 
 # --- Regimes and flags: solid at its ferric cap / metal floor, melt at its cap / near empty, carbon hosts
 @inline function _state(c)

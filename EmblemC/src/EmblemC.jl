@@ -15,7 +15,8 @@ include("layout.jl")
 # Types and context
 # ======================================================================================================
 
-const SETTINGS = Settings(extras = select_outputs(EXTRA_NAMES...))
+const SETTINGS = Settings(extras = select_outputs(EXTRA_NAMES...))     # defaults; its type is every context's
+const SET_T    = typeof(SETTINGS)
 const RES_T    = typeof(Result{Float64}(SETTINGS))
 const STATE_T  = typeof(PointState{Float64}(SETTINGS))
 const NSTATE   = cld(sizeof(STATE_T), sizeof(Float64))
@@ -28,6 +29,7 @@ const OUT_US   = NCORE + findfirst(==(:solve_us), EXTRA_NAMES)   # output row of
 
 mutable struct Context
     src::TableSource
+    settings::SET_T                           # SETTINGS with the caller's values (emblem_settings)
     ws::Vector{Workspace}                     # one per thread
     device::Cint
     reason::Float64
@@ -42,6 +44,7 @@ end
 
 const CTX   = Ref{Context}()
 const READY = Ref(false)
+const NEXT  = Ref(SETTINGS)                   # settings the next emblem_init takes
 _ready() = READY[]
 _null(ps::Ptr...) = any(p -> p == C_NULL, ps)
 
@@ -92,7 +95,7 @@ end
 
 # --- Closed solve of cell k, seeded from its state when that converged (one cold retry if the seeded solve fails).
 #     Returns (seeded, cold, retry, iterations)
-@inline function _closed!(ws, src, inp, state, seeded::Bool, out, status, k)
+@inline function _closed!(ws, src, s::SET_T, inp, state, seeded::Bool, out, status, k)
     t0 = time_ns()
     ok, p = _point(inp, k)
     if !ok
@@ -102,9 +105,9 @@ end
     sp   = _statep(state, k)
     prev = unsafe_load(sp)
     warm = seeded && prev.result.status == CONVERGED
-    sol  = warm ? _solve_point(ws, p, src, SETTINGS, CPUDevice(), prev) : _solve_point(ws, p, src, SETTINGS, CPUDevice())
+    sol  = warm ? _solve_point(ws, p, src, s, CPUDevice(), prev) : _solve_point(ws, p, src, s, CPUDevice())
     retry = warm && sol.result.status != CONVERGED
-    retry && (sol = _solve_point(ws, p, src, SETTINGS, CPUDevice()))
+    retry && (sol = _solve_point(ws, p, src, s, CPUDevice()))
     unsafe_store!(sp, PointState(sol))
     _write!(out, k, sol.result, p.Oex)
     unsafe_store!(out, (time_ns() - t0) / 1e3, (k - 1) * NOUT + OUT_US)   # whole cell, cold retry included
@@ -113,7 +116,7 @@ end
 end
 
 # --- Imposed-fO2 solve of cell k (frame: absolute, ΔFMQ, ΔIW); the implied Oex goes to the last output
-@inline function _at_fO2!(ws, src, inp, f::Ptr{Float64}, frame::Cint, state, seeded::Bool, out, status, k)
+@inline function _at_fO2!(ws, src, s::SET_T, inp, f::Ptr{Float64}, frame::Cint, state, seeded::Bool, out, status, k)
     t0 = time_ns()
     ok, p = _point(inp, k)
     fk = unsafe_load(f, k)
@@ -126,8 +129,8 @@ end
     sp   = _statep(state, k)
     prev = unsafe_load(sp)
     warm = seeded && prev.result.status == CONVERGED
-    sol  = warm ? _solve_at_fO2(ws, p, src, SETTINGS, fix, CPUDevice(), prev) :
-                  _solve_at_fO2(ws, p, src, SETTINGS, fix, CPUDevice())
+    sol  = warm ? _solve_at_fO2(ws, p, src, s, fix, CPUDevice(), prev) :
+                  _solve_at_fO2(ws, p, src, s, fix, CPUDevice())
     unsafe_store!(sp, PointState(sol))
     _write!(out, k, sol.result, Float64(sol.Oex))
     unsafe_store!(out, (time_ns() - t0) / 1e3, (k - 1) * NOUT + OUT_US)
@@ -196,8 +199,8 @@ Base.@ccallable function emblem_init(dir::Cstring, tag::Cstring, device_mode::Ci
             return ERR_INIT
         end
         nt  = Threads.nthreads()
-        ctx = Context(src, [workspace(src) for _ in 1:nt], DEVICE_CPU, REASON_REQUESTED, Inf, NaN, NaN, NaN, 64.0,
-                      zeros(NTIMING), fill((0.0, 0.0, 0.0, 0.0, 0.0), nt))
+        ctx = Context(src, NEXT[], [workspace(src) for _ in 1:nt], DEVICE_CPU, REASON_REQUESTED, Inf, NaN, NaN, NaN,
+                      64.0, zeros(NTIMING), fill((0.0, 0.0, 0.0, 0.0, 0.0), nt))
         if device_mode != DEVICE_CPU
             if GPU_HOOK[] === nothing
                 device_mode == DEVICE_GPU && return ERR_NO_GPU
@@ -214,10 +217,25 @@ Base.@ccallable function emblem_init(dir::Cstring, tag::Cstring, device_mode::Ci
     end
 end
 
-# --- Layout sizes: [NIN, NOUT, NSTATE, NEXTRA, NTIMING, NDEVICE]
+# --- Settings for the next emblem_init: values(NSET) in SETTING_NAMES order, NaN = EMBLEM's default (all NaN: back
+#     to the defaults). Before emblem_init only (the GPU branch builds its batches from them there)
+Base.@ccallable function emblem_settings(values::Ptr{Float64})::Cint
+    (values == C_NULL || _ready()) && return ERR_ARGUMENT
+    try
+        v = ntuple(j -> unsafe_load(values, j), Val(NSET))
+        Pmax, XC, XH = ntuple(j -> isnan(v[j]) ? Float64(getfield(SETTINGS, SETTING_NAMES[j])) : v[j], Val(NSET))
+        (isfinite(Pmax) && Pmax > 0 && 0 < XC < 1 && 0 < XH < 1) || return ERR_ARGUMENT
+        NEXT[] = Settings(; extras = SETTINGS.extras, fluid_Pmax = Pmax, XCO2_max = XC, XH2_max = XH)
+        return OK
+    catch
+        return ERR_INTERNAL
+    end
+end
+
+# --- Layout sizes: [NIN, NOUT, NSTATE, NEXTRA, NTIMING, NDEVICE, NSET]
 Base.@ccallable function emblem_layout(sizes::Ptr{Cint})::Cint
     sizes == C_NULL && return ERR_ARGUMENT
-    for (j, v) in enumerate((NIN, NOUT, NSTATE, NEXTRA, NTIMING, NDEVICE))
+    for (j, v) in enumerate((NIN, NOUT, NSTATE, NEXTRA, NTIMING, NDEVICE, NSET))
         unsafe_store!(sizes, Cint(v), j)
     end
     return OK
@@ -245,8 +263,8 @@ Base.@ccallable function emblem_solve_cells(n::Cint, inp::Ptr{Float64}, state::P
     n == 0 && return OK
     _null(inp, state, out, status) && return ERR_ARGUMENT
     try
-        ctx = CTX[]; src = ctx.src; sd = seeded != 0
-        cell = (ws, k) -> _closed!(ws, src, inp, state, sd, out, status, k)
+        ctx = CTX[]; src = ctx.src; s = ctx.settings; sd = seeded != 0
+        cell = (ws, k) -> _closed!(ws, src, s, inp, state, sd, out, status, k)
         if ctx.device != DEVICE_CPU && n >= ctx.n_star
             return gpu_solve!(GPU_HOOK[], ctx, Int(n), inp, state, sd, out, status)
         end
@@ -265,7 +283,7 @@ Base.@ccallable function emblem_solve_cell(inp::Ptr{Float64}, state::Ptr{Float64
     try
         ctx = CTX[]
         try
-            _closed!(ctx.ws[1], ctx.src, inp, state, seeded != 0, out, status, 1)
+            _closed!(ctx.ws[1], ctx.src, ctx.settings, inp, state, seeded != 0, out, status, 1)
         catch
             _nan!(out, 1); unsafe_store!(status, CELL_ERROR, 1)
         end
@@ -284,8 +302,8 @@ Base.@ccallable function emblem_solve_cells_at_fO2(n::Cint, inp::Ptr{Float64}, f
     n == 0 && return OK
     _null(inp, fO2, state, out, status) && return ERR_ARGUMENT
     try
-        ctx = CTX[]; src = ctx.src; sd = seeded != 0
-        cell = (ws, k) -> _at_fO2!(ws, src, inp, fO2, frame, state, sd, out, status, k)
+        ctx = CTX[]; src = ctx.src; s = ctx.settings; sd = seeded != 0
+        cell = (ws, k) -> _at_fO2!(ws, src, s, inp, fO2, frame, state, sd, out, status, k)
         _bulk!(cell, ctx, Int(n), out, status)
         return OK
     catch

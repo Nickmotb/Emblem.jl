@@ -158,8 +158,8 @@ function _demand_slope(g::_OuterG, f::T, r::InnerResult{T}, exact::Bool = false)
     fl  = r.n > 0
     z   = SVector{3,D}(trd.hasC ? r.x : zero(T), trd.hasH ? r.y : zero(T), fl ? r.u : zero(T))
     lnφ = SVector{N_SPECIES,D}(r.lnφ)
-    if !exact && r.converged && !r.hfloor && (trd.hasC || trd.hasH)
-        Fz, J = _valjac(_Res3(trd, g.tm, lnφ, fl), z)
+    if !exact && r.converged && (trd.hasC || trd.hasH)
+        Fz, J = _valjac(_Res3(trd, g.tm, lnφ, fl, r.hfloor), z)
         z     = _keep_value(z, z - _linsolve(J, Fz))   # a non-root must not move D, only its slope
     end
     rd  = exact ? _finish(trd, g.tm, z, lnφ, fl, r.iters, r.converged ? _CONVERGED : _FAILED, r.escalated, r.fallback, r.hfloor) :
@@ -184,6 +184,13 @@ end
 @inline function carbon_negligible(p::Point, s::Settings, si, mi, ::Type{T}) where {T}
     atol = first(_outer_tols(p, s, si, mi, T))
     return 2convert(T, ATOMIC_MASS.O) / convert(T, ATOMIC_MASS.C) * convert(T, p.C) <= atol
+end
+
+# --- Hydrogen too small for the outer O balance to resolve (its largest O effect, 1 O per H2O-eq as H2 / CH4, under
+#     atol) --> solved as H = 0, the H held as solid water (O-neutral against the H2O reference)
+@inline function hydrogen_negligible(p::Point, s::Settings, si, mi, ::Type{T}) where {T}
+    atol = first(_outer_tols(p, s, si, mi, T))
+    return convert(T, ATOMIC_MASS.O) / convert(T, SPECIES_MASS.H2O) * convert(T, p.H) <= atol
 end
 
 # --- log10 fO2 at which the iron terms alone hold the budget (EMOG where they cannot): the cold start's point
@@ -290,8 +297,8 @@ function _root_result(p::Point, pc::PointConstants, s::Settings, tm, f::T, r::In
     FC, FH, S, _ = _balances(tr, tm, z[1], z[2], r.n, r.lnφ)
     ctol = max(convert(T, s.closure_tol), 2tol_for(s.inner_tol, T))    # never tighter than the inner closure
     # The mode's rows (closed system: F_C, F_H, ln S with a fluid); a fixed fluid amount needs the fluid, and with O
-    # opened its S = 1 is the outer root's
-    closed = r.converged && !r.hfloor && maximum(abs, _rows(tr, z, FC, FH, S, fl)) <= ctol &&
+    # opened its S = 1 is the outer root's. At the hydrogen floor the solid holds the H budget: F_H closed by it
+    closed = r.converged && maximum(abs, _rows(tr, z, FC, r.hfloor ? zero(FH) : FH, S, fl)) <= ctol &&
              (!n_fixed(tr) || (fl && (opened_budget(tr) !== :O || abs(log(S)) <= ctol)))
     # Saturated a_C imposed, but melt and fluid hold more carbon than p.C
     under = aC_fixed(tr) && tr.hasC && primal(_solid_carbon(tr, tm, r).solid) < 0 &&

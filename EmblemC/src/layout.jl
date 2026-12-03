@@ -23,12 +23,19 @@ const EXTRA_NAMES = (:FeR_solid, :FeR_melt, :metal_wt, :dFMQ, :dIW, :n_fluid,
                      :X_CH4, :X_H2O, :X_CO2, :X_H2, :X_CO, :X_O2, :X_C2H6, :V_fluid,
                      :aH2O, :fH2, :S_H2O_melt, :S_OH_melt,
                      :has_fluid, :graphite, :carbonate, :redox_regime, :carbon_regime, :out_of_grid,
+                     :FeM_solid, :FeR_bulk, :XCO2_melt, :XH2_melt,
                      :solve_us)   # wall time spent on the cell [µs]: its predicted cost at the next step
 const OUTPUT_NAMES = (CORE_NAMES..., EXTRA_NAMES..., :Oex)
+
+# --- Settings the caller may set (emblem_settings, before emblem_init); NaN keeps EMBLEM's default
+const SETTING_NAMES = (:fluid_Pmax,   # GPa; above it the fluid is ideal pure water
+                       :XCO2_max,     # melt CO2 mole-fraction ceiling, (0, 1)
+                       :XH2_max)      # melt H2 mole-fraction ceiling, (0, 1)
 
 const NIN    = length(INPUT_NAMES)
 const NOUT   = length(OUTPUT_NAMES)
 const NEXTRA = length(EXTRA_NAMES)
+const NSET   = length(SETTING_NAMES)
 
 # --- fO2 frame of the imposed-fO2 solve
 const FRAME_ABS  = Cint(0)            # absolute log10 fO2

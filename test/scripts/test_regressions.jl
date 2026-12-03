@@ -1,3 +1,4 @@
+using ForwardDiff
 using Emblem: point_terms, point_constants, InnerTrial, solve_inner, solve_fO2, Settings, SolidFeCurve, SolidWaterCurve,
               Composition, Point, SVector, GPUDevice, table_solid, OVER_BUDGET, UNDER_BUDGET, CONVERGED
 
@@ -90,6 +91,40 @@ using Emblem: point_terms, point_constants, InnerTrial, solve_inner, solve_fO2, 
         @test rd.status == r0.status == CONVERGED && rd.logfO2 == r0.logfO2
         @test rd.C_graphite == 1.26e-44 && rd.C_carbonate == rd.C_melt == rd.C_fluid == 0
         @test rd.O_solid + rd.O_melt + rd.O_fluid == r0.O_solid + r0.O_melt + r0.O_fluid
+    end
+
+    # StagYY top-layer cells (0.84 GPa, 620 K, carbonate-saturated) with dust hydrogen (~1e-12) failed the closure;
+    #  hydrogen whose largest O effect is under the outer O tolerance is solved as H = 0 and held as solid water
+    @testset "Negligible hydrogen" begin
+        q(H) = Point(P = 0.844, T = 623.3, phi = 0.0, Oex = 2.639e-4, C = 3.525e-5, H = H, solid = harz, melt = basalt)
+        res(p) = (pc = point_constants(1e4 * p.P, p.T); solve_fO2(p, pc, s, point_terms(p, pc, s, fe, wc)).result)
+        r0, rd = res(q(0.0)), res(q(1.0e-14))
+        @test rd.status == r0.status == CONVERGED && rd.logfO2 == r0.logfO2
+        @test rd.H_solid ≈ 1.0e-14 rtol = 1e-14
+        @test rd.H_melt == rd.H_meltH2 == rd.H_fluid == 0
+        @test rd.O_solid + rd.O_melt + rd.O_fluid == r0.O_solid + r0.O_melt + r0.O_fluid
+        @test rd.C_graphite + rd.C_carbonate == r0.C_graphite + r0.C_carbonate
+    end
+
+    # Same cell (0.84 GPa, 624 K, its :default water curve: hydrous phase flat down to a = 1e-3), H above the negligible
+    #  threshold: the solid holds more than the budget even at the lowest fH2 (box floor). Closed there by the solid
+    @testset "Hydrogen floor" begin
+        wf = SolidWaterCurve([-6.908, -6.447, -5.987, -5.526, -5.066, -4.605, -4.145, -3.684, -3.224, -2.763, -2.303,
+                              -1.842, -1.382, -0.921, -0.461, 0.0],
+                             [-1.298, -1.254, -1.208, -1.155, -1.088, -0.644, 0.878, 1.203, 1.234, 1.246, 1.282,
+                              1.626, 1.856, 2.098, 2.433, 2.434])
+        q(H) = Point(P = 0.8444, T = 623.89, phi = 0.0, Oex = 2.6872e-4, C = 3.3418e-5, H = H, solid = table_solid(0.2),
+                     melt = table_solid(0.2))
+        res(H) = (p = q(H); pc = point_constants(1e4 * p.P, p.T); solve_fO2(p, pc, s, point_terms(p, pc, s, fe, wf)))
+        r0 = res(0.0).result
+        for H in (1e-11, 1e-9)
+            o = res(H); r = o.result
+            @test o.inner.hfloor && r.status == CONVERGED
+            @test r.logfO2 ≈ r0.logfO2 atol = 1e-10                         # outer stop, not the floor
+            @test r.H_solid ≈ H rtol = 1e-14
+            @test r.H_melt == r.H_meltH2 == r.H_fluid == 0
+        end
+        @test ForwardDiff.derivative(H -> res(H).result.H_solid, 1e-9) ≈ 1 rtol = 1e-12
     end
 
 end

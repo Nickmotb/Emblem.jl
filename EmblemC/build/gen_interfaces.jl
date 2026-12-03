@@ -1,7 +1,9 @@
-# Writes include/emblem.h and fortran/emblem_api.f90 from layout.jl and EMBLEM's Status enum.
+# Writes include/emblem.h, fortran/emblem_api.f90 and fortran/emblem_api_dummy.f90 (same module, stubs: for builds
+# without the library) from layout.jl and EMBLEM's Status enum.
 # Run in the EmblemC environment: julia --project=EmblemC EmblemC/build/gen_interfaces.jl
 using EmblemC, Emblem
-using EmblemC: INPUT_NAMES, OUTPUT_NAMES, TIMING_NAMES, DEVICE_NAMES, NIN, NOUT, NSTATE, NEXTRA, NTIMING, NDEVICE
+using EmblemC: INPUT_NAMES, OUTPUT_NAMES, TIMING_NAMES, DEVICE_NAMES, SETTING_NAMES, NIN, NOUT, NSTATE, NEXTRA, NTIMING,
+               NDEVICE, NSET
 
 const ROOT = dirname(@__DIR__)
 
@@ -12,7 +14,7 @@ function input_notes()
 end
 
 const SCALARS = [("NIN", NIN), ("NOUT", NOUT), ("NSTATE", NSTATE), ("NEXTRA", NEXTRA), ("NTIMING", NTIMING),
-                 ("NDEVICE", NDEVICE),
+                 ("NDEVICE", NDEVICE), ("NSET", NSET),
                  ("FRAME_ABS", EmblemC.FRAME_ABS), ("FRAME_DFMQ", EmblemC.FRAME_DFMQ), ("FRAME_DIW", EmblemC.FRAME_DIW),
                  ("DEVICE_AUTO", EmblemC.DEVICE_AUTO), ("DEVICE_CPU", EmblemC.DEVICE_CPU), ("DEVICE_GPU", EmblemC.DEVICE_GPU),
                  ("OK", EmblemC.OK), ("ERR_NOT_READY", EmblemC.ERR_NOT_READY), ("ERR_INIT", EmblemC.ERR_INIT),
@@ -22,7 +24,8 @@ const SCALARS = [("NIN", NIN), ("NOUT", NOUT), ("NSTATE", NSTATE), ("NEXTRA", NE
                  ("REASON_NO_DEVICE", EmblemC.REASON_NO_DEVICE), ("REASON_CALIBRATED", EmblemC.REASON_CALIBRATED),
                  ("REASON_GPU_FAILED", EmblemC.REASON_GPU_FAILED)]
 const STATUS  = [(string(s), Int(s)) for s in instances(Emblem.Status)]
-const GROUPS  = [("IN", INPUT_NAMES), ("OUT", OUTPUT_NAMES), ("TIMING", TIMING_NAMES), ("DEVICE", DEVICE_NAMES)]
+const GROUPS  = [("IN", INPUT_NAMES), ("OUT", OUTPUT_NAMES), ("TIMING", TIMING_NAMES), ("DEVICE", DEVICE_NAMES),
+                 ("SET", SETTING_NAMES)]
 
 # Fortran is case-insensitive
 for (_, names) in GROUPS
@@ -63,6 +66,7 @@ function header()
     int  emblem_start(int nthreads_req);
     void emblem_stop(void);
 
+    int32_t emblem_settings(const double *values);    /* NSET values (SET rows), NaN = default; before emblem_init */
     int32_t emblem_init(const char *tables_dir, const char *tag, int32_t device_mode, int32_t precision);
     int32_t emblem_layout(int32_t *sizes);
     int32_t emblem_nthreads(void);
@@ -84,16 +88,66 @@ end
 
 fparam(k, v) = "  integer(c_int), parameter :: EMB_$(rpad(k, 17)) = $(Int(v))"
 
-function fortran()
+# --- The C entry points as Fortran sees them: (Fortran name, C name, arguments, declarations, value of the stub)
+#     A function returns integer(c_int); `nothing` as the stub value marks a subroutine
+const FPROCS = [
+    ("emblem_start", "emblem_start", "nthreads_req", ["integer(c_int), value :: nthreads_req"], "0"),
+    ("emblem_stop", "emblem_stop", "", String[], nothing),
+    ("emblem_settings", "emblem_settings", "values", ["real(c_double), intent(in) :: values(*)"], "EMB_ERR_NOT_READY"),
+    ("emblem_init_c", "emblem_init", "tables_dir, tag, device_mode, precision",
+     ["character(kind=c_char), dimension(*), intent(in) :: tables_dir, tag",
+      "integer(c_int), value :: device_mode, precision"], "EMB_ERR_NOT_READY"),
+    ("emblem_layout", "emblem_layout", "sizes", ["integer(c_int), intent(out) :: sizes(*)"], "EMB_ERR_NOT_READY"),
+    ("emblem_nthreads", "emblem_nthreads", "", String[], "0"),
+    ("emblem_reset_state", "emblem_reset_state", "n, state",
+     ["integer(c_int), value :: n", "real(c_double), intent(out) :: state(*)"], "EMB_ERR_NOT_READY"),
+    ("emblem_solve_cells", "emblem_solve_cells", "n, inp, state, seeded, out, status",
+     ["integer(c_int), value :: n, seeded", "real(c_double), intent(in) :: inp(*)",
+      "real(c_double), intent(inout) :: state(*)", "real(c_double), intent(out) :: out(*)",
+      "integer(c_int), intent(out) :: status(*)"], "EMB_ERR_NOT_READY"),
+    ("emblem_solve_cell", "emblem_solve_cell", "inp, state, seeded, out, status",
+     ["integer(c_int), value :: seeded", "real(c_double), intent(in) :: inp(*)",
+      "real(c_double), intent(inout) :: state(*)", "real(c_double), intent(out) :: out(*)",
+      "integer(c_int), intent(out) :: status(*)"], "EMB_ERR_NOT_READY"),
+    ("emblem_solve_cells_at_fO2", "emblem_solve_cells_at_fO2", "n, inp, fO2, frame, state, seeded, out, status",
+     ["integer(c_int), value :: n, frame, seeded", "real(c_double), intent(in) :: inp(*), fO2(*)",
+      "real(c_double), intent(inout) :: state(*)", "real(c_double), intent(out) :: out(*)",
+      "integer(c_int), intent(out) :: status(*)"], "EMB_ERR_NOT_READY"),
+    ("emblem_last_timing", "emblem_last_timing", "t", ["real(c_double), intent(out) :: t(*)"], "EMB_ERR_NOT_READY"),
+    ("emblem_device_info", "emblem_device_info", "info", ["real(c_double), intent(out) :: info(*)"],
+     "EMB_ERR_NOT_READY"),
+    ("emblem_finalize", "emblem_finalize", "", String[], "EMB_ERR_NOT_READY"),
+]
+
+_kinds(decls) = join(filter(k -> any(d -> occursin("($k)", d) || occursin("kind=$k", d), decls),
+                            ["c_int", "c_double", "c_char"]), ", ")
+
+# --- One procedure: a bind(C) interface body (library) or a stub returning its value (dummy)
+function fproc(io, (fname, cname, args, decls, stub), lib::Bool, ind)
+    fn = stub !== nothing
+    head = fn ? "integer(c_int) function" : "subroutine"
+    bind = lib ? " bind(C, name=\"$cname\")" : ""
+    line = "$(ind)$head $fname($args)$bind"
+    length(line) > 110 ? println(io, "$(ind)$head $fname($args) &\n$(ind)    $(strip(bind))") : println(io, line)
+    k = _kinds(fn ? [decls; "(c_int)"] : decls)
+    lib && !isempty(k) && println(io, "$ind  import :: $k")
+    foreach(d -> println(io, "$ind  $d"), decls)
+    !lib && fn && println(io, "$ind  $fname = $stub")
+    println(io, "$(ind)end $(fn ? "function" : "subroutine")")
+end
+
+function fortran(lib::Bool)
     io = IOBuffer()
+    what = lib ? "" : "\n! Dummy for builds without the library: same module, constants and calls; every call fails (EMB_LIB_PRESENT)."
     println(io, """
     ! libemblem: EMBLEM equilibration coupler.
     ! Generated by EmblemC/build/gen_interfaces.jl from EmblemC/src/layout.jl; do not edit this file manually.
-    ! Column-major arrays per cell: in(EMB_NIN, n), out(EMB_NOUT, n), state(EMB_NSTATE, n); row indices are 1-based.
+    ! Column-major arrays per cell: in(EMB_NIN, n), out(EMB_NOUT, n), state(EMB_NSTATE, n); row indices are 1-based.$what
     module emblem_api
       use, intrinsic :: iso_c_binding
       implicit none
     """)
+    println(io, "  logical, parameter :: EMB_LIB_PRESENT = .$(lib).")
     foreach(((k, v),) -> println(io, fparam(k, v)), SCALARS)
     println(io, "  ! Cell status (EMBLEM Status)")
     foreach(((k, v),) -> println(io, fparam("ST_" * k, v)), STATUS)
@@ -103,72 +157,15 @@ function fortran()
             println(io, fparam("$(g)_$(s)", j))
         end
     end
+    println(io)
+    if lib
+        println(io, "  interface")
+        foreach(p -> fproc(io, p, true, "    "), FPROCS)
+        println(io, "  end interface")
+    end
+    println(io, "\ncontains\n")
+    lib || foreach(p -> (fproc(io, p, false, "  "); println(io)), FPROCS)
     println(io, """
-
-      interface
-        integer(c_int) function emblem_start(nthreads_req) bind(C, name="emblem_start")
-          import :: c_int
-          integer(c_int), value :: nthreads_req
-        end function
-        subroutine emblem_stop() bind(C, name="emblem_stop")
-        end subroutine
-        integer(c_int) function emblem_init_c(tables_dir, tag, device_mode, precision) bind(C, name="emblem_init")
-          import :: c_int, c_char
-          character(kind=c_char), dimension(*), intent(in) :: tables_dir, tag
-          integer(c_int), value :: device_mode, precision
-        end function
-        integer(c_int) function emblem_layout(sizes) bind(C, name="emblem_layout")
-          import :: c_int
-          integer(c_int), intent(out) :: sizes(*)
-        end function
-        integer(c_int) function emblem_nthreads() bind(C, name="emblem_nthreads")
-          import :: c_int
-        end function
-        integer(c_int) function emblem_reset_state(n, state) bind(C, name="emblem_reset_state")
-          import :: c_int, c_double
-          integer(c_int), value :: n
-          real(c_double), intent(out) :: state(*)
-        end function
-        integer(c_int) function emblem_solve_cells(n, inp, state, seeded, out, status) bind(C, name="emblem_solve_cells")
-          import :: c_int, c_double
-          integer(c_int), value :: n, seeded
-          real(c_double), intent(in) :: inp(*)
-          real(c_double), intent(inout) :: state(*)
-          real(c_double), intent(out) :: out(*)
-          integer(c_int), intent(out) :: status(*)
-        end function
-        integer(c_int) function emblem_solve_cell(inp, state, seeded, out, status) bind(C, name="emblem_solve_cell")
-          import :: c_int, c_double
-          integer(c_int), value :: seeded
-          real(c_double), intent(in) :: inp(*)
-          real(c_double), intent(inout) :: state(*)
-          real(c_double), intent(out) :: out(*)
-          integer(c_int), intent(out) :: status(*)
-        end function
-        integer(c_int) function emblem_solve_cells_at_fO2(n, inp, fO2, frame, state, seeded, out, status) &
-            bind(C, name="emblem_solve_cells_at_fO2")
-          import :: c_int, c_double
-          integer(c_int), value :: n, frame, seeded
-          real(c_double), intent(in) :: inp(*), fO2(*)
-          real(c_double), intent(inout) :: state(*)
-          real(c_double), intent(out) :: out(*)
-          integer(c_int), intent(out) :: status(*)
-        end function
-        integer(c_int) function emblem_last_timing(t) bind(C, name="emblem_last_timing")
-          import :: c_int, c_double
-          real(c_double), intent(out) :: t(*)
-        end function
-        integer(c_int) function emblem_device_info(info) bind(C, name="emblem_device_info")
-          import :: c_int, c_double
-          real(c_double), intent(out) :: info(*)
-        end function
-        integer(c_int) function emblem_finalize() bind(C, name="emblem_finalize")
-          import :: c_int
-        end function
-      end interface
-
-    contains
-
       ! Tables `tag` (e.g. 'default') from `tables_dir`; device EMB_DEVICE_*; precision 32 or 64 (GPU)
       integer(c_int) function emblem_init(tables_dir, tag, device_mode, precision)
         character(len=*), intent(in) :: tables_dir, tag
@@ -178,10 +175,10 @@ function fortran()
 
       ! The library's layout matches this module's constants
       logical function emblem_layout_ok()
-        integer(c_int) :: sz(6)
+        integer(c_int) :: sz(7)
         emblem_layout_ok = emblem_layout(sz) == EMB_OK
         emblem_layout_ok = emblem_layout_ok .and. all(sz == [EMB_NIN, EMB_NOUT, EMB_NSTATE, EMB_NEXTRA, &
-                                                            EMB_NTIMING, EMB_NDEVICE])
+                                                            EMB_NTIMING, EMB_NDEVICE, EMB_NSET])
       end function
 
     end module emblem_api""")
@@ -190,5 +187,6 @@ end
 
 mkpath(joinpath(ROOT, "include")); mkpath(joinpath(ROOT, "fortran"))
 write(joinpath(ROOT, "include", "emblem.h"), header())
-write(joinpath(ROOT, "fortran", "emblem_api.f90"), fortran())
-println("wrote include/emblem.h, fortran/emblem_api.f90")
+write(joinpath(ROOT, "fortran", "emblem_api.f90"), fortran(true))
+write(joinpath(ROOT, "fortran", "emblem_api_dummy.f90"), fortran(false))
+println("wrote include/emblem.h, fortran/emblem_api.f90, fortran/emblem_api_dummy.f90")

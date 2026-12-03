@@ -187,11 +187,11 @@ end
 function gpu_solve!(s::GPUSolver, ctx::Context, n::Int, inp::Ptr{Float64}, state::Ptr{Float64}, sd::Bool,
                     out::Ptr{Float64}, status::Ptr{Cint})
     ab  = s.ab
-    src = ctx.src
+    src = ctx.src; set = ctx.settings
     probe = ab.phase < 2 && n >= PROBE_MIN && sd && _warm_share(state, n) >= PROBE_WARM
     t0 = time_ns()
     if probe && ab.phase == 0
-        _bulk!((ws, k) -> _closed!(ws, src, inp, state, sd, out, status, k), ctx, n, out, status)
+        _bulk!((ws, k) -> _closed!(ws, src, set, inp, state, sd, out, status, k), ctx, n, out, status)
         ab.tcpu, ab.phase = (time_ns() - t0) / 1e9 / n, 1
         return OK
     end
@@ -200,7 +200,7 @@ function gpu_solve!(s::GPUSolver, ctx::Context, n::Int, inp::Ptr{Float64}, state
     catch err
         err isa InterruptException && rethrow()
         ctx.device, ctx.reason = DEVICE_CPU, REASON_GPU_FAILED
-        _bulk!((ws, k) -> _closed!(ws, src, inp, state, sd, out, status, k), ctx, n, out, status)
+        _bulk!((ws, k) -> _closed!(ws, src, set, inp, state, sd, out, status, k), ctx, n, out, status)
         return OK
     end
     if probe
@@ -236,7 +236,7 @@ function _gpu_run!(s::GPUSolver, ctx::Context, n::Int, inp::Ptr{Float64}, state:
         s.warm[q] = sd && sv[q].result.status == CONVERGED
     end
     s.errs.count, s.errs.index, s.errs.first = 0, 0, nothing
-    nv > 0 && _gpu_bulk!(s.res, s.pts, src, SETTINGS, s.dev, sv, nt, s.batch, s.errs, Fix(), ctx.ws)
+    nv > 0 && _gpu_bulk!(s.res, s.pts, src, ctx.settings, s.dev, sv, nt, s.batch, s.errs, Fix(), ctx.ws)
     nredo = count(q -> isfinite(s.res[q].extras[IUS]), 1:nv)          # timed: re-solved on the CPU
     nr = 0
     for q in 1:nv
@@ -244,7 +244,7 @@ function _gpu_run!(s::GPUSolver, ctx::Context, n::Int, inp::Ptr{Float64}, state:
         nr += 1
         nr > length(s.retry) ? push!(s.retry, q) : (s.retry[nr] = q)
     end
-    nr > 0 && _threaded!((ws, j) -> _cold!(s, sv, ws, src, s.retry[j]), nr, ctx.ws)
+    nr > 0 && _threaded!((ws, j) -> _cold!(s, sv, ws, src, ctx.settings, s.retry[j]), nr, ctx.ws)
     nv > 0 && _threaded!((_, q) -> _out_cell!(s, src, out, status, q), nv, ctx.ws)   # dIW (SLB) per cell: threaded
     it = 0
     for q in 1:nv
@@ -296,9 +296,9 @@ function _scatter!(s::GPUSolver, state::Ptr{Float64}, nv::Int)
 end
 
 # --- Cold CPU retry of entry q (the CPU path's retry of a failed seeded solve); a throw leaves it NOT_SOLVED
-function _cold!(s::GPUSolver, sv, ws, src::TableSource, q::Int)
+function _cold!(s::GPUSolver, sv, ws, src::TableSource, set::SET_T, q::Int)
     try
-        sol = _solve_point(ws, s.pts[q], src, SETTINGS, CPUDevice())
+        sol = _solve_point(ws, s.pts[q], src, set, CPUDevice())
         s.res[q] = sol.result
         sv[q] = PointState(sol)
     catch

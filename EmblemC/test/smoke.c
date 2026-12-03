@@ -45,9 +45,10 @@ int main(int argc, char **argv) {
     CHECK(emblem_init(argv[1], argv[2], mode, prec));
     double t2 = now();
 
-    int32_t sz[6];
+    int32_t sz[7];
     CHECK(emblem_layout(sz));
-    if (sz[0] != EMBLEM_NIN || sz[1] != EMBLEM_NOUT || sz[2] != EMBLEM_NSTATE || sz[3] != EMBLEM_NEXTRA) {
+    if (sz[0] != EMBLEM_NIN || sz[1] != EMBLEM_NOUT || sz[2] != EMBLEM_NSTATE || sz[3] != EMBLEM_NEXTRA ||
+        sz[6] != EMBLEM_NSET) {
         fprintf(stderr, "layout mismatch\n"); return 1;
     }
     if (emblem_nthreads() != nt) { fprintf(stderr, "threads %d != %d\n", emblem_nthreads(), nt); return 1; }
