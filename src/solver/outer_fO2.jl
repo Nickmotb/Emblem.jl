@@ -175,10 +175,15 @@ end
 # --- Outer tolerances and bracket: O residual (relative, with a floor), root position, bounds, longest step
 function _outer_tols(p::Point, s::Settings, si, mi, ::Type{T}) where {T}
     cap  = max(si.stoich + si.floor, mi.cap)
-    atol = max(tol_for(s.tol, T) * max(abs(convert(T, p.Oex)), cap / 10^6, floatmin(T)),
-               tol_for(s.tol_floor, T) * (p.C + p.H + cap))
+    atol = _tmax(tol_for(s.tol, T) * _tmax(_tmax(abs(convert(T, p.Oex)), cap / 10^6), floatmin(T)),
+                 tol_for(s.tol_floor, T) * (p.C + p.H + cap))
     return atol, tol_for(1e-14, T, 4), convert(T, s.logfO2_lo), convert(T, s.logfO2_hi), convert(T, s.outer_step)
 end
+
+# --- max through `<`: ForwardDiff's Dual max goes through isless (sign-magnitude integer compare), which GPUCompiler's
+#     Metal lowering turns back into llvm.is.fpclass after lowering it (AIR has none: the fO2 kernel fails to link).
+#     Same pick as max on Duals (ties to the first); a NaN is not propagated
+@inline _tmax(a, b) = ((x, y) = promote(a, b); ifelse(x < y, y, x))
 
 # --- Carbon too small for the outer O balance to resolve (its largest O demand, 2 O per C, under atol) --> solved as C = 0
 @inline function carbon_negligible(p::Point, s::Settings, si, mi, ::Type{T}) where {T}

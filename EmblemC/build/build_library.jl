@@ -75,8 +75,10 @@ const PROJECT = flavour(GPU)
 const OUT     = joinpath(BUILD, GPU == "none" ? "libemblem" : "libemblem-$GPU")
 println("flavour: ", GPU, " (", PROJECT, "), CPU target: ", CPU)
 
-julia = `$(Base.julia_cmd()) --startup-file=no --project=$PROJECT`
-run(`$julia -e 'using Pkg; Pkg.instantiate()'`)
+# EmblemC itself too in a GPU flavour: gen_interfaces.jl (and the tests) run in it, and its manifest is not tracked
+for p in unique([ROOT, PROJECT])
+    run(`$(Base.julia_cmd()) --startup-file=no --project=$p -e 'using Pkg; Pkg.instantiate()'`)
+end
 run(`$(Base.julia_cmd()) --startup-file=no --project=$ROOT $(joinpath(BUILD, "gen_interfaces.jl"))`)
 
 env = ["JULIA_NUM_THREADS" => "2", "EMBLEM_BUILD_GPU" => GPU]          # the precompile run reaches the threaded path
