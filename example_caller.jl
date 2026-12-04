@@ -2,13 +2,13 @@
 #
 #   1. Inputs: a point                       5. Single point, live MAGEMin            (RUN_LIVE)
 #   2. Solid curves: the source              6. Bulk solves on CPU threads, cold and seeded
-#   3. Single point, tabled                  7. Bulk solves on the GPU, cold and seeded (RUN_GPU)
+#  2b. Table sets: generate, delete          7. Bulk solves on the GPU, cold and seeded (RUN_GPU)
+#   3. Single point, tabled
 #   4. Single point, seeded (next time step)
 #  4b. Single point at an imposed fO2 (buffered experiments)
 
 push!(LOAD_PATH, @__DIR__) # Alternatively, '] activate .'
 using Emblem
-using Emblem: HARZBURGITE, BASALT, table_solid, select_outputs, list_tables, generate_tables
 
 const RUN_LIVE = false          # live MAGEMin calls: needs MAGEMin_C installed, ~0.1-0.3 s per point
 const RUN_GPU  = true          # GPU bulk: needs a backend package (Metal on Apple silicon; CUDA or AMDGPU elsewhere)
@@ -35,14 +35,46 @@ p = Point(P     = 1.0,                        # pressure [GPa]
 # ║  2. SOLID CURVES: the source                                                       ║
 # ╚════════════════════════════════════════════════════════════════════════════════════╝
 
-# --- Tabled MAGEMin records (interpolated, fast, thread-safe ==> required for GPU bulk). Generate a set once first:
-#       generate_tables(res = :default)            # :coarse | :default | :fine, asks before running proposing size and time estimates
-#     Curve settings are those the set was generated with.
-list_tables()                             # sets in gen/: axes, completeness, size (sets[i] for one)
-src = TableSource(:default);
-
-# --- Live MAGEMin records at each point (slow; any CurveSettings, e.g. DHMS off or one R pass as TOex)
+# --- Live: MAGEMin at every point (slow; any CurveSettings, e.g. DHMS off, or one R pass as TOex)
 live = LiveSource(CurveSettings(dhms = true, R_consistent = true));
+
+# --- Tables: MAGEMin records generated once into gen/<set>, interpolated (fast, thread-safe; needed for bulk/GPU).
+#     A set solves with the CurveSettings, composition line and phase flags it was generated with.
+list_tables()                        # sets in gen/: line, axes, fe/water/carb completeness, size
+src = TableSource(:default)          # Earth, default resolution;  TableSource(:default, :moon) → gen/moon_default
+
+
+# ╔════════════════════════════════════════════════════════════════════════════════════╗
+# ║  2b. TABLE SETS: generate, delete                                                  ║
+# ╚════════════════════════════════════════════════════════════════════════════════════╝
+
+# generate_tables prints grid, MAGEMin runs, time and disk estimate, then requires confirmation.
+# Done in chunks -> Same call again resumes an interrupted set.
+# Needs MAGEMin_C; runs on all Julia threads (julia -t auto).
+#
+#   generate_tables(res = :coarse)                          # presets :coarse (tests) | :default | :fine
+#   generate_tables(res = (nP = 50, nT = 50, nX = 7),       # custom axes (missing ones from :default)
+#                   fe = (nR = 36,), water = (na = 12,),    #  per-table axes: fe nR; water nRw, na, nRu
+#                   tag = "mytest")                         #  folder name (else built from the axes)
+#   generate_tables(res = :default, tables = :carb)         # add one table (:fe, :water, :carb) to an existing set
+#
+# Another body: its line end-members em0 (x = 0) and em1 (x = 1) plus a name → folder "<name>_<res>".
+# A Composition takes oxide names in any order (missing = 0) or a vector in OX order; any units, normalised.
+moon_harz   = Composition([:SiO2, :MgO, :FeO, :CaO, :Al2O3, :Na2O, :Cr2O3], [43.4, 32.0, 13.0, 4.5, 6.0, 0.09, 0.61])
+moon_basalt = Composition([:SiO2, :MgO, :FeO, :CaO, :Al2O3, :Na2O], [50.47, 7.58, 10.43, 11.39, 14.70, 2.79])
+#   generate_tables(res = :default, name = :moon,
+#                   endmembers = (em0 = moon_harz, em1 = moon_basalt),   # optional: h2o_excess = (80.0, 800.0)
+#                   hydrous = false,      # no hydrous phases in the buffered runs (anhydrous body; changes the tables)
+#                   dhms = false)         # no DHMS term (assembly only: on a finished set it just updates the header) → gen/moon_default
+#  points on its line: table_solid(x, TableSource(:default, :moon))
+#
+# Other keywords: cs = CurveSettings(...) (stored with the set), sectors (three P-T boxes), dir, resume = false
+# (start over), chunk (MAGEMin runs between progress saves). A set keeps its line and hydrous flag: to change them,
+# delete it first.
+#
+#   clear_tables("moon_coarse")                  # delete one set
+#   clear_tables("default"; tables = :carb)      # delete one table of a set
+#   clear_tables()                               # delete EVERY set in gen/
 
 
 

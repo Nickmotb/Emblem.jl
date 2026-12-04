@@ -168,11 +168,11 @@ using Emblem: table_spec, table_sizes, table_arrays, nodes_sb24, nodes_um, grid_
 
     @testset "Scenario line" begin
         # Lunar line (sH2O_moon.jl: Taylor BSM, lunar basalt; TiO2/MnO dropped), wt% in OX order
-        moon = (harz = [43.4, 32.0, 13.0, 4.5, 6.0, 0.09, 0.61], basalt = [50.47, 7.58, 10.43, 11.39, 14.70, 2.79, 0.0])
+        moon = (em0 = [43.4, 32.0, 13.0, 4.5, 6.0, 0.09, 0.61], em1 = [50.47, 7.58, 10.43, 11.39, 14.70, 2.79, 0.0])
         lf  = Emblem._line_fields(moon)
-        @test sum(lf.harz) ≈ 1 && sum(lf.basalt) ≈ 1 && lf.harz[1] ≈ 43.4 / sum(moon.harz)
-        @test_throws ArgumentError Emblem._line_fields((harz = moon.harz,))
-        @test_throws ArgumentError Emblem._line_fields((harz = moon.harz, basalt = moon.harz))
+        @test sum(lf.em0) ≈ 1 && sum(lf.em1) ≈ 1 && lf.em0[1] ≈ 43.4 / sum(moon.em0)
+        @test_throws ArgumentError Emblem._line_fields((em0 = moon.em0,))
+        @test_throws ArgumentError Emblem._line_fields((em0 = moon.em0, em1 = moon.em0))
         @test Emblem.set_tag(:default) == "default" && Emblem.set_tag(:default, :moon) == "moon_default"
         # Earth defaults: bit-identical to the constants
         cs0 = Emblem.CurveSettings()
@@ -206,7 +206,7 @@ using Emblem: table_spec, table_sizes, table_arrays, nodes_sb24, nodes_um, grid_
         # The line: never generated under another name; the same line in other units is the same set
         @test_throws ArgumentError gen(cs = csm, name = :earth)
         @test_throws ArgumentError gen(cs = Emblem.CurveSettings(; lf...))          # a lunar line under :earth
-        lf2 = Emblem._line_fields((harz = moon.harz ./ sum(moon.harz), basalt = moon.basalt ./ 100))
+        lf2 = Emblem._line_fields((em0 = moon.em0 ./ sum(moon.em0), em1 = moon.em1 ./ 100))
         sp1 = table_spec((nP = 3, nT = 3, nX = 2); fe = (nR = 6,), water = (na = 3, nRw = 2, nRu = 2), cs = csm)
         sp2 = table_spec((nP = 3, nT = 3, nX = 2); fe = (nR = 6,), water = (na = 3, nRw = 2, nRu = 2),
                          cs = Emblem.CurveSettings(; scenario = :moon, lf2...))
@@ -217,18 +217,21 @@ using Emblem: table_spec, table_sizes, table_arrays, nodes_sb24, nodes_um, grid_
         pr  = _read_header(path)[2]
         _write_header(pm, spm, pr)
         spr = _read_header(pm)[1]
-        @test spr.cs.scenario === :moon && spr.cs.harz == csm.harz && spr.cs.basalt == csm.basalt && _same_axes(spr, spm)
+        @test spr.cs.scenario === :moon && spr.cs.em0 == csm.em0 && spr.cs.em1 == csm.em1 && _same_axes(spr, spm)
         _write_header(pm, sph, pr)
         @test (c = _read_header(pm)[1].cs; !c.hydrous && !c.dhms)
         _write_header(pm, spm, pr)
         @test !_same_axes(spr, sp)                                        # same axes, other line
         src = TableSource(:coarse, :moon; dir)
         @test src.ts.spec.cs.scenario === :moon && length(list_tables(; dir)) == 2 && list_tables(; dir)[1].scenario === :moon
-        d = Emblem.TOML.parsefile(joinpath(pm, "set.toml"))
+        d = Emblem.TOML.parsefile(joinpath(pm, "set.toml"))               # line keys before em0/em1: harz, basalt
+        d["settings"]["harz"] = pop!(d["settings"], "em0"); d["settings"]["basalt"] = pop!(d["settings"], "em1")
+        open(io -> Emblem.TOML.print(io, d), joinpath(pm, "set.toml"), "w")
+        @test (c = _read_header(pm)[1].cs; c.em0 == csm.em0 && c.em1 == csm.em1)
         foreach(k -> delete!(d["settings"], k), ("scenario", "harz", "basalt", "h2o_excess"))
         open(io -> Emblem.TOML.print(io, d), joinpath(pm, "set.toml"), "w")
         spo = _read_header(pm)[1]
-        @test spo.cs.scenario === :earth && spo.cs.harz == Tuple(HARZBURGITE) && spo.cs.basalt == Tuple(BASALT)
+        @test spo.cs.scenario === :earth && spo.cs.em0 == Tuple(HARZBURGITE) && spo.cs.em1 == Tuple(BASALT)
         src = nothing; GC.gc()
         rm(pm; recursive = true)
     end

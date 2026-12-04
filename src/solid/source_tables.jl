@@ -157,6 +157,9 @@ end
 
 function _read_header(path)
     d = TOML.parsefile(joinpath(path, "set.toml"))
+    for (old, new) in (("harz", "em0"), ("basalt", "em1"))          # line keys before the em0/em1 names
+        haskey(d["settings"], old) && !haskey(d["settings"], new) && (d["settings"][new] = pop!(d["settings"], old))
+    end
     d["format"] == TABLE_FORMAT || error("table set at $path has format $(d["format"]), this EMBLEM reads $TABLE_FORMAT")
     set(f) = (T = fieldtype(CurveSettings, f); v = d["settings"][string(f)];
               T === Symbol ? Symbol(v) : T <: Tuple ? T(Tuple(v)) : convert(T, v))
@@ -176,7 +179,7 @@ function _axes_diff(a::TableSpec, b::TableSpec)
         getfield(a, f) == getfield(b, f) || return f
     end
     a.cs.scenario === b.cs.scenario || return :scenario
-    for f in (:harz, :basalt, :h2o_excess)
+    for f in (:em0, :em1, :h2o_excess)
         all(isapprox.(getfield(a.cs, f), getfield(b.cs, f); rtol = 1e-12)) || return f
     end
     a.cs.hydrous == b.cs.hydrous || return :hydrous
@@ -187,14 +190,14 @@ _same_axes(a::TableSpec, b::TableSpec) = _axes_diff(a, b) === nothing
 # --- Folder of a set: the resolution tag, prefixed by the scenario unless Earth (Earth sets keep bare tags)
 set_tag(res, scenario = :earth) = Symbol(scenario) === :earth ? string(res) : string(scenario, "_", res)
 
-# --- End-members (harz, basalt: Compositions or mass vectors in OX order, any units; h2o_excess optional) as
+# --- End-members (em0 at x = 0, em1 at x = 1: Compositions or mass vectors in OX order, any units; h2o_excess optional) as
 #     CurveSettings fields, normalised
 function _line_fields(em::NamedTuple)
-    (haskey(em, :harz) && haskey(em, :basalt) && all(k -> k in (:harz, :basalt, :h2o_excess), keys(em))) ||
-        throw(ArgumentError("endmembers: give (harz = ..., basalt = ...[, h2o_excess = (x0, x1)]), got keys $(keys(em))"))
+    (haskey(em, :em0) && haskey(em, :em1) && all(k -> k in (:em0, :em1, :h2o_excess), keys(em))) ||
+        throw(ArgumentError("endmembers: give (em0 = ..., em1 = ...[, h2o_excess = (x0, x1)]), got keys $(keys(em))"))
     w(c) = Tuple((c isa Composition ? c : Composition(SVector{N_OXIDES,Float64}(c))).w)
-    nt = (harz = w(em.harz), basalt = w(em.basalt))
-    nt.harz == nt.basalt && throw(ArgumentError("endmembers: harz and basalt are the same composition"))
+    nt = (em0 = w(em.em0), em1 = w(em.em1))
+    nt.em0 == nt.em1 && throw(ArgumentError("endmembers: em0 and em1 are the same composition"))
     return haskey(em, :h2o_excess) ? merge(nt, (h2o_excess = Tuple(Float64.(em.h2o_excess))::NTuple{2,Float64},)) : nt
 end
 
@@ -342,7 +345,8 @@ end
 """
     clear_tables(tag = :all; tables = :all, dir = GEN_DIR, io = stdout)
 
-Delete table sets (or only some of their tables, `tables = :fe` or `:water`) from `dir`; `gen/.gitignore` stays.
+Delete table sets (or only some of their tables, `tables = :fe`, `:water` or `:carb`) from `dir`; `gen/.gitignore`
+stays.
 What was removed is reported to `io` (`devnull` for none).
 """
 function clear_tables(tag = :all; tables = :all, dir::AbstractString = GEN_DIR, io::IO = stdout)
@@ -395,15 +399,15 @@ function _generate end                                                     # imp
 
 """
     generate_tables(; res = :default, endmembers = nothing, name = nothing, hydrous = nothing, dhms = nothing,
-                      fe = (;), water = (;), tables = (:fe, :water), tag = nothing, dir = GEN_DIR, resume = true,
+                      fe = (;), water = (;), tables = (:fe, :water, :carb), tag = nothing, dir = GEN_DIR, resume = true,
                       confirm = true, chunk = 50_000, sectors, cs)
 
 Build a table set with MAGEMin. Checks the inputs, prints sizes, runs and time, and asks before running
 (`confirm = false` for scripts; a non-interactive session without it stops after the summary). Resumes an
 interrupted set with the same axes and line. Returns the set folder, or `nothing` if not run.
 
-The set's line runs from `harz` (basalt fraction 0) to `basalt` (1): Earth's (SLB24) by default, or
-`endmembers = (harz = ..., basalt = ...[, h2o_excess = (x0, x1)])` (Compositions or mass vectors in the order SiO2,
+The set's line runs from `em0` (basalt fraction 0) to `em1` (1): Earth's harzburgite and basalt (SLB24) by default, or
+`endmembers = (em0 = ..., em1 = ...[, h2o_excess = (x0, x1)])` (Compositions or mass vectors in the order SiO2,
 MgO, FeO, CaO, Al2O3, Na2O, Cr2O3; normalised) under a scenario `name` (e.g. `:moon`). The folder is the resolution
 tag (`default`, `coarse`, or `P…T…X…R…` for custom axes), prefixed by the name unless Earth (`moon_default`);
 `tag` overrides it. Load with `TableSource(res, name)`.
@@ -428,8 +432,8 @@ function generate_tables(; res = :default, endmembers = nothing, name = nothing,
         cs = _with(cs; scenario = Symbol(name), _line_fields(endmembers)...)
     else
         name === nothing || Symbol(name) === cs.scenario ||
-            throw(ArgumentError("name = :$name needs its endmembers = (harz = ..., basalt = ...) (cs carries the :$(cs.scenario) line)"))
-        cs.scenario === :earth && (cs.harz != Tuple(HARZBURGITE) || cs.basalt != Tuple(BASALT)) &&
+            throw(ArgumentError("name = :$name needs its endmembers = (em0 = ..., em1 = ...) (cs carries the :$(cs.scenario) line)"))
+        cs.scenario === :earth && (cs.em0 != Tuple(HARZBURGITE) || cs.em1 != Tuple(BASALT)) &&
             throw(ArgumentError("cs carries a non-Earth line under scenario :earth: name it (endmembers and name)"))
     end
     hydrous === nothing || (cs = _with(cs; hydrous = Bool(hydrous)))
@@ -450,7 +454,7 @@ function generate_tables(; res = :default, endmembers = nothing, name = nothing,
         sp = table_spec(res; fe, water, sectors, cs)
         d  = _axes_diff(sp0, sp)
         d === nothing || error("set \"$tag\" exists with another $d: clear_tables(\"$tag\") or pick another tag")
-        cs = _with(cs; harz = sp0.cs.harz, basalt = sp0.cs.basalt, h2o_excess = sp0.cs.h2o_excess)
+        cs = _with(cs; em0 = sp0.cs.em0, em1 = sp0.cs.em1, h2o_excess = sp0.cs.h2o_excess)
         sp = table_spec(res; fe, water, sectors, cs)
         resume && (pr = pr0)
         wf0 = pr0[:water_format]

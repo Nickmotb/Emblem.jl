@@ -39,6 +39,9 @@ TableSource(res::Union{Symbol,AbstractString}, scenario::Union{Symbol,AbstractSt
 settings(src::LiveSource)  = src.cs
 settings(src::TableSource) = src.ts.spec.cs
 
+# --- Composition at basalt fraction x on a source's line (a non-Earth table set: its own end-members)
+table_solid(x, src::RecordSource) = table_solid(x, settings(src))
+
 record(p::Point, src::LiveSource)  = solid_record(p, src.cs)
 record(p::Point, src::TableSource) = solid_record(p, src.ts)
 
