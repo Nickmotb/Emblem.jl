@@ -60,6 +60,13 @@ function reference()
     end
     write(joinpath(WORK, "in.bin"), x); write(joinpath(WORK, "out.bin"), out)
     write(joinpath(WORK, "status.bin"), Float64.(status))
+    # Capacities without a solve: the same cells' P, T, basalt fractions, FeR across [-0.3, 0.3] (three invalid items)
+    xc = vcat(x[1:2, :], x[7:8, :], [-0.3 + 0.6(k - 1) / (N - 1) for k in 1:N]'); oc = zeros(EmblemC.NCOUT, N)
+    GC.@preserve xc oc status begin
+        EmblemC.emblem_capacity_cells(Cint(N), pointer(xc), pointer(oc), pointer(status)) == OK || error("capacities")
+    end
+    write(joinpath(WORK, "cap_in.bin"), xc); write(joinpath(WORK, "cap_out.bin"), oc)
+    write(joinpath(WORK, "cap_status.bin"), Float64.(status))
     EmblemC.emblem_finalize()
 end
 

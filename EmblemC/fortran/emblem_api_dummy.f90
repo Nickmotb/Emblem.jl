@@ -14,6 +14,8 @@ module emblem_api
   integer(c_int), parameter :: EMB_NTIMING           = 9
   integer(c_int), parameter :: EMB_NDEVICE           = 8
   integer(c_int), parameter :: EMB_NSET              = 3
+  integer(c_int), parameter :: EMB_NCIN              = 5
+  integer(c_int), parameter :: EMB_NCOUT             = 2
   integer(c_int), parameter :: EMB_FRAME_ABS         = 0
   integer(c_int), parameter :: EMB_FRAME_DFMQ        = 1
   integer(c_int), parameter :: EMB_FRAME_DIW         = 2
@@ -123,6 +125,15 @@ module emblem_api
   integer(c_int), parameter :: EMB_SET_fluid_Pmax    = 1
   integer(c_int), parameter :: EMB_SET_XCO2_max      = 2
   integer(c_int), parameter :: EMB_SET_XH2_max       = 3
+  ! CIN rows
+  integer(c_int), parameter :: EMB_CIN_P             = 1
+  integer(c_int), parameter :: EMB_CIN_T             = 2
+  integer(c_int), parameter :: EMB_CIN_x_solid       = 3
+  integer(c_int), parameter :: EMB_CIN_x_melt        = 4
+  integer(c_int), parameter :: EMB_CIN_FeR           = 5
+  ! COUT rows
+  integer(c_int), parameter :: EMB_COUT_Csat_solid   = 1
+  integer(c_int), parameter :: EMB_COUT_Csat_melt    = 2
 
 
 contains
@@ -188,6 +199,19 @@ contains
     emblem_solve_cells_at_fO2 = EMB_ERR_NOT_READY
   end function
 
+  integer(c_int) function emblem_cap_layout(sizes)
+    integer(c_int), intent(out) :: sizes(*)
+    emblem_cap_layout = EMB_ERR_NOT_READY
+  end function
+
+  integer(c_int) function emblem_capacity_cells(n, inp, out, status)
+    integer(c_int), value :: n
+    real(c_double), intent(in) :: inp(*)
+    real(c_double), intent(out) :: out(*)
+    integer(c_int), intent(out) :: status(*)
+    emblem_capacity_cells = EMB_ERR_NOT_READY
+  end function
+
   integer(c_int) function emblem_last_timing(t)
     real(c_double), intent(out) :: t(*)
     emblem_last_timing = EMB_ERR_NOT_READY
@@ -215,6 +239,13 @@ contains
     emblem_layout_ok = emblem_layout(sz) == EMB_OK
     emblem_layout_ok = emblem_layout_ok .and. all(sz == [EMB_NIN, EMB_NOUT, EMB_NSTATE, EMB_NEXTRA, &
                                                         EMB_NTIMING, EMB_NDEVICE, EMB_NSET])
+  end function
+
+  ! The library's capacity layout matches this module's constants
+  logical function emblem_cap_layout_ok()
+    integer(c_int) :: sz(2)
+    emblem_cap_layout_ok = emblem_cap_layout(sz) == EMB_OK
+    emblem_cap_layout_ok = emblem_cap_layout_ok .and. all(sz == [EMB_NCIN, EMB_NCOUT])
   end function
 
 end module emblem_api

@@ -94,6 +94,26 @@ int main(int argc, char **argv) {
     CHECK(emblem_last_timing(ts));
     CHECK(emblem_solve_cell(in, state, 1, out, status));
     if (emblem_solve_cells(-1, in, state, 1, out, status) != EMBLEM_ERR_ARGUMENT) { fprintf(stderr, "n<0\n"); return 1; }
+
+    // Capacities without a solve
+    int32_t csz[2];
+    CHECK(emblem_cap_layout(csz));
+    if (csz[0] != EMBLEM_NCIN || csz[1] != EMBLEM_NCOUT) { fprintf(stderr, "capacity layout mismatch\n"); return 1; }
+    long ncin, ncref, ncst;
+    double *cin  = read_doubles(argv[3], "cap_in.bin", &ncin);
+    double *cref = read_doubles(argv[3], "cap_out.bin", &ncref);
+    double *cst  = read_doubles(argv[3], "cap_status.bin", &ncst);
+    int nc = (int)(ncin / EMBLEM_NCIN);
+    double  *cout = malloc(sizeof(double) * EMBLEM_NCOUT * nc);
+    double t7 = now();
+    CHECK(emblem_capacity_cells(nc, cin, cout, status));
+    double t8 = now();
+    long cbad = 0;
+    for (long i = 0; i < (long)EMBLEM_NCOUT * nc; i++) {
+        double a = cout[i], b = cref[i];
+        cbad += !((isnan(a) && isnan(b)) || a == b || fabs(a - b) <= rtol * (fabs(a) + fabs(b)) + 1e-18);
+    }
+    for (int k = 0; k < nc; k++) cbad += status[k] != (int32_t)cst[k];
     CHECK(emblem_finalize());
 
     printf("threads %d  device %d  precision %g  start %.2f s  init %.2f s  cells %d\n", nt, mode,
@@ -102,6 +122,8 @@ int main(int argc, char **argv) {
            "statuses %ld\n", t4 - t3, 1e6 * (t4 - t3) / n, tm[1], tm[2], tm[EMBLEM_TIMING_n_redo], bad, badst);
     printf("seeded %.3f s (%.1f us/cell)  seeded %g cold %g retry %g  mean iters %.2f\n",
            t6 - t5, 1e6 * (t6 - t5) / n, ts[3], ts[4], ts[5], ts[6]);
+    printf("capacities %.3f s (%.1f us/item, %d items)  mismatched values or statuses %ld\n",
+           t8 - t7, 1e6 * (t8 - t7) / nc, nc, cbad);
     emblem_stop();
-    return (bad == 0 && badst == 0) ? 0 : 1;
+    return (bad == 0 && badst == 0 && cbad == 0) ? 0 : 1;
 }

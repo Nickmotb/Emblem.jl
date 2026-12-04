@@ -87,6 +87,38 @@ using Emblem: table_spec, table_sizes, table_arrays, nodes_sb24, nodes_um, grid_
             pl(T) = Point(P = 0.3, T = T, phi = 0.0, Oex = 1e-4, C = 1e-3, H = 5e-2, solid = harz, melt = bas)
             c, e = solve_point(pl(Tl - 130), src, Settings(), CPUDevice()), solve_point(pl(Tl), src, Settings(), CPUDevice())
             @test c.out_of_grid && c.point.T == Tl && c.result.logfO2 == e.result.logfO2
+            # Capacities without a solve = a solve's Csat_solid at its own solid Fe³⁺/ΣFe and its Csat_melt (bitwise)
+            for (Pp, Tp, xs, xm) in ((3.0, 1500.0, 0.0, 1.0), (3.0, 1500.0, 0.7, 0.4), (15.0, 1800.0, 0.3, 1.0),
+                                     (0.3, Tl - 130, 0.2, 0.8), (5.5, 1700.0, 0.3, 1.0), (9.7, 1800.0, 0.8, 1.0))   # hand-overs
+                p = Point(P = Pp, T = Tp, phi = 0.05, Oex = 1e-4, C = 1e-3, H = 2e-2, solid = table_solid(xs), melt = table_solid(xm))
+                a = solve_point(p, src, Settings(), CPUDevice())
+                @test a.result.status == CONVERGED
+                q  = a.point
+                tm = Emblem.point_terms(q, Emblem.point_constants(q.P * Emblem.GPA_TO_BAR, q.T), Settings(), a.curves.fe,
+                                        a.curves.water, a.fix)
+                Rs = Emblem.solid_R(a.record.scan, tm.iron_solid, a.result.logfO2)
+                w  = water_capacity(Pp, Tp, xs, xm, Rs, src)
+                @test w.solid == a.result.Csat_solid && w.melt == a.result.Csat_melt
+            end
+            # Lean read = full record path away from the solve's R: below, on and above the Rw/Ru nodes, at hand-overs
+            full(ws, p, R) = (q = Emblem._T_floor(p, src)[1]; rec = Emblem._record(ws, q, src);
+                              Emblem.top_capacity(rec, Emblem._um_top(ws, rec, q, R, src), R, sp.cs, Emblem._water_pt(ws, rec.P, rec.T)))
+            wsf = Emblem.workspace(src); nd = 0
+            for Pp in (0.3, 3.0, 5.5, 9.7, 15.0, 60.0), x in (0.0, 0.4, 0.9), R in (-2.0, -0.5, sp.Rw..., sp.Ru..., 0.7, 1.0)
+                p = Point(P = Pp, T = 1700.0, phi = 0.0, Oex = 0.0, C = 0.0, H = 0.0, solid = table_solid(x), melt = table_solid(x))
+                nd += !isequal(Emblem._water_capacity(wsf, p, R, src).solid, full(wsf, p, R))
+            end
+            @test nd == 0
+            @test_throws DomainError Emblem._water_capacity(wsf, Point(P = 3.0, T = 1500.0, phi = 0.0, Oex = 0.0, C = 0.0,
+                                                           H = 0.0, solid = table_solid(0.2), melt = table_solid(0.2)), NaN, src)
+            @test_throws ArgumentError water_capacity(3.0, 1500.0, 1.2, 0.5, 0.0, src)
+            @test_throws ArgumentError water_capacity(3.0, 1500.0, 0.2, 0.5, 2.0, src)
+            @test_throws ArgumentError water_capacity(-1.0, 1500.0, 0.2, 0.5, 0.0, src)
+            @inferred water_capacity(3.0, 1500.0, 0.2, 0.5, 0.0, src)
+            ws = Emblem.workspace(src); pw = Point(P = 3.0, T = 1500.0, phi = 0.0, Oex = 0.0, C = 0.0, H = 0.0,
+                                                   solid = table_solid(0.2), melt = table_solid(0.5))
+            cap(ws, pw, src) = Emblem._water_capacity(ws, pw, 0.0, src).solid
+            cap(ws, pw, src); @test (@allocated cap(ws, pw, src)) == 0          # workspace path: no allocation
             return nothing
         end
         load_and_interpolate()
@@ -132,6 +164,73 @@ using Emblem: table_spec, table_sizes, table_arrays, nodes_sb24, nodes_um, grid_
         _write_header(path, sp, pr)
         loads() = load_tables("synthetic"; dir) isa Emblem.TableSet       # maps released on return
         @test loads()
+    end
+
+    @testset "Scenario line" begin
+        # Lunar line (sH2O_moon.jl: Taylor BSM, lunar basalt; TiO2/MnO dropped), wt% in OX order
+        moon = (harz = [43.4, 32.0, 13.0, 4.5, 6.0, 0.09, 0.61], basalt = [50.47, 7.58, 10.43, 11.39, 14.70, 2.79, 0.0])
+        lf  = Emblem._line_fields(moon)
+        @test sum(lf.harz) ≈ 1 && sum(lf.basalt) ≈ 1 && lf.harz[1] ≈ 43.4 / sum(moon.harz)
+        @test_throws ArgumentError Emblem._line_fields((harz = moon.harz,))
+        @test_throws ArgumentError Emblem._line_fields((harz = moon.harz, basalt = moon.harz))
+        @test Emblem.set_tag(:default) == "default" && Emblem.set_tag(:default, :moon) == "moon_default"
+        # Earth defaults: bit-identical to the constants
+        cs0 = Emblem.CurveSettings()
+        @test all(isequal(table_solid(x, cs0), table_solid(x)) for x in (0.0, 0.3, 1.0))
+        # Placement on the lunar line
+        csm = Emblem.CurveSettings(; scenario = :moon, lf...)
+        for x in (0.0, 0.2, 0.65, 1.0)
+            p, res = Emblem.basalt_fraction(table_solid(x, csm), Emblem.line_endmembers(csm))
+            @test isapprox(p, x; atol = 1e-12) && res < 1e-12
+            @test Emblem.um_database(table_solid(x, csm), csm)[2] ≈ x atol = 1e-12
+        end
+        # Arguments: a named scenario needs endmembers, endmembers need a name (refused before anything is written)
+        gen(; kw...) = redirect_stdout(devnull) do
+            generate_tables(; res = (nP = 3, nT = 3, nX = 2), fe = (nR = 6,), water = (na = 3, nRw = 2, nRu = 2), dir, kw...)
+        end
+        @test_throws ArgumentError gen(name = :moon)
+        @test_throws ArgumentError gen(endmembers = moon)
+        @test_throws ErrorException gen(tag = "synthetic", endmembers = moon, name = :moon)   # same tag, other line
+        @test_throws ErrorException gen(tag = "synthetic", hydrous = false)                   # same tag, other phases
+        # Phase flags: stored with the set; hydrous is part of the set's identity, dhms (assembly only) is not
+        sph = table_spec((nP = 3, nT = 3, nX = 2); fe = (nR = 6,), water = (na = 3, nRw = 2, nRu = 2),
+                         cs = Emblem.CurveSettings(hydrous = false, dhms = false))
+        @test !_same_axes(sph, sp) && Emblem._axes_diff(sph, sp) === :hydrous
+        @test _same_axes(table_spec((nP = 3, nT = 3, nX = 2); fe = (nR = 6,), water = (na = 3, nRw = 2, nRu = 2),
+                                    cs = Emblem.CurveSettings(dhms = false)), sp)
+        # dhms on an existing set: an explicit value rewrites the header, an omitted one keeps it (no silent flip)
+        gen2(; kw...) = gen(; tag = "synthetic", tables = (:fe, :water), kw...)
+        @test gen2(dhms = false) == path && !_read_header(path)[1].cs.dhms
+        @test gen2() == path && !_read_header(path)[1].cs.dhms
+        @test gen2(dhms = true) == path && _read_header(path)[1].cs.dhms
+        # The line: never generated under another name; the same line in other units is the same set
+        @test_throws ArgumentError gen(cs = csm, name = :earth)
+        @test_throws ArgumentError gen(cs = Emblem.CurveSettings(; lf...))          # a lunar line under :earth
+        lf2 = Emblem._line_fields((harz = moon.harz ./ sum(moon.harz), basalt = moon.basalt ./ 100))
+        sp1 = table_spec((nP = 3, nT = 3, nX = 2); fe = (nR = 6,), water = (na = 3, nRw = 2, nRu = 2), cs = csm)
+        sp2 = table_spec((nP = 3, nT = 3, nX = 2); fe = (nR = 6,), water = (na = 3, nRw = 2, nRu = 2),
+                         cs = Emblem.CurveSettings(; scenario = :moon, lf2...))
+        @test _same_axes(sp1, sp2)
+        # Header: the line round-trips; a header written before the line fields reads as Earth
+        spm = table_spec((nP = 3, nT = 3, nX = 2); fe = (nR = 6,), water = (na = 3, nRw = 2, nRu = 2), cs = csm)
+        pm  = joinpath(dir, "moon_coarse"); cp(path, pm)
+        pr  = _read_header(path)[2]
+        _write_header(pm, spm, pr)
+        spr = _read_header(pm)[1]
+        @test spr.cs.scenario === :moon && spr.cs.harz == csm.harz && spr.cs.basalt == csm.basalt && _same_axes(spr, spm)
+        _write_header(pm, sph, pr)
+        @test (c = _read_header(pm)[1].cs; !c.hydrous && !c.dhms)
+        _write_header(pm, spm, pr)
+        @test !_same_axes(spr, sp)                                        # same axes, other line
+        src = TableSource(:coarse, :moon; dir)
+        @test src.ts.spec.cs.scenario === :moon && length(list_tables(; dir)) == 2 && list_tables(; dir)[1].scenario === :moon
+        d = Emblem.TOML.parsefile(joinpath(pm, "set.toml"))
+        foreach(k -> delete!(d["settings"], k), ("scenario", "harz", "basalt", "h2o_excess"))
+        open(io -> Emblem.TOML.print(io, d), joinpath(pm, "set.toml"), "w")
+        spo = _read_header(pm)[1]
+        @test spo.cs.scenario === :earth && spo.cs.harz == Tuple(HARZBURGITE) && spo.cs.basalt == Tuple(BASALT)
+        src = nothing; GC.gc()
+        rm(pm; recursive = true)
     end
 
     @testset "List and clear" begin

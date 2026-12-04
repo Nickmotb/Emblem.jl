@@ -3,7 +3,7 @@
 # Run in the EmblemC environment: julia --project=EmblemC EmblemC/build/gen_interfaces.jl
 using EmblemC, Emblem
 using EmblemC: INPUT_NAMES, OUTPUT_NAMES, TIMING_NAMES, DEVICE_NAMES, SETTING_NAMES, NIN, NOUT, NSTATE, NEXTRA, NTIMING,
-               NDEVICE, NSET
+               NDEVICE, NSET, CAP_INPUT_NAMES, CAP_OUTPUT_NAMES, NCIN, NCOUT
 
 const ROOT = dirname(@__DIR__)
 
@@ -14,7 +14,7 @@ function input_notes()
 end
 
 const SCALARS = [("NIN", NIN), ("NOUT", NOUT), ("NSTATE", NSTATE), ("NEXTRA", NEXTRA), ("NTIMING", NTIMING),
-                 ("NDEVICE", NDEVICE), ("NSET", NSET),
+                 ("NDEVICE", NDEVICE), ("NSET", NSET), ("NCIN", NCIN), ("NCOUT", NCOUT),
                  ("FRAME_ABS", EmblemC.FRAME_ABS), ("FRAME_DFMQ", EmblemC.FRAME_DFMQ), ("FRAME_DIW", EmblemC.FRAME_DIW),
                  ("DEVICE_AUTO", EmblemC.DEVICE_AUTO), ("DEVICE_CPU", EmblemC.DEVICE_CPU), ("DEVICE_GPU", EmblemC.DEVICE_GPU),
                  ("OK", EmblemC.OK), ("ERR_NOT_READY", EmblemC.ERR_NOT_READY), ("ERR_INIT", EmblemC.ERR_INIT),
@@ -25,7 +25,8 @@ const SCALARS = [("NIN", NIN), ("NOUT", NOUT), ("NSTATE", NSTATE), ("NEXTRA", NE
                  ("REASON_GPU_FAILED", EmblemC.REASON_GPU_FAILED)]
 const STATUS  = [(string(s), Int(s)) for s in instances(Emblem.Status)]
 const GROUPS  = [("IN", INPUT_NAMES), ("OUT", OUTPUT_NAMES), ("TIMING", TIMING_NAMES), ("DEVICE", DEVICE_NAMES),
-                 ("SET", SETTING_NAMES)]
+                 ("SET", SETTING_NAMES), ("CIN", CAP_INPUT_NAMES), ("COUT", CAP_OUTPUT_NAMES)]
+const NOTED   = ("IN", "CIN")                         # groups whose rows carry their unit note
 
 # Fortran is case-insensitive
 for (_, names) in GROUPS
@@ -55,7 +56,7 @@ function header()
     for (g, names) in GROUPS
         println(io, "\n/* $g rows */")
         for (j, s) in enumerate(names)
-            note = g == "IN" ? "  /* $(notes[s]) */" : ""
+            note = g in NOTED ? "  /* $(notes[s]) */" : ""
             println(io, "#define EMBLEM_$(g)_$(rpad(string(s), 14)) $(j - 1)$note")
         end
     end
@@ -75,6 +76,9 @@ function header()
     int32_t emblem_solve_cell(const double *in, double *state, int32_t seeded, double *out, int32_t *status);
     int32_t emblem_solve_cells_at_fO2(int32_t n, const double *in, const double *fO2, int32_t frame, double *state,
                                       int32_t seeded, double *out, int32_t *status);
+    /* Capacities without a solve: in[NCIN*n] (CIN rows), out[NCOUT*n] (COUT rows, wt%), status[n] */
+    int32_t emblem_cap_layout(int32_t *sizes);
+    int32_t emblem_capacity_cells(int32_t n, const double *in, double *out, int32_t *status);
     int32_t emblem_last_timing(double *t);
     int32_t emblem_device_info(double *info);
     int32_t emblem_finalize(void);
@@ -112,6 +116,10 @@ const FPROCS = [
     ("emblem_solve_cells_at_fO2", "emblem_solve_cells_at_fO2", "n, inp, fO2, frame, state, seeded, out, status",
      ["integer(c_int), value :: n, frame, seeded", "real(c_double), intent(in) :: inp(*), fO2(*)",
       "real(c_double), intent(inout) :: state(*)", "real(c_double), intent(out) :: out(*)",
+      "integer(c_int), intent(out) :: status(*)"], "EMB_ERR_NOT_READY"),
+    ("emblem_cap_layout", "emblem_cap_layout", "sizes", ["integer(c_int), intent(out) :: sizes(*)"], "EMB_ERR_NOT_READY"),
+    ("emblem_capacity_cells", "emblem_capacity_cells", "n, inp, out, status",
+     ["integer(c_int), value :: n", "real(c_double), intent(in) :: inp(*)", "real(c_double), intent(out) :: out(*)",
       "integer(c_int), intent(out) :: status(*)"], "EMB_ERR_NOT_READY"),
     ("emblem_last_timing", "emblem_last_timing", "t", ["real(c_double), intent(out) :: t(*)"], "EMB_ERR_NOT_READY"),
     ("emblem_device_info", "emblem_device_info", "info", ["real(c_double), intent(out) :: info(*)"],
@@ -179,6 +187,13 @@ function fortran(lib::Bool)
         emblem_layout_ok = emblem_layout(sz) == EMB_OK
         emblem_layout_ok = emblem_layout_ok .and. all(sz == [EMB_NIN, EMB_NOUT, EMB_NSTATE, EMB_NEXTRA, &
                                                             EMB_NTIMING, EMB_NDEVICE, EMB_NSET])
+      end function
+
+      ! The library's capacity layout matches this module's constants
+      logical function emblem_cap_layout_ok()
+        integer(c_int) :: sz(2)
+        emblem_cap_layout_ok = emblem_cap_layout(sz) == EMB_OK
+        emblem_cap_layout_ok = emblem_cap_layout_ok .and. all(sz == [EMB_NCIN, EMB_NCOUT])
       end function
 
     end module emblem_api""")

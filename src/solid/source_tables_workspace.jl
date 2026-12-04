@@ -100,6 +100,49 @@ function solid_record!(ws::Workspace, p::Point, ts::TableSet)
     return SolidRecord(P, T, scan, ws.Rw, ws.deep, db, pb, isempty(um) ? ws.nola : ws.la, um, cs.Rsol)
 end
 
+# --- Solid water capacity at a_H2O = 1 and Fe³⁺/ΣFe R, reading only what it needs: the two sb24 columns around R
+#     (above the hand-over) and the buffered record's top node at R (below it). Same corners, order and arithmetic as
+#     solid_record! → deep_record / _um_top → top_capacity, so bitwise equal to them (water_capacity)
+function _top_capacity(ws::Workspace, p::Point, R, ts::TableSet)
+    isnan(R) && throw(DomainError(R, "Fe³⁺/ΣFe is NaN"))                # would index past the R axes
+    sp, cs = ts.spec, ts.spec.cs
+    P, T = Float64(p.P), Float64(p.T)
+    db, pb = um_database(p.solid, cs)
+    wd = deep_weight(db, P, cs)
+    wp = _water_pt(ws, P, T)
+    Cd = wd > 0 ? deep_capacity(_deep_at!(ws, ts, P, T, pb, R), wp, 1.0, cs) : 0.0
+    wd >= 1 && return max(Cd, 1e-10)
+    um = _um_node(ts, length(sp.la), _um_coords(ws, sp, P, T, db, pb, R))
+    return max((1 - wd) * max(um_capacity(um, wp, 1.0, cs), 1e-10) + wd * Cd, 1e-10)
+end
+
+# --- sb24 record at (P, T, basalt fraction pb) and Fe³⁺/ΣFe R: deep_record over solid_record!'s columns, only the one
+#     or two columns around R interpolated (one contiguous pass per corner, corners summed in solid_record!'s order)
+function _deep_at!(ws::Workspace, ts::TableSet, P, T, pb, R)
+    sp, Rs = ts.spec, ts.spec.Rw
+    j  = R <= Rs[1] ? 1 : R >= Rs[end] ? length(Rs) : searchsortedlast(Rs, R)
+    nc = (R <= Rs[1] || R >= Rs[end]) ? 1 : 2
+    s = _sector(sp, P)
+    iP, tP = _uaxis(P, sp.sectors[s][1], sp.sectors[s][2], sp.nP)
+    iT, tT = _uaxis(T, sp.sectors[s][3], sp.sectors[s][4], sp.nT)
+    iX, tX = _vaxis(pb, sp.X)
+    D = ws.dacc
+    @inbounds for c in 1:nc, k in axes(D, 1)
+        D[k, c] = 0.0
+    end
+    @inbounds for (a, wa) in ((0, 1 - tX), (1, tX)), (b, wb) in ((0, 1 - tT), (1, tT)), (c, wc) in ((0, 1 - tP), (1, tP))
+        w = wa * wb * wc
+        w > 0 || continue
+        x, y, z = iX + a, iT + b, iP + c
+        for q in 1:nc, k in axes(D, 1)
+            D[k, q] += w * Float64(ts.deep[k, j+q-1, x, y, z, s])
+        end
+    end
+    col(q) = @inbounds unpack_deep(SVector{N_DEEP,Float64}(ntuple(k -> D[k, q], Val(N_DEEP))))
+    nc == 1 && return col(1)
+    return _mix(col(1), col(2), (R - Rs[j]) / (Rs[j+1] - Rs[j]))
+end
+
 # --- um_refresh(rec, p, R, ts) into the buffered-record set rec does not use
 function um_refresh!(ws::Workspace, rec::SolidRecord, R, ts::TableSet)
     isempty(rec.um) && return rec

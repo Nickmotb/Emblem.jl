@@ -119,12 +119,13 @@ const BASALT      = SVector(0.5097, 0.0988, 0.0718, 0.1268, 0.1698, 0.0225, 0.00
 const H2O_EXCESS  = (80.0, 800.0)                     # water excess of the ume/mbe runs [wt% units], harz and basalt
 
 """
-    basalt_fraction(c::Composition) -> (p, residual)
+    basalt_fraction(c::Composition, (H, B) = (HARZBURGITE, BASALT)) -> (p, residual)
 
-Least-squares position `p` ∈ [0, 1] of `c` on the harzburgite-basalt line and the norm of what is left off it.
+Least-squares position `p` ∈ [0, 1] of `c` on the line from `H` (p = 0) to `B` (p = 1) and the norm of what is left
+off it. Default: Earth's harzburgite-basalt line; a table set's line is `line_endmembers(cs)`.
 """
-function basalt_fraction(c::Composition)
-    d = BASALT - HARZBURGITE
-    p = clamp(sum((SVector{N_OXIDES,Float64}(c.w) - HARZBURGITE) .* d) / sum(abs2, d), 0.0, 1.0)
-    return p, sqrt(sum(abs2, SVector{N_OXIDES,Float64}(c.w) - (HARZBURGITE + p * d)))
+function basalt_fraction(c::Composition, (H, B) = (HARZBURGITE, BASALT))
+    d = B - H
+    p = clamp(sum((SVector{N_OXIDES,Float64}(c.w) - H) .* d) / sum(abs2, d), 0.0, 1.0)
+    return p, sqrt(sum(abs2, SVector{N_OXIDES,Float64}(c.w) - (H + p * d)))
 end

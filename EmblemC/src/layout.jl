@@ -3,7 +3,8 @@
 # state(NSTATE, n).
 # ======================================================================================================
 
-# --- Input per cell: budgets as mass fractions of the cell; solid and melt as basalt fractions of the harzburgite-basalt line
+# --- Input per cell: budgets as mass fractions of the cell; solid and melt as basalt fractions of the loaded table set's
+#     harzburgite-basalt line (Earth's, or the set's scenario line)
 const INPUT_NAMES = (:P,        # pressure [GPa]
                      :T,        # temperature [K]
                      :phi,      # melt mass fraction [-]
@@ -31,6 +32,17 @@ const OUTPUT_NAMES = (CORE_NAMES..., EXTRA_NAMES..., :Oex)
 const SETTING_NAMES = (:fluid_Pmax,   # GPa; above it the fluid is ideal pure water
                        :XCO2_max,     # melt CO2 mole-fraction ceiling, (0, 1)
                        :XH2_max)      # melt H2 mole-fraction ceiling, (0, 1)
+
+# --- Capacity-only call (emblem_capacity_cells), per item, no solve: the solid's water capacity at a_H2O = 1 at Fe³⁺/ΣFe
+#     FeR and the melt's water solubility at a_H2O = 1, wt% (as the outputs Csat_solid, Csat_melt of a solve at that FeR)
+const CAP_INPUT_NAMES  = (:P,        # pressure [GPa]
+                          :T,        # temperature [K]
+                          :x_solid,  # basalt fraction of the solid [-], 0..1
+                          :x_melt,   # basalt fraction of the melt [-], 0..1
+                          :FeR)      # Fe³⁺/ΣFe of the solid [-], -2..1 (below 0: Fe metal)
+const CAP_OUTPUT_NAMES = (:Csat_solid, :Csat_melt)
+const NCIN   = length(CAP_INPUT_NAMES)
+const NCOUT  = length(CAP_OUTPUT_NAMES)
 
 const NIN    = length(INPUT_NAMES)
 const NOUT   = length(OUTPUT_NAMES)

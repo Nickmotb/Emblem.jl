@@ -7,7 +7,7 @@ module EmblemC
 using Emblem
 using Emblem: Point, Settings, TableSource, Workspace, PointState, Result, Fix, CPUDevice, CONVERGED, INVALID_INPUT,
               select_outputs, workspace, table_solid, checked_point, settings, logfO2_FMQ, logfO2_IW, GPA_TO_BAR,
-              _solve_point, _solve_at_fO2, _with_fO2, _record, _fe_curve
+              _solve_point, _solve_at_fO2, _with_fO2, _record, _fe_curve, _water_capacity, _threaded!
 
 include("layout.jl")
 
@@ -59,11 +59,11 @@ const GPU_HOOK = Ref{Any}(nothing)
 @inline _in(inp::Ptr{Float64}, k, j) = unsafe_load(inp, (k - 1) * NIN + j)
 @inline _statep(state::Ptr{Float64}, k) = Ptr{STATE_T}(state + (k - 1) * NSTATE * sizeof(Float64))
 
-# --- Cell k as a Point (basalt fractions -> compositions); false if rejected
-@inline function _point(inp::Ptr{Float64}, k)
+# --- Cell k as a Point (basalt fractions -> compositions on the table set's line, cs); false if rejected
+@inline function _point(inp::Ptr{Float64}, k, cs)
     P, T, phi, Oex, C, H, xs, xm = ntuple(j -> _in(inp, k, j), Val(NIN))
     okx = isfinite(xs) & isfinite(xm) & (0 <= xs <= 1) & (0 <= xm <= 1)
-    ok, p = checked_point(P, T, phi, Oex, C, H, table_solid(okx ? xs : 0.0), table_solid(okx ? xm : 1.0))
+    ok, p = checked_point(P, T, phi, Oex, C, H, table_solid(okx ? xs : 0.0, cs), table_solid(okx ? xm : 1.0, cs))
     return ok & okx, p
 end
 
@@ -97,7 +97,7 @@ end
 #     Returns (seeded, cold, retry, iterations)
 @inline function _closed!(ws, src, s::SET_T, inp, state, seeded::Bool, out, status, k)
     t0 = time_ns()
-    ok, p = _point(inp, k)
+    ok, p = _point(inp, k, settings(src))
     if !ok
         _nan!(out, k); unsafe_store!(status, Cint(INVALID_INPUT), k)
         return (0, 0, 0, 0)
@@ -118,7 +118,7 @@ end
 # --- Imposed-fO2 solve of cell k (frame: absolute, ΔFMQ, ΔIW); the implied Oex goes to the last output
 @inline function _at_fO2!(ws, src, s::SET_T, inp, f::Ptr{Float64}, frame::Cint, state, seeded::Bool, out, status, k)
     t0 = time_ns()
-    ok, p = _point(inp, k)
+    ok, p = _point(inp, k, settings(src))
     fk = unsafe_load(f, k)
     if !ok || !isfinite(fk)
         _nan!(out, k); unsafe_store!(status, Cint(INVALID_INPUT), k)
@@ -136,6 +136,38 @@ end
     unsafe_store!(out, (time_ns() - t0) / 1e3, (k - 1) * NOUT + OUT_US)
     unsafe_store!(status, Cint(sol.result.status), k)
     return (Int(warm), Int(!warm), 0, Int(sol.result.iters))
+end
+
+
+# Capacities (no solve)
+# ======================================================================================================
+
+@inline _cin(inp::Ptr{Float64}, k, j) = unsafe_load(inp, (k - 1) * NCIN + j)
+
+@inline function _cap_store!(out::Ptr{Float64}, status::Ptr{Cint}, k, a, b, st::Cint)
+    unsafe_store!(out, a, (k - 1) * NCOUT + 1); unsafe_store!(out, b, (k - 1) * NCOUT + 2)
+    unsafe_store!(status, st, k)
+    return nothing
+end
+
+# --- Item k of a capacity call: caps at a_H2O = 1 into out(NCOUT, k), status CONVERGED; NaN rows with
+#     INVALID_INPUT (P, T, basalt fractions or FeR out of range) or CELL_ERROR (a throw)
+@inline function _capacity!(ws, src, inp::Ptr{Float64}, out::Ptr{Float64}, status::Ptr{Cint}, k)
+    try
+        P, T, xs, xm, R = ntuple(j -> _cin(inp, k, j), Val(NCIN))
+        cs  = settings(src)
+        okx = isfinite(xs) & isfinite(xm) & (0 <= xs <= 1) & (0 <= xm <= 1) & isfinite(R) & (-2 <= R <= 1)
+        ok, p = checked_point(P, T, 0.0, 0.0, 0.0, 0.0, table_solid(okx ? xs : 0.0, cs), table_solid(okx ? xm : 1.0, cs))
+        if ok & okx
+            c = _water_capacity(ws, p, R, src)
+            _cap_store!(out, status, k, c.solid, c.melt, Cint(CONVERGED))
+        else
+            _cap_store!(out, status, k, NaN, NaN, Cint(INVALID_INPUT))
+        end
+    catch
+        _cap_store!(out, status, k, NaN, NaN, CELL_ERROR)
+    end
+    return nothing
 end
 
 
@@ -273,6 +305,36 @@ Base.@ccallable function emblem_solve_cells(n::Cint, inp::Ptr{Float64}, state::P
     catch
         return ERR_INTERNAL
     end
+end
+
+# --- Capacities of n items, no solve: in(NCIN, n), out(NCOUT, n) [wt%], status(n) (see _capacity!). Threaded over
+#     the workspaces above CHUNK items; always CPU; the solve timing (emblem_last_timing) is left as it was
+Base.@ccallable function emblem_capacity_cells(n::Cint, inp::Ptr{Float64}, out::Ptr{Float64}, status::Ptr{Cint})::Cint
+    _ready() || return ERR_NOT_READY
+    n < 0 && return ERR_ARGUMENT
+    n == 0 && return OK
+    _null(inp, out, status) && return ERR_ARGUMENT
+    try
+        ctx = CTX[]; src = ctx.src
+        if n <= CHUNK || length(ctx.ws) == 1
+            ws = ctx.ws[1]
+            for k in 1:Int(n)
+                _capacity!(ws, src, inp, out, status, k)
+            end
+        else
+            _threaded!((ws, k) -> _capacity!(ws, src, inp, out, status, k), Int(n), ctx.ws)
+        end
+        return OK
+    catch
+        return ERR_INTERNAL
+    end
+end
+
+# --- Capacity layout sizes: [NCIN, NCOUT]
+Base.@ccallable function emblem_cap_layout(sizes::Ptr{Cint})::Cint
+    sizes == C_NULL && return ERR_ARGUMENT
+    unsafe_store!(sizes, Cint(NCIN), 1); unsafe_store!(sizes, Cint(NCOUT), 2)
+    return OK
 end
 
 # --- One cell, serial, on the first workspace (the Darcy sweep's per-parcel call; always CPU)

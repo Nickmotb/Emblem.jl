@@ -111,7 +111,10 @@ end
 
 @inline _smoothstep(x, (lo, hi)) = (u = clamp((x - lo) / (hi - lo), zero(x), one(x)); u^2 * (3 - 2u))
 
-function MeltWaterTerm(p::Point, ::PointConstants, ::Settings)
+MeltWaterTerm(p::Point, ::PointConstants, ::Settings) = MeltWaterTerm(p)
+
+# --- From the point alone (P, T, melt composition, phi in the scale only)
+function MeltWaterTerm(p::Point)
     F   = float_type(p.P, p.T)
     sy  = SUNYAO26
     a   = map(v -> convert(F, v), sy.a)

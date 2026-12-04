@@ -228,7 +228,7 @@ function _gpu_run!(s::GPUSolver, ctx::Context, n::Int, inp::Ptr{Float64}, state:
                    out::Ptr{Float64}, status::Ptr{Cint}, nt::Int)
     t0  = time_ns()
     src = ctx.src
-    nv  = _gpu_cells!(s, n, inp, out, status)
+    nv  = _gpu_cells!(s, n, inp, out, status, settings(src))
     sv  = nv == n ? unsafe_wrap(Array, Ptr{STATE_T}(state), n; own = false) : _gather!(s, state, nv)
     resize!(s.res, nv); resize!(s.warm, nv)
     for q in 1:nv
@@ -264,11 +264,11 @@ function _gpu_run!(s::GPUSolver, ctx::Context, n::Int, inp::Ptr{Float64}, state:
 end
 
 # --- Valid cells into s.pts / s.idx (input order); invalid ones get NaN rows and INVALID_INPUT. Returns their count
-function _gpu_cells!(s::GPUSolver, n::Int, inp::Ptr{Float64}, out::Ptr{Float64}, status::Ptr{Cint})
+function _gpu_cells!(s::GPUSolver, n::Int, inp::Ptr{Float64}, out::Ptr{Float64}, status::Ptr{Cint}, cs)
     resize!(s.pts, n); resize!(s.idx, n)
     nv = 0
     for k in 1:n
-        ok, p = _point(inp, k)
+        ok, p = _point(inp, k, cs)
         if ok
             nv += 1
             s.pts[nv], s.idx[nv] = p, k

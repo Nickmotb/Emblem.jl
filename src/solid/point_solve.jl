@@ -17,8 +17,13 @@ LiveSource() = LiveSource(CurveSettings())
 
 """
     TableSource(ts::TableSet)
+    TableSource(tag; dir = GEN_DIR)
+    TableSource(res, scenario; dir = GEN_DIR)
 
-Records interpolated from a loaded table set; assembly uses the settings the set was generated with.
+Records interpolated from a loaded table set; assembly uses the settings the set was generated with (its
+harzburgite-basalt line included: compositions are placed on it by basalt fraction). A set is named by its folder
+`tag`, or by resolution and scenario: `TableSource(:default)` is Earth's, `TableSource(:default, :moon)` loads
+`moon_default` (see `generate_tables`).
 
 Domain: the set's P-T sectors (default 1e-4–7 GPa at 500–2000 K, 7–25 and 25–135 GPa at 700–4000 K; the buffered
 records up to 10 GPa at 500–2000 K). Outside it the records are taken at the grid's edge and the point is still
@@ -28,6 +33,8 @@ struct TableSource <: RecordSource
     ts::TableSet                    # loaded table set
 end
 TableSource(tag::Union{Symbol,AbstractString}; dir = GEN_DIR) = TableSource(load_tables(tag; dir))
+TableSource(res::Union{Symbol,AbstractString}, scenario::Union{Symbol,AbstractString}; dir = GEN_DIR) =
+    TableSource(load_tables(set_tag(res, scenario); dir))
 
 settings(src::LiveSource)  = src.cs
 settings(src::TableSource) = src.ts.spec.cs
@@ -224,6 +231,30 @@ end
 function _um_top(ws, rec::SolidRecord, p::Point, R, src::RecordSource)
     isempty(rec.um) && return rec.deep[1]
     return _refresh(ws, rec, p, R, src).um[end]
+end
+
+"""
+    water_capacity(P, T, x_solid, x_melt, R, src::TableSource[, ws]) -> (solid, melt)
+
+Water capacities at a_H2O = 1 without a solve, in wt% H2O: of the solid at basalt fraction `x_solid` of the set's line
+and Fe³⁺/ΣFe `R` ∈ [-2, 1], and the solubility (H2O + OH) of the melt at basalt fraction `x_melt`, at `P` [GPa] and `T`
+[K]. The same assembly as a solve's `Csat_solid` (at its Fe³⁺/ΣFe) and `Csat_melt`; below the set's lowest T of the
+P sector the point is taken at it, as in a solve. Outside the grid the edge values are taken (not flagged).
+`ws = Emblem.workspace(src)` reused across calls (one per task) avoids the per-call buffers: no allocation.
+"""
+function water_capacity(P::Real, T::Real, x_solid::Real, x_melt::Real, R::Real, src::TableSource, ws = workspace(src))
+    (0 <= x_solid <= 1 && 0 <= x_melt <= 1) || throw(ArgumentError("basalt fractions must lie in [0, 1]"))
+    (isfinite(R) && -2 <= R <= 1) || throw(ArgumentError("R = Fe³⁺/ΣFe must lie in [-2, 1], got $R"))
+    cs = settings(src)
+    p  = Point(P = P, T = T, phi = 0, Oex = 0, C = 0, H = 0, solid = table_solid(x_solid, cs), melt = table_solid(x_melt, cs))
+    return _water_capacity(ws, p, R, src)
+end
+
+# --- Same for the point p (its solid and melt compositions) in the workspace ws
+function _water_capacity(ws, p::Point, R, src::TableSource)
+    q, _ = _T_floor(p, src)
+    S    = solubility(MeltWaterTerm(q), zero(q.T))
+    return (solid = _top_capacity(ws, q, R, src.ts), melt = S.H2O + S.OH)
 end
 
 const _CSAT = Base.fieldindex(Result, :Csat_solid)

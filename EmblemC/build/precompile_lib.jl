@@ -53,7 +53,10 @@ function calls(sizes)
                 check(EmblemC.emblem_solve_cell(pointer(x), pointer(st), Cint(1), pointer(out), pointer(status)))
             end
         end
+        xc = vcat(x[1:2, :], x[7:8, :], zeros(1, n)); oc = zeros(EmblemC.NCOUT, n)   # capacities (one invalid item)
+        GC.@preserve xc oc status check(EmblemC.emblem_capacity_cells(Cint(n), pointer(xc), pointer(oc), pointer(status)))
     end
+    sc = zeros(Cint, 2); GC.@preserve sc check(EmblemC.emblem_cap_layout(pointer(sc)))
     t = zeros(NTIMING); GC.@preserve t check(EmblemC.emblem_last_timing(pointer(t)))
     d = zeros(NDEVICE); GC.@preserve d check(EmblemC.emblem_device_info(pointer(d)))
     check(EmblemC.emblem_finalize())

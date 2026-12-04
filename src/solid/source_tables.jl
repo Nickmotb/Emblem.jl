@@ -88,7 +88,8 @@ grid_P(sp::TableSpec, s) = range(sp.sectors[s][1], sp.sectors[s][2], length = sp
 grid_T(sp::TableSpec, s) = range(sp.sectors[s][3], sp.sectors[s][4], length = sp.nT)
 um_P(sp::TableSpec)      = range(sp.um[1], sp.um[2], length = sp.nP)
 um_T(sp::TableSpec)      = range(sp.um[3], sp.um[4], length = sp.nT)
-table_solid(x)           = Composition(HARZBURGITE + x * (BASALT - HARZBURGITE))
+table_solid(x)           = Composition(HARZBURGITE + x * (BASALT - HARZBURGITE))            # Earth's line
+table_solid(x, cs::CurveSettings) = ((H, B) = line_endmembers(cs); Composition(H + x * (B - H)))
 
 # --- Array dimensions per file
 _dims(sp::TableSpec) = (f = (length(sp.R), length(sp.X), sp.nT, sp.nP, 3), qfm = (sp.nT, sp.nP, 3),
@@ -168,8 +169,34 @@ function _read_header(path)
     return sp, progress
 end
 
-_same_axes(a::TableSpec, b::TableSpec) =
-    all(getfield(a, f) == getfield(b, f) for f in (:sectors, :nP, :nT, :X, :R, :Rw, :la, :Ru, :um))
+# --- First field in which two specs differ (axes, then the set's identity: its line and its phases), nothing if none.
+#     The line is compared to rounding: the same end-members given in other units normalise to other bits
+function _axes_diff(a::TableSpec, b::TableSpec)
+    for f in (:sectors, :nP, :nT, :X, :R, :Rw, :la, :Ru, :um)
+        getfield(a, f) == getfield(b, f) || return f
+    end
+    a.cs.scenario === b.cs.scenario || return :scenario
+    for f in (:harz, :basalt, :h2o_excess)
+        all(isapprox.(getfield(a.cs, f), getfield(b.cs, f); rtol = 1e-12)) || return f
+    end
+    a.cs.hydrous == b.cs.hydrous || return :hydrous
+    return nothing
+end
+_same_axes(a::TableSpec, b::TableSpec) = _axes_diff(a, b) === nothing
+
+# --- Folder of a set: the resolution tag, prefixed by the scenario unless Earth (Earth sets keep bare tags)
+set_tag(res, scenario = :earth) = Symbol(scenario) === :earth ? string(res) : string(scenario, "_", res)
+
+# --- End-members (harz, basalt: Compositions or mass vectors in OX order, any units; h2o_excess optional) as
+#     CurveSettings fields, normalised
+function _line_fields(em::NamedTuple)
+    (haskey(em, :harz) && haskey(em, :basalt) && all(k -> k in (:harz, :basalt, :h2o_excess), keys(em))) ||
+        throw(ArgumentError("endmembers: give (harz = ..., basalt = ...[, h2o_excess = (x0, x1)]), got keys $(keys(em))"))
+    w(c) = Tuple((c isa Composition ? c : Composition(SVector{N_OXIDES,Float64}(c))).w)
+    nt = (harz = w(em.harz), basalt = w(em.basalt))
+    nt.harz == nt.basalt && throw(ArgumentError("endmembers: harz and basalt are the same composition"))
+    return haskey(em, :h2o_excess) ? merge(nt, (h2o_excess = Tuple(Float64.(em.h2o_excess))::NTuple{2,Float64},)) : nt
+end
 
 
 # Arrays (memory-mapped)
@@ -263,7 +290,7 @@ end
     list_tables(; dir = GEN_DIR) -> TableList
 
 Table sets in `dir`: axes, tables, completeness and size on disk. Shown as a table; `sets[i]` gives one set's
-fields (`tag`, `nP`, `nT`, `nX`, `nR`, `nRw`, `na`, `nRu`, `fe`, `water`, `size`).
+fields (`tag`, `scenario`, `nP`, `nT`, `nX`, `nR`, `nRw`, `na`, `nRu`, `fe`, `water`, `size`).
 """
 function list_tables(; dir::AbstractString = GEN_DIR)
     out = TableList(String(dir), NamedTuple[])
@@ -274,7 +301,7 @@ function list_tables(; dir::AbstractString = GEN_DIR)
         sp, pr = _read_header(path)
         size = sum(filesize(joinpath(path, f)) for f in readdir(path); init = 0)
         st(n, tot) = n == tot ? "complete" : n == 0 ? "absent" : "$(round(100n / tot; digits = 1)) %"
-        push!(out.sets, (tag = tag, nP = sp.nP, nT = sp.nT, nX = length(sp.X), nR = length(sp.R), nRw = length(sp.Rw),
+        push!(out.sets, (tag = tag, scenario = sp.cs.scenario, nP = sp.nP, nT = sp.nT, nX = length(sp.X), nR = length(sp.R), nRw = length(sp.Rw),
                          na = length(sp.la), nRu = length(sp.Ru), fe = st(get(pr, :fe, 0), nodes_sb24(sp)),
                          water = pr[:water_format] != WATER_FORMAT ? "old layout" :
                                  st(min(get(pr, :water_deep, 0), nodes_sb24(sp)) + get(pr, :water_um, 0),
@@ -301,8 +328,8 @@ Base.show(io::IO, l::TableList) =
 
 function Base.show(io::IO, ::MIME"text/plain", l::TableList)
     isempty(l.sets) && return print(io, "No table sets in ", Base.contractuser(l.dir), " (see generate_tables)")
-    head = ("set", "P×T per sector", "X", "R", "Rw", "a", "Ru", "fe", "water", "carb", "size")
-    rows = [(r.tag, "$(r.nP)×$(r.nT)", r.nX, r.nR, r.nRw, r.na, r.nRu, r.fe, r.water, r.carb, r.size) for r in l.sets]
+    head = ("set", "line", "P×T per sector", "X", "R", "Rw", "a", "Ru", "fe", "water", "carb", "size")
+    rows = [(r.tag, r.scenario, "$(r.nP)×$(r.nT)", r.nX, r.nR, r.nRw, r.na, r.nRu, r.fe, r.water, r.carb, r.size) for r in l.sets]
     w = [maximum(length ∘ string, (h, (r[k] for r in rows)...)) for (k, h) in enumerate(head)]
     line(c) = join((k == length(c) ? lpad(string(x), w[k]) : rpad(string(x), w[k]) for (k, x) in enumerate(c)), "  ")
     println(io, "Table sets in ", Base.contractuser(l.dir))
@@ -367,28 +394,64 @@ end
 function _generate end                                                     # implemented by the extension
 
 """
-    generate_tables(; res = :default, fe = (;), water = (;), tables = (:fe, :water), tag = nothing,
-                      dir = GEN_DIR, resume = true, confirm = true, chunk = 50_000, sectors, cs)
+    generate_tables(; res = :default, endmembers = nothing, name = nothing, hydrous = nothing, dhms = nothing,
+                      fe = (;), water = (;), tables = (:fe, :water), tag = nothing, dir = GEN_DIR, resume = true,
+                      confirm = true, chunk = 50_000, sectors, cs)
 
 Build a table set with MAGEMin. Checks the inputs, prints sizes, runs and time, and asks before running
 (`confirm = false` for scripts; a non-interactive session without it stops after the summary). Resumes an
-interrupted set with the same axes. Returns the set folder, or `nothing` if not run.
+interrupted set with the same axes and line. Returns the set folder, or `nothing` if not run.
+
+The set's line runs from `harz` (basalt fraction 0) to `basalt` (1): Earth's (SLB24) by default, or
+`endmembers = (harz = ..., basalt = ...[, h2o_excess = (x0, x1)])` (Compositions or mass vectors in the order SiO2,
+MgO, FeO, CaO, Al2O3, Na2O, Cr2O3; normalised) under a scenario `name` (e.g. `:moon`). The folder is the resolution
+tag (`default`, `coarse`, or `P…T…X…R…` for custom axes), prefixed by the name unless Earth (`moon_default`);
+`tag` overrides it. Load with `TableSource(res, name)`.
+
+Water phases (`nothing`: the value in `cs`, default `true`): `hydrous = false` removes the hydrous phases (amphiboles,
+chlorite, micas, serpentine, talc, epidote, ...) from the buffered runs, so their assemblage is anhydrous (changes the
+tables); `dhms = false` leaves out the DHMS term of the sb24 records (assembly only). Both are stored with the set;
+resuming or extending an existing set keeps its flags and line unless given (a different `hydrous` or line is refused,
+a different `dhms` rewrites the header). Without `endmembers`, the line is the one `cs` carries (Earth's by default).
 """
-function generate_tables(; res = :default, fe = (;), water = (;), tables = TABLE_NAMES, tag = nothing, dir::AbstractString = GEN_DIR,
-                           resume::Bool = true, confirm::Bool = true, chunk::Integer = 50_000,
-                           sectors = TABLE_SECTORS, cs::CurveSettings = CurveSettings())
+function generate_tables(; res = :default, endmembers = nothing, name = nothing, hydrous = nothing, dhms = nothing,
+                           fe = (;), water = (;), tables = TABLE_NAMES, tag = nothing, dir::AbstractString = GEN_DIR,
+                           resume::Bool = true, confirm::Bool = true, chunk::Integer = 50_000, sectors = TABLE_SECTORS,
+                           cs::CurveSettings = CurveSettings())
     tables = Tuple(tables isa Symbol ? (tables,) : tables)
     all(n -> n in TABLE_NAMES, tables) || throw(ArgumentError("tables must be among $TABLE_NAMES"))
     chunk > 0 || throw(ArgumentError("chunk must be positive"))
+    # The line: given end-members under a name, or the one cs carries (Earth's by default), never renamed
+    if endmembers !== nothing
+        (name === nothing || Symbol(name) === :earth) &&
+            throw(ArgumentError("endmembers given: name the set's scenario (name = :moon, ...)"))
+        cs = _with(cs; scenario = Symbol(name), _line_fields(endmembers)...)
+    else
+        name === nothing || Symbol(name) === cs.scenario ||
+            throw(ArgumentError("name = :$name needs its endmembers = (harz = ..., basalt = ...) (cs carries the :$(cs.scenario) line)"))
+        cs.scenario === :earth && (cs.harz != Tuple(HARZBURGITE) || cs.basalt != Tuple(BASALT)) &&
+            throw(ArgumentError("cs carries a non-Earth line under scenario :earth: name it (endmembers and name)"))
+    end
+    hydrous === nothing || (cs = _with(cs; hydrous = Bool(hydrous)))
+    dhms === nothing || (cs = _with(cs; dhms = Bool(dhms)))
     sp   = table_spec(res; fe, water, sectors, cs)
-    tag  = tag !== nothing ? string(tag) : res isa Symbol && isempty(fe) && isempty(water) ? string(res) :
-           "P$(sp.nP)T$(sp.nT)X$(length(sp.X))R$(length(sp.R))"
+    tag  = tag !== nothing ? string(tag) :
+           set_tag(res isa Symbol && isempty(fe) && isempty(water) ? res : "P$(sp.nP)T$(sp.nT)X$(length(sp.X))R$(length(sp.R))",
+                   cs.scenario)
     path = joinpath(dir, tag)
     pr   = Dict(:fe => 0, :water_deep => 0, :water_um => 0, :carb => 0, :water_format => WATER_FORMAT)
     wf0  = WATER_FORMAT                                                     # layout of the water tables on disk
+    sp0  = nothing
     if isfile(joinpath(path, "set.toml"))
         sp0, pr0 = _read_header(path)
-        _same_axes(sp0, sp) || error("set \"$tag\" exists with other axes: clear_tables(\"$tag\") or pick another tag")
+        # An existing set keeps the flags not given here, and its stored line (same line to rounding)
+        cs = _with(cs; hydrous = hydrous === nothing ? sp0.cs.hydrous : cs.hydrous,
+                       dhms = dhms === nothing ? sp0.cs.dhms : cs.dhms)
+        sp = table_spec(res; fe, water, sectors, cs)
+        d  = _axes_diff(sp0, sp)
+        d === nothing || error("set \"$tag\" exists with another $d: clear_tables(\"$tag\") or pick another tag")
+        cs = _with(cs; harz = sp0.cs.harz, basalt = sp0.cs.basalt, h2o_excess = sp0.cs.h2o_excess)
+        sp = table_spec(res; fe, water, sectors, cs)
         resume && (pr = pr0)
         wf0 = pr0[:water_format]
     end
@@ -413,10 +476,11 @@ function generate_tables(; res = :default, fe = (;), water = (;), tables = TABLE
                                     for (f, T, k) in getfield(_FILES, name)) : 0 for name in TABLE_NAMES)
     mkpath(dir)
     free = Base.Filesystem.diskstat(dir).available
-    println("Table set \"$tag\" in $dir")
+    println("Table set \"$tag\" ($(sp.cs.scenario) line) in $dir")
     println("  grid   : 3 sectors × P $(sp.nP) × T $(sp.nT), basalt fraction X $(length(sp.X))")
     println("  fe     : R $(length(sp.R)) nodes in [$(round(sp.R[1]; digits = 3)), $(sp.R[end])]  → ",
             _human(sz.fe), :fe in tables ? (todo_fe == 0 ? " (complete)" : "") : " (not requested)")
+    println("  phases : hydrous $(sp.cs.hydrous ? "in" : "removed from") the buffered runs, DHMS term $(sp.cs.dhms ? "on" : "off")")
     println("  water  : sb24 Rw $(length(sp.Rw)); UM grid P ≤ $(sp.um[2]) GPa, a $(length(sp.la)) × Ru $(length(sp.Ru))",
             "  → ", _human(sz.water), :water in tables ? (todo_wd + todo_wu == 0 ? " (complete)" : "") : " (not requested)")
     println("  carb   : carbonate-graphite buffer per node (1 sb24 + 1 buffered run)  → ", _human(sz.carb),
@@ -427,7 +491,15 @@ function generate_tables(; res = :default, fe = (;), water = (;), tables = TABLE
             "$(Threads.nthreads()) thread(s) (rough)")
     println("  disk   : $(_human(need)) new, $(_human(free)) free")
     need > free && error("not enough disk space in $dir")
-    runs_sb + runs_um == 0 && (println("  nothing to do"); return path)
+    if runs_sb + runs_um == 0
+        if sp0 !== nothing && sp0.cs.dhms != sp.cs.dhms                     # assembly setting only: the header
+            _write_header(path, sp, pr)
+            println("  nothing to run: header updated (DHMS term $(sp.cs.dhms ? "on" : "off"))")
+        else
+            println("  nothing to do")
+        end
+        return path
+    end
     if confirm
         stdin isa Base.TTY || (println("  non-interactive session: pass confirm = false to run"); return nothing)
         print("Continue? [y/N] ")

@@ -6,7 +6,7 @@ module EmblemMAGEMinExt
 using Emblem, MAGEMin_C
 using Emblem: Point, Composition, SVector, CurveSettings, NAMRecord, FeScan, SolidRecord, N_NAM, NAM_SLOT,
               NAM_PHASE, DRY_PHASES, FLUID_PHASES, MSH_PHASES, METAL_PHASES, MAGEMIN_MASS, SB24_OXIDES, UM_OXIDES,
-              H2O_EXCESS, sb24_bulk, um_bulk, excess_O, metal_floor, rasinh_space, um_database, deep_weight,
+              um_h2o_excess, sb24_bulk, um_bulk, excess_O, metal_floor, rasinh_space, um_database, deep_weight,
               TableSpec, N_DEEP, N_UMREC, nodes_sb24, nodes_um, grid_P, grid_T, um_P, um_T, table_solid,
               table_arrays, pack_deep, pack_um, _read_header, _write_header, _hms
 import Mmap
@@ -17,7 +17,7 @@ import Mmap
 
 # --- One initialised MAGEMin per database, created on first use and finalised at exit (not shared across threads)
 const WORKSPACE = Dict{Symbol,Any}()
-const RM_LIST   = Dict{Symbol,Any}()
+const RM_LIST   = Dict{Tuple{Symbol,Bool},Any}()
 
 function _data(db::Symbol)
     get!(WORKSPACE, db) do
@@ -27,12 +27,25 @@ function _data(db::Symbol)
     end
 end
 
-# --- Buffered runs without melt, DEW and the database fluid ("fl" undercuts the buffer at a ≈ 1)
-function _rm_list(db::Symbol)
-    get!(RM_LIST, db) do
-        inf = retrieve_solution_phase_information(String(db))
-        remove_phases([n for n in ("liq", "DEW", "fl") if n in inf.ss_name || n in inf.data_pp], String(db))
+# --- Hydrous phases of the buffered databases (solution and pure phases holding H2O)
+const HYDROUS_PHASES = ("br", "ch", "atg", "ta", "chl", "anth", "amp", "oamp", "mu", "bi", "ep", "law", "zo")
+
+# --- Buffered runs without melt, DEW and the database fluid ("fl" undercuts the buffer at a ≈ 1); hydrous = false
+#     (CurveSettings): also without the hydrous phases, so the assemblage is anhydrous
+function _rm_list(db::Symbol, hydrous::Bool = true)
+    get!(RM_LIST, (db, hydrous)) do
+        inf  = retrieve_solution_phase_information(String(db))
+        drop = hydrous ? ("liq", "DEW", "fl") : ("liq", "DEW", "fl", HYDROUS_PHASES...)
+        remove_phases([n for n in drop if n in inf.ss_name || n in inf.data_pp], String(db))
     end
+end
+
+# --- Records of runs that must be anhydrous: a phase holding water is a classification gap, not a result
+function _check_anhydrous(recs, hydrous::Bool, where)
+    hydrous && return recs
+    any(r -> r !== nothing && r.hyd > 0, recs) &&
+        error("$where: a hydrous phase formed with hydrous = false: add it to HYDROUS_PHASES (EmblemMAGEMinExt)")
+    return recs
 end
 
 
@@ -169,17 +182,18 @@ _blend_emog(eu, es, w) = w >= 1 || !isfinite(eu) ? es : (w <= 0 || !isfinite(es)
 
 # --- Buffered upper-mantle runs along the activity nodes, at Fe³⁺/ΣFe R (MAGEMin outputs)
 function _um_outs(p::Point, db::Symbol, pb, R, cs::CurveSettings)
-    h2o = H2O_EXCESS[1] + (H2O_EXCESS[2] - H2O_EXCESS[1]) * pb
+    h2o = um_h2o_excess(cs, pb)
     x, ox = collect(um_bulk(p.solid, R, h2o)), collect(UM_OXIDES)
     if db === :mbe # mbe has no Cr2O3
         keep = ox .!= "Cr2O3"; x = x[keep]; ox = ox[keep]
     end
     n   = length(cs.la)
     return multi_point_minimization(fill(10p.P, n), fill(p.T - 273.15, n), _data(db); X = [x for _ in 1:n],
-                                    Xoxides = ox, sys_in = "wt", B = exp.(cs.la), rm_list = _rm_list(db),
+                                    Xoxides = ox, sys_in = "wt", B = exp.(cs.la), rm_list = _rm_list(db, cs.hydrous),
                                     name_solvus = true, progressbar = false)
 end
-Emblem._um_records(p::Point, db::Symbol, pb, R, cs::CurveSettings) = [_nam_record(o) for o in _um_outs(p, db, pb, R, cs)]
+Emblem._um_records(p::Point, db::Symbol, pb, R, cs::CurveSettings) =
+    _check_anhydrous([_nam_record(o) for o in _um_outs(p, db, pb, R, cs)], cs.hydrous, "buffered records")
 
 # --- Full record: sb24 scan over R (assemblages kept) + the buffered runs at Rsol where they apply
 function Emblem._solid_record(p::Point, cs::CurveSettings)
@@ -197,7 +211,7 @@ function Emblem._solid_record(p::Point, cs::CurveSettings)
     db, pb = um_database(c, cs)
     wd  = deep_weight(db, p.P, cs)
     uo  = wd < 1 ? _um_outs(p, db, pb, cs.Rsol, cs) : nothing
-    um  = uo === nothing ? NAMRecord[] : [_nam_record(o) for o in uo]
+    um  = uo === nothing ? NAMRecord[] : _check_anhydrous([_nam_record(o) for o in uo], cs.hydrous, "buffered records")
     # Carbonate-graphite buffer: sb24 at Rsol, the driest buffered run below the hand-over
     es  = _carb_emog(out[findfirst(==(cs.Rsol), Rs)], :sb24, p.P, p.T)
     eu  = uo === nothing ? NaN : _carb_emog(uo[1], db, p.P, p.T)
@@ -226,7 +240,7 @@ function _gen_sb24!(sp::TableSpec, path, pr, do_fe, do_w, chunk, unknown)
     deep  = do_w ? table_arrays(path, sp, :water; write = true)[1] : nothing
     nR    = length(sp.R)
     iw    = [findfirst(==(r), sp.R) for r in sp.Rw]
-    bulks = [collect(sb24_bulk(table_solid(x), R)) for R in sp.R, x in sp.X]
+    bulks = [collect(sb24_bulk(table_solid(x, sp.cs), R)) for R in sp.R, x in sp.X]
     CI    = CartesianIndices((length(sp.X), sp.nT, sp.nP, 3))
     per   = max(1, chunk ÷ nR)
     ox    = collect(SB24_OXIDES)
@@ -279,7 +293,7 @@ function _gen_carb!(sp::TableSpec, path, pr, chunk)
     E     = table_arrays(path, sp, :carb; write = true)[1]
     start == 0 && fill!(E, NaN)
     cs, R = sp.cs, sp.cs.Rsol
-    sols  = [table_solid(x) for x in sp.X]
+    sols  = [table_solid(x, cs) for x in sp.X]
     dbs   = [um_database(c, cs) for c in sols]
     CI    = CartesianIndices((length(sp.X), sp.nT, sp.nP, 3))
     t0    = time(); runs = 0
@@ -296,10 +310,10 @@ function _gen_carb!(sp::TableSpec, path, pr, chunk)
             sel = [n for (n, I) in enumerate(nodes) if dbs[I[1]][1] === db && wd[n] < 1]
             isempty(sel) && continue
             ox  = collect(UM_OXIDES); keep = db === :mbe ? ox .!= "Cr2O3" : trues(length(ox))
-            h2o(pb) = H2O_EXCESS[1] + (H2O_EXCESS[2] - H2O_EXCESS[1]) * pb
+            h2o(pb) = um_h2o_excess(cs, pb)
             Xu  = [collect(um_bulk(sols[nodes[n][1]], R, h2o(dbs[nodes[n][1]][2])))[keep] for n in sel]
             ou  = multi_point_minimization(10Pn[sel], Tn[sel] .- 273.15, _data(db); X = Xu, Xoxides = ox[keep], sys_in = "wt",
-                                           B = fill(exp(sp.la[1]), length(sel)), rm_list = _rm_list(db),
+                                           B = fill(exp(sp.la[1]), length(sel)), rm_list = _rm_list(db, cs.hydrous),
                                            name_solvus = true, progressbar = false)
             runs += length(ou)
             for (j, n) in enumerate(sel)
@@ -346,9 +360,9 @@ function _gen_um!(sp::TableSpec, path, pr, chunk, unknown)
     while c0 <= nu
         iX  = CI[c0][3]
         c1  = min(c0 + per - 1, iX * block)
-        c   = table_solid(sp.X[iX])
+        c   = table_solid(sp.X[iX], sp.cs)
         db  = um_database(c, sp.cs)[1]
-        h2o = H2O_EXCESS[1] + (H2O_EXCESS[2] - H2O_EXCESS[1]) * sp.X[iX]
+        h2o = um_h2o_excess(sp.cs, sp.X[iX])
         ox  = collect(Emblem.UM_OXIDES); keep = db === :mbe ? ox .!= "Cr2O3" : trues(length(ox))
         bk  = [collect(um_bulk(c, R, h2o))[keep] for R in sp.Ru]
         Pv = Float64[]; Tv = Float64[]; Xv = Vector{Vector{Float64}}(); Bv = Float64[]
@@ -357,13 +371,14 @@ function _gen_um!(sp::TableSpec, path, pr, chunk, unknown)
             push!(Pv, 10um_P(sp)[iP]); push!(Tv, um_T(sp)[iT] - 273.15); push!(Xv, bk[iR]); push!(Bv, exp(sp.la[ia]))
         end
         out = multi_point_minimization(Pv, Tv, _data(db); X = Xv, Xoxides = ox[keep], sys_in = "wt", B = Bv,
-                                       rm_list = _rm_list(db), name_solvus = true, progressbar = false)
+                                       rm_list = _rm_list(db, sp.cs.hydrous), name_solvus = true, progressbar = false)
         runs += length(out)
         k = 0
         for I in CI[c0:c1], ia in 1:na, iR in 1:nRu
             k += 1
             iT, iP, _ = Tuple(I)
             rec = out[k].status <= 1 ? _nam_record(out[k]; unknown) : nothing
+            _check_anhydrous((rec,), sp.cs.hydrous, "UM pass")
             um[:, iR, ia, iX, iT, iP] .= rec === nothing ? NaN32 : pack_um(rec)
             umok[iR, ia, iX, iT, iP] = rec !== nothing
         end

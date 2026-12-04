@@ -30,7 +30,7 @@ include("report.jl")
 include("bulk/wrap_bulk.jl")
 
 # === Public API
-export solve_point, solve_at_fO2, solve_points, solve_points!, PointState, outputs, report, Point, Composition, Settings, LiveSource,
+export solve_point, solve_at_fO2, solve_points, solve_points!, water_capacity, PointState, outputs, report, Point, Composition, Settings, LiveSource,
        TableSource, CurveSettings, CPUDevice, GPUDevice, Fix,
        Status, NOT_SOLVED, CONVERGED, BRACKET_FAILED, MAXITER_REACHED, CLOSURE_FAILED, DEFERRED, OVER_BUDGET,
        UNDER_BUDGET, C_UNDERSATURATED, INVALID_INPUT

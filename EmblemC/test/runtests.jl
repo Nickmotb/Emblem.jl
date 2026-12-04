@@ -2,7 +2,7 @@
 # warm starts, imposed fO2 in each frame, invalid input, timing counters, per-call allocation.
 using EmblemC, Emblem, Test
 using Emblem: _solve_point, _solve_at_fO2, _with_fO2, Fix, PointState, CPUDevice, CONVERGED, INVALID_INPUT, table_solid,
-              workspace, logfO2_IW, GPA_TO_BAR
+              workspace, logfO2_IW, GPA_TO_BAR, water_capacity
 using EmblemC: NIN, NOUT, NSTATE, SETTINGS, OK, FRAME_ABS, FRAME_DFMQ, FRAME_DIW, emblem_init, emblem_layout,
                emblem_reset_state, emblem_solve_cells, emblem_solve_cell, emblem_solve_cells_at_fO2, emblem_last_timing,
                emblem_device_info, emblem_finalize, emblem_settings
@@ -118,6 +118,43 @@ core(r) = (getfield(r, i) for i in 3:2+length(EmblemC.CORE_NAMES))
         @test emblem_solve_cells(Cint(3), pointer(xb), pointer(sb), Cint(1), pointer(ob), pointer(sb3)) == OK
         @test all(==(Cint(INVALID_INPUT)), sb3) && all(isnan, ob)
         @test emblem_solve_cells(Cint(-1), pointer(xb), pointer(sb), Cint(1), pointer(ob), pointer(sb3)) == EmblemC.ERR_ARGUMENT
+    end
+
+    @testset "Capacities without a solve" begin
+        sc = zeros(Cint, 2); @test EmblemC.emblem_cap_layout(pointer(sc)) == OK && sc == [EmblemC.NCIN, EmblemC.NCOUT]
+        m  = n; R = [-0.3 + 0.6(k - 1) / (m - 1) for k in 1:m]
+        xi = vcat(x[1:2, :], x[7:8, :], R')                           # P, T, x_solid, x_melt, FeR
+        oc = zeros(EmblemC.NCOUT, m); sc2 = zeros(Cint, m)
+        @test EmblemC.emblem_capacity_cells(Cint(m), pointer(xi), pointer(oc), pointer(sc2)) == OK
+        @test all(==(Cint(CONVERGED)), sc2)
+        ok = true
+        for k in 1:m
+            w = water_capacity(xi[1, k], xi[2, k], xi[3, k], xi[4, k], xi[5, k], src)
+            ok &= isequal(oc[1, k], w.solid) && isequal(oc[2, k], w.melt)
+        end
+        @test ok
+        # A converged solve: its Csat_melt, and Csat_solid at its own solid Fe³⁺/ΣFe (one item per cell)
+        k  = findfirst(==(Cint(CONVERGED)), status)
+        sol = _solve_point(ws, point(x, k), src, SETTINGS, CPUDevice())
+        q  = sol.point
+        tm = Emblem.point_terms(q, Emblem.point_constants(q.P * GPA_TO_BAR, q.T), SETTINGS, sol.curves.fe, sol.curves.water, sol.fix)
+        x1 = [x[1, k], x[2, k], x[7, k], x[8, k], Emblem.solid_R(sol.record.scan, tm.iron_solid, sol.result.logfO2)]
+        o1 = zeros(2); s1 = zeros(Cint, 1)
+        @test EmblemC.emblem_capacity_cells(Cint(1), pointer(x1), pointer(o1), pointer(s1)) == OK
+        @test o1[1] == sol.result.Csat_solid && o1[2] == sol.result.Csat_melt
+        # Invalid items, arguments; the solve timing untouched
+        t0 = zeros(EmblemC.NTIMING); emblem_last_timing(pointer(t0))
+        xb = repeat(xi[:, 1:1], 1, 6); xb[1, 1] = -1.0; xb[3, 2] = 1.5; xb[5, 3] = 2.0; xb[5, 4] = NaN
+        xb[4, 5] = -0.1; xb[2, 6] = 0.0                               # melt basalt fraction, T
+        ob = zeros(EmblemC.NCOUT, 6); sb = zeros(Cint, 6)
+        @test EmblemC.emblem_capacity_cells(Cint(6), pointer(xb), pointer(ob), pointer(sb)) == OK
+        @test all(==(Cint(INVALID_INPUT)), sb) && all(isnan, ob)
+        @test EmblemC.emblem_capacity_cells(Cint(-1), pointer(xb), pointer(ob), pointer(sb)) == EmblemC.ERR_ARGUMENT
+        @test EmblemC.emblem_capacity_cells(Cint(0), pointer(xb), pointer(ob), pointer(sb)) == OK
+        t1 = zeros(EmblemC.NTIMING); emblem_last_timing(pointer(t1)); @test t1 == t0
+        # Serial path (≤ CHUNK items, one workspace): no allocation
+        a() = @allocated EmblemC.emblem_capacity_cells(Cint(10), pointer(xi), pointer(oc), pointer(sc2))
+        a(); @test a() == 0
     end
 
     # With more threads n = 200 is threaded (tasks allocate) and 10 is not: the comparison holds on 1 thread only

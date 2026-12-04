@@ -33,7 +33,7 @@ rows_equal(a, b) = all(j -> j == EmblemC.OUT_US || isequal(a[j], b[j]), 1:NOUT) 
         st = blank(n); out = zeros(NOUT, n); status = zeros(Cint, n)
         @test gsolve!(x, st, 1, out, status) == OK
         src = EmblemC.CTX[].src
-        pts = [last(EmblemC._point(pointer(x), k)) for k in 1:n]
+        pts = [last(EmblemC._point(pointer(x), k, Emblem.settings(src))) for k in 1:n]
         ref = Vector{RES_T}(undef, n); rs = [PointState{Float64}(SETTINGS) for _ in 1:n]
         Emblem._gpu_points!(ref, pts, src, SETTINGS, GPU_HOOK[].dev, rs, Threads.nthreads(), 2^16, Fix())
         same = 0

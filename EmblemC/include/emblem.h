@@ -15,6 +15,8 @@ extern "C" {
 #define EMBLEM_NTIMING           9
 #define EMBLEM_NDEVICE           8
 #define EMBLEM_NSET              3
+#define EMBLEM_NCIN              5
+#define EMBLEM_NCOUT             2
 #define EMBLEM_FRAME_ABS         0
 #define EMBLEM_FRAME_DFMQ        1
 #define EMBLEM_FRAME_DIW         2
@@ -131,6 +133,17 @@ extern "C" {
 #define EMBLEM_SET_XCO2_max       1
 #define EMBLEM_SET_XH2_max        2
 
+/* CIN rows */
+#define EMBLEM_CIN_P              0  /* pressure [GPa] */
+#define EMBLEM_CIN_T              1  /* temperature [K] */
+#define EMBLEM_CIN_x_solid        2  /* basalt fraction of the solid [-], 0..1 */
+#define EMBLEM_CIN_x_melt         3  /* basalt fraction of the melt [-], 0..1 */
+#define EMBLEM_CIN_FeR            4  /* Fe³⁺/ΣFe of the solid [-], -2..1 (below 0: Fe metal) */
+
+/* COUT rows */
+#define EMBLEM_COUT_Csat_solid     0
+#define EMBLEM_COUT_Csat_melt      1
+
 /* Runtime (emblem_start.c): threads explicit, else EMBLEM_NUM_THREADS, SLURM_CPUS_PER_TASK, 1 under Slurm/MPI,
    affinity (Linux), 1. Returns the thread count. Once per process, before any other call. */
 int  emblem_start(int nthreads_req);
@@ -145,6 +158,9 @@ int32_t emblem_solve_cells(int32_t n, const double *in, double *state, int32_t s
 int32_t emblem_solve_cell(const double *in, double *state, int32_t seeded, double *out, int32_t *status);
 int32_t emblem_solve_cells_at_fO2(int32_t n, const double *in, const double *fO2, int32_t frame, double *state,
                                   int32_t seeded, double *out, int32_t *status);
+/* Capacities without a solve: in[NCIN*n] (CIN rows), out[NCOUT*n] (COUT rows, wt%), status[n] */
+int32_t emblem_cap_layout(int32_t *sizes);
+int32_t emblem_capacity_cells(int32_t n, const double *in, double *out, int32_t *status);
 int32_t emblem_last_timing(double *t);
 int32_t emblem_device_info(double *info);
 int32_t emblem_finalize(void);

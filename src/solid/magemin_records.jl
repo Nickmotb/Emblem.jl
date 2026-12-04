@@ -34,6 +34,8 @@ Base.@kwdef struct CurveSettings
     PHmax::Float64               = 60.0                     # no DHMS above [GPa]
     TDmax::Float64               = 1873.0                   # no DHMS above [K]
     # Water: hydrous phases of the buffered runs (formed without melt, MAGEMin keeps them far above their breakdown)
+    hydrous::Bool                = true                     # false: hydrous phases removed from the buffered runs
+                                                            #  (anhydrous assemblage); the DHMS term is `dhms`
     Thyd_max::Float64            = 1473.0                   # no hydrous-phase water above [K] (centre of the ramp)
     Thyd_ramp::Float64           = 50.0                     # half-width of the ramp [K] (0: step)
     # Coupling: water capacity at the solution's Fe³⁺/ΣFe
@@ -43,7 +45,19 @@ Base.@kwdef struct CurveSettings
     R_skip::Float64              = 0.05                     # no re-solve if the solid water capacity at the
                                                             # solution's a_H2O changes by less than this value
                                                             # (below this, assumes MAGEMin output un-changed with oxidation)
+    # Compositions: the table line (basalt fraction x from harz, x = 0, to basalt, x = 1); mass fractions, OX order, dry
+    scenario::Symbol             = :earth                   # name of the line (table sets: tag prefix unless :earth)
+    harz::NTuple{N_OXIDES,Float64}   = Tuple(HARZBURGITE)   # x = 0 end-member
+    basalt::NTuple{N_OXIDES,Float64} = Tuple(BASALT)        # x = 1 end-member
+    h2o_excess::NTuple{2,Float64}    = H2O_EXCESS           # water excess of the ume/mbe runs at x = 0, 1 [wt% units]
 end
+
+# --- End-members of the table line as vectors
+@inline line_endmembers(cs::CurveSettings) =
+    (SVector{N_OXIDES,Float64}(cs.harz), SVector{N_OXIDES,Float64}(cs.basalt))
+
+# --- Water excess of the buffered runs at basalt fraction x
+@inline um_h2o_excess(cs::CurveSettings, x) = cs.h2o_excess[1] + (cs.h2o_excess[2] - cs.h2o_excess[1]) * x
 
 
 # Records
