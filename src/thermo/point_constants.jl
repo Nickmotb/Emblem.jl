@@ -38,9 +38,12 @@ function lnphi_H2O_pure(Pbar, T)
     return isfinite(lp) ? lp : zero(lp)
 end
 
-# --- Point constants constructor; the water activity's reference is the fluid's pure water (ZD09 + Δ_H2O)
+# --- Point constants constructor; the water activity's reference is the fluid's pure water (ZD09 + Δ_H2O). Up to
+#     PURE_PCAP the pure-water ZD09 solve of the shift is at this (P, T): used for both (the same call)
 function point_constants(Pbar, T)
-    d = pure_shift(Pbar, T)
+    d  = _pure_shift(Pbar, T)
+    lz = d.lnφ_H2O_zd09
+    lp = d.held ? lnphi_H2O_pure(Pbar, T) : (isfinite(lz) ? lz : zero(lz))
     return PointConstants(lnK_formation(Pbar, T), logfO2_EMOG(Pbar, T), logB_melt(Pbar, T),
-                          lnphi_H2O_pure(Pbar, T) + d.dlnφ[SP.H2O], d.dlnφ, d.dV)
+                          lp + d.dlnφ[SP.H2O], d.dlnφ, d.dV)
 end

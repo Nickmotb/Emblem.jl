@@ -1,12 +1,12 @@
 # GPU bulk solves: the kernel and its launcher (loaded with KernelAbstractions).
-# Host stage, conversions and the solubility table: src/bulk/gpu_stage.jl.
+# Host stage, conversions and the solubility at the root (host finish): src/bulk/gpu_stage.jl.
 # ======================================================================================================
 # ======================================================================================================
 
 module EmblemKernelAbstractionsExt
 
 using Emblem
-using Emblem: GPUBatch, TableSource, Settings, GPUDevice, CPUDevice, workspace, csat_nodes, _precision, _to, _pfloat,
+using Emblem: GPUBatch, TableSource, Settings, GPUDevice, CPUDevice, workspace, _precision, _to, _pfloat,
               _threaded!, _stage_slot!, _write_slot!, _bulk_point!, _slot_solve, _cpu_redo, _fix_type
 import KernelAbstractions as KA
 using KernelAbstractions: @kernel, @index
@@ -15,15 +15,16 @@ using KernelAbstractions: @kernel, @index
 # Kernel
 # ======================================================================================================
 
-# --- Slot act[j], solved by _slot_solve (src/bulk/gpu_stage.jl: the same code runs on the host in the tests)
-@kernel function _fO2_kernel!(res, inn, @Const(act), @Const(pts), @Const(pcs), s, @Const(seedr), @Const(seedi),
-                              W, Fv, M, @Const(wfl), @Const(qfm), @Const(emog), LA, LC, @Const(nw), Rax, RC, CT,
-                              @Const(fix))
+# --- Slot act[j], solved by _slot_solve (src/bulk/gpu_stage.jl: the same code runs on the host in the tests); Rs:
+#     the solid's Fe³⁺/ΣFe at the root, where the host finish takes the solubility
+@kernel function _fO2_kernel!(res, inn, Rs, @Const(act), @Const(pts), @Const(pcs), s, @Const(seedr), @Const(seedi),
+                              W, Fv, M, @Const(wfl), @Const(qfm), @Const(emog), LA, LC, @Const(nw), Rax, @Const(fix))
     j = @index(Global)
     k = act[j]
-    r, i = _slot_solve(k, pts, pcs, s, seedr, seedi, W, Fv, M, wfl, qfm, emog, LA, LC, nw, Rax, RC, CT, fix)
+    r, i, R = _slot_solve(k, pts, pcs, s, seedr, seedi, W, Fv, M, wfl, qfm, emog, LA, LC, nw, Rax, fix)
     res[k] = r
     inn[k] = i
+    Rs[k]  = R
 end
 
 
@@ -65,12 +66,11 @@ function _driver!(backend, id, out, state, pts, src, s, sT::Settings{T}, B, nb, 
     sp    = src.ts.spec
     F     = _pfloat(eltype(pts))
     FX    = _fix_type(T, fix)                       # the slots' Fix type (modes: compile-time; here, not through the spawn)
-    nodes = csat_nodes(sp)
-    key   = (T, F, typeof(sT), FX, B, sp.R, length(sp.cs.la), nodes)
+    key   = (T, F, typeof(sT), FX, B, sp.R, length(sp.cs.la), length(sp.Rw))
     pool  = _take(backend, id, key, () -> (_bufset(backend, T, F, sT, sp, B, FX), _bufset(backend, T, F, sT, sp, B, FX),
-                                           (Rax = _device(backend, T.(sp.R)), RC = _device(backend, T.(nodes)))))
+                                           (Rax = _device(backend, T.(sp.R)),)))
     try
-        _drive!(pool, backend, sT, B, nb, next, wss, out, state, pts, src, s, errs, nodes, fix)
+        _drive!(pool, backend, sT, B, nb, next, wss, out, state, pts, src, s, errs, fix)
     finally
         _give(backend, id, key, pool)
     end
@@ -78,15 +78,15 @@ end
 
 # --- The batch loop on the pooled sets (function barrier: one dispatch on the untyped pool entry per call); the host
 #     work of one batch (stage of the next, CPU re-solves and results of the last) overlaps the device work of the other
-function _drive!((a, b, ax)::Tuple, backend, sT, B, nb, next, wss, out, state, pts, src, s, errs, nodes, fix)
+function _drive!((a, b, ax)::Tuple, backend, sT, B, nb, next, wss, out, state, pts, src, s, errs, fix)
     n = length(pts)
     j = _claim!(next, nb, B, n)
     j === nothing && return nothing
-    _prepare!(a, j, wss, out, state, pts, src, s, errs, nodes, fix)
+    _prepare!(a, j, wss, out, state, pts, src, s, errs, fix)
     _launch!(backend, a, ax, sT)
     while true
         jn = _claim!(next, nb, B, n)
-        jn === nothing || _prepare!(b, jn, wss, out, state, pts, src, s, errs, nodes, fix)
+        jn === nothing || _prepare!(b, jn, wss, out, state, pts, src, s, errs, fix)
         _collect!(a)
         jn === nothing || _launch!(backend, b, ax, sT)
         _finish!(a, wss, out, state, pts, src, s, errs, fix)
@@ -119,10 +119,9 @@ end
 function _bufset(backend, ::Type{T}, ::Type{F}, sT, sp, B, ::Type{FX}) where {T,F,FX}
     hb = GPUBatch(T, F, sT, sp, B, FX)
     al(a) = KA.allocate(backend, eltype(a), size(a))
-    db = (res = al(hb.res), inn = al(hb.inn), act = KA.allocate(backend, Int32, B), pts = al(hb.pts), pcs = al(hb.pcs),
+    db = (res = al(hb.res), inn = al(hb.inn), Rs = al(hb.Rs), act = KA.allocate(backend, Int32, B), pts = al(hb.pts), pcs = al(hb.pcs),
           fix = al(hb.fix), seedr = al(hb.seedr), seedi = al(hb.seedi), W = al(hb.W), Fv = al(hb.Fv), M = al(hb.M),
-          wfl = al(hb.wfl), qfm = al(hb.qfm), emog = al(hb.emog), LA = al(hb.LA), LC = al(hb.LC), nw = al(hb.nw),
-          CT = al(hb.CT))
+          wfl = al(hb.wfl), qfm = al(hb.qfm), emog = al(hb.emog), LA = al(hb.LA), LC = al(hb.LC), nw = al(hb.nw))
     return _BufSet(hb, db, Vector{Int32}(undef, B), 1:0, 0, 0.0, 0.0)
 end
 
@@ -156,11 +155,11 @@ end
 # ======================================================================================================
 
 # --- Host stage of the batch's points on the driver's CPU tasks; the staged slots
-function _prepare!(set::_BufSet, r, wss, out, state, pts, src, s, errs, nodes, fix)
+function _prepare!(set::_BufSet, r, wss, out, state, pts, src, s, errs, fix)
     t0 = time_ns()
     hb, m = set.hb, length(r)
     set.r = r
-    _threaded!((ws, k) -> _stage_slot!(hb, k, ws, r[k], out, state, pts, src, s, errs, nodes, fix), m, wss)
+    _threaded!((ws, k) -> _stage_slot!(hb, k, ws, r[k], out, state, pts, src, s, errs, fix), m, wss)
     set.na = _select!(set.act, k -> hb.ok[k], 1:m)
     set.t_stage = (time_ns() - t0) / 1e6
     return nothing
@@ -172,8 +171,8 @@ function _launch!(backend, set::_BufSet, ax, sT)
     hb, db = set.hb, set.db
     _upload!(db, hb)
     copyto!(db.act, 1, set.act, 1, set.na)
-    _fO2_kernel!(backend)(db.res, db.inn, db.act, db.pts, db.pcs, sT, db.seedr, db.seedi, db.W, db.Fv, db.M, db.wfl,
-                          db.qfm, db.emog, db.LA, db.LC, db.nw, ax.Rax, ax.RC, db.CT, db.fix; ndrange = set.na)
+    _fO2_kernel!(backend)(db.res, db.inn, db.Rs, db.act, db.pts, db.pcs, sT, db.seedr, db.seedi, db.W, db.Fv, db.M,
+                          db.wfl, db.qfm, db.emog, db.LA, db.LC, db.nw, ax.Rax, db.fix; ndrange = set.na)
     return nothing
 end
 
@@ -182,7 +181,7 @@ end
     copyto!(db.pts, hb.pts); copyto!(db.pcs, hb.pcs); copyto!(db.fix, hb.fix); copyto!(db.seedr, hb.seedr)
     copyto!(db.seedi, hb.seedi); copyto!(db.W, hb.W); copyto!(db.Fv, hb.Fv); copyto!(db.M, hb.M)
     copyto!(db.wfl, hb.wfl); copyto!(db.qfm, hb.qfm); copyto!(db.emog, hb.emog); copyto!(db.LA, hb.LA)
-    copyto!(db.LC, hb.LC); copyto!(db.nw, hb.nw); copyto!(db.CT, hb.CT)
+    copyto!(db.LC, hb.LC); copyto!(db.nw, hb.nw)
     return nothing
 end
 
@@ -191,23 +190,24 @@ function _collect!(set::_BufSet)
     set.na == 0 && return nothing
     t0 = time_ns()
     KA.synchronize(KA.get_backend(set.db.res))
-    copyto!(set.hb.res, set.db.res); copyto!(set.hb.inn, set.db.inn)
+    copyto!(set.hb.res, set.db.res); copyto!(set.hb.inn, set.db.inn); copyto!(set.hb.Rs, set.db.Rs)
     set.t_wait = (time_ns() - t0) / 1e6
     return nothing
 end
 
-# --- Points handed back or not converged in the kernel re-solved whole on the CPU (full profile, Float64, seeded
-#     from state); the rest converted and written
+# --- One pass on the driver's CPU tasks: points handed back or not converged in the kernel re-solved whole on the
+#     CPU (full profile, Float64, seeded from state); the rest converted, their solubility taken at the root, written
 function _finish!(set::_BufSet, wss, out, state, pts, src, s, errs, fix)
     t0 = time_ns()
-    hb, m = set.hb, length(set.r)
-    nr = _select!(set.act, k -> hb.ok[k] && _cpu_redo(hb.res[k].status), 1:m)
-    act = set.act
-    _threaded!((ws, q) -> _bulk_point!(out, state, ws, pts, hb.idx[act[q]], src, s, CPUDevice(), errs, fix), nr, wss)
-    for k in 1:m
-        hb.ok[k] && !_cpu_redo(hb.res[k].status) && _write_slot!(out, state, hb, k, s.extras)
+    hb, m, ts = set.hb, length(set.r), src.ts
+    _threaded!(m, wss) do ws, k
+        hb.ok[k] || return nothing
+        _cpu_redo(hb.res[k].status) ?
+            _bulk_point!(out, state, ws, pts, hb.idx[k], src, s, CPUDevice(), errs, fix) :
+            _write_slot!(out, state, hb, k, s.extras, ts)
+        return nothing
     end
-    @debug "GPU batch" points = m cpu_resolved = nr stage_ms = set.t_stage wait_ms = set.t_wait finish_ms = (time_ns() - t0) / 1e6
+    @debug "GPU batch" points = m cpu_resolved = count(k -> hb.ok[k] && _cpu_redo(hb.res[k].status), 1:m) stage_ms = set.t_stage wait_ms = set.t_wait finish_ms = (time_ns() - t0) / 1e6
     return nothing
 end
 

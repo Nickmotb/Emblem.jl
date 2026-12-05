@@ -7,14 +7,16 @@ module emblem_api
 
   logical, parameter :: EMB_LIB_PRESENT = .true.
   integer(c_int), parameter :: EMB_NIN               = 8
-  integer(c_int), parameter :: EMB_NOUT              = 47
-  integer(c_int), parameter :: EMB_NSTATE            = 68
-  integer(c_int), parameter :: EMB_NEXTRA            = 29
+  integer(c_int), parameter :: EMB_NOUT              = 46
+  integer(c_int), parameter :: EMB_NSTATE            = 67
+  integer(c_int), parameter :: EMB_NEXTRA            = 28
   integer(c_int), parameter :: EMB_NTIMING           = 9
   integer(c_int), parameter :: EMB_NDEVICE           = 8
   integer(c_int), parameter :: EMB_NSET              = 3
   integer(c_int), parameter :: EMB_NCIN              = 5
   integer(c_int), parameter :: EMB_NCOUT             = 2
+  integer(c_int), parameter :: EMB_NIWIN             = 3
+  integer(c_int), parameter :: EMB_NIWOUT            = 2
   integer(c_int), parameter :: EMB_FRAME_ABS         = 0
   integer(c_int), parameter :: EMB_FRAME_DFMQ        = 1
   integer(c_int), parameter :: EMB_FRAME_DIW         = 2
@@ -75,32 +77,31 @@ module emblem_api
   integer(c_int), parameter :: EMB_OUT_FeR_melt      = 19
   integer(c_int), parameter :: EMB_OUT_metal_wt      = 20
   integer(c_int), parameter :: EMB_OUT_dFMQ          = 21
-  integer(c_int), parameter :: EMB_OUT_dIW           = 22
-  integer(c_int), parameter :: EMB_OUT_n_fluid       = 23
-  integer(c_int), parameter :: EMB_OUT_X_CH4         = 24
-  integer(c_int), parameter :: EMB_OUT_X_H2O         = 25
-  integer(c_int), parameter :: EMB_OUT_X_CO2         = 26
-  integer(c_int), parameter :: EMB_OUT_X_H2          = 27
-  integer(c_int), parameter :: EMB_OUT_X_CO          = 28
-  integer(c_int), parameter :: EMB_OUT_X_O2          = 29
-  integer(c_int), parameter :: EMB_OUT_X_C2H6        = 30
-  integer(c_int), parameter :: EMB_OUT_V_fluid       = 31
-  integer(c_int), parameter :: EMB_OUT_aH2O          = 32
-  integer(c_int), parameter :: EMB_OUT_fH2           = 33
-  integer(c_int), parameter :: EMB_OUT_S_H2O_melt    = 34
-  integer(c_int), parameter :: EMB_OUT_S_OH_melt     = 35
-  integer(c_int), parameter :: EMB_OUT_has_fluid     = 36
-  integer(c_int), parameter :: EMB_OUT_graphite      = 37
-  integer(c_int), parameter :: EMB_OUT_carbonate     = 38
-  integer(c_int), parameter :: EMB_OUT_redox_regime  = 39
-  integer(c_int), parameter :: EMB_OUT_carbon_regime = 40
-  integer(c_int), parameter :: EMB_OUT_out_of_grid   = 41
-  integer(c_int), parameter :: EMB_OUT_FeM_solid     = 42
-  integer(c_int), parameter :: EMB_OUT_FeR_bulk      = 43
-  integer(c_int), parameter :: EMB_OUT_XCO2_melt     = 44
-  integer(c_int), parameter :: EMB_OUT_XH2_melt      = 45
-  integer(c_int), parameter :: EMB_OUT_solve_us      = 46
-  integer(c_int), parameter :: EMB_OUT_Oex           = 47
+  integer(c_int), parameter :: EMB_OUT_n_fluid       = 22
+  integer(c_int), parameter :: EMB_OUT_X_CH4         = 23
+  integer(c_int), parameter :: EMB_OUT_X_H2O         = 24
+  integer(c_int), parameter :: EMB_OUT_X_CO2         = 25
+  integer(c_int), parameter :: EMB_OUT_X_H2          = 26
+  integer(c_int), parameter :: EMB_OUT_X_CO          = 27
+  integer(c_int), parameter :: EMB_OUT_X_O2          = 28
+  integer(c_int), parameter :: EMB_OUT_X_C2H6        = 29
+  integer(c_int), parameter :: EMB_OUT_V_fluid       = 30
+  integer(c_int), parameter :: EMB_OUT_aH2O          = 31
+  integer(c_int), parameter :: EMB_OUT_fH2           = 32
+  integer(c_int), parameter :: EMB_OUT_S_H2O_melt    = 33
+  integer(c_int), parameter :: EMB_OUT_S_OH_melt     = 34
+  integer(c_int), parameter :: EMB_OUT_has_fluid     = 35
+  integer(c_int), parameter :: EMB_OUT_graphite      = 36
+  integer(c_int), parameter :: EMB_OUT_carbonate     = 37
+  integer(c_int), parameter :: EMB_OUT_redox_regime  = 38
+  integer(c_int), parameter :: EMB_OUT_carbon_regime = 39
+  integer(c_int), parameter :: EMB_OUT_out_of_grid   = 40
+  integer(c_int), parameter :: EMB_OUT_FeM_solid     = 41
+  integer(c_int), parameter :: EMB_OUT_FeR_bulk      = 42
+  integer(c_int), parameter :: EMB_OUT_XCO2_melt     = 43
+  integer(c_int), parameter :: EMB_OUT_XH2_melt      = 44
+  integer(c_int), parameter :: EMB_OUT_solve_us      = 45
+  integer(c_int), parameter :: EMB_OUT_Oex           = 46
   ! TIMING rows
   integer(c_int), parameter :: EMB_TIMING_wall_s     = 1
   integer(c_int), parameter :: EMB_TIMING_busy_max_s = 2
@@ -133,6 +134,13 @@ module emblem_api
   ! COUT rows
   integer(c_int), parameter :: EMB_COUT_Csat_solid   = 1
   integer(c_int), parameter :: EMB_COUT_Csat_melt    = 2
+  ! IWIN rows
+  integer(c_int), parameter :: EMB_IWIN_P            = 1
+  integer(c_int), parameter :: EMB_IWIN_T            = 2
+  integer(c_int), parameter :: EMB_IWIN_logfO2       = 3
+  ! IWOUT rows
+  integer(c_int), parameter :: EMB_IWOUT_IW          = 1
+  integer(c_int), parameter :: EMB_IWOUT_dIW         = 2
 
   interface
     integer(c_int) function emblem_start(nthreads_req) bind(C, name="emblem_start")
@@ -200,6 +208,17 @@ module emblem_api
       real(c_double), intent(out) :: out(*)
       integer(c_int), intent(out) :: status(*)
     end function
+    integer(c_int) function emblem_iw_layout(sizes) bind(C, name="emblem_iw_layout")
+      import :: c_int
+      integer(c_int), intent(out) :: sizes(*)
+    end function
+    integer(c_int) function emblem_iw_cells(n, inp, out, status) bind(C, name="emblem_iw_cells")
+      import :: c_int, c_double
+      integer(c_int), value :: n
+      real(c_double), intent(in) :: inp(*)
+      real(c_double), intent(out) :: out(*)
+      integer(c_int), intent(out) :: status(*)
+    end function
     integer(c_int) function emblem_last_timing(t) bind(C, name="emblem_last_timing")
       import :: c_int, c_double
       real(c_double), intent(out) :: t(*)
@@ -235,6 +254,13 @@ contains
     integer(c_int) :: sz(2)
     emblem_cap_layout_ok = emblem_cap_layout(sz) == EMB_OK
     emblem_cap_layout_ok = emblem_cap_layout_ok .and. all(sz == [EMB_NCIN, EMB_NCOUT])
+  end function
+
+  ! The library's IW layout matches this module's constants
+  logical function emblem_iw_layout_ok()
+    integer(c_int) :: sz(2)
+    emblem_iw_layout_ok = emblem_iw_layout(sz) == EMB_OK
+    emblem_iw_layout_ok = emblem_iw_layout_ok .and. all(sz == [EMB_NIWIN, EMB_NIWOUT])
   end function
 
 end module emblem_api

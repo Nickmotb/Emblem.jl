@@ -4,7 +4,6 @@
 using Emblem: GPUDevice, _T_floor
 using EmblemC: NCORE, RES_T, DEVICE_AUTO, DEVICE_CPU, DEVICE_GPU, ERR_ARGUMENT, CELL_ERROR, GPU_HOOK, PROBE_MIN
 
-const IDIW = NCORE + findfirst(==(:dIW), EmblemC.EXTRA_NAMES)
 ginit(mode, prec) = emblem_init(Base.unsafe_convert(Cstring, GEN), Base.unsafe_convert(Cstring, "coarse"), Cint(mode),
                                 Cint(prec))
 ginfo() = (d = zeros(EmblemC.NDEVICE); emblem_device_info(pointer(d)); d)
@@ -29,7 +28,7 @@ rows_equal(a, b) = all(j -> j == EmblemC.OUT_US || isequal(a[j], b[j]), 1:NOUT) 
         @test GPU_HOOK[] isa EmblemC.GPUSolver
     end
 
-    @testset "Rows = Emblem's GPU bulk path, dIW and solve_us filled; statuses as the CPU path" begin
+    @testset "Rows = Emblem's GPU bulk path, solve_us filled; statuses as the CPU path" begin
         st = blank(n); out = zeros(NOUT, n); status = zeros(Cint, n)
         @test gsolve!(x, st, 1, out, status) == OK
         src = EmblemC.CTX[].src
@@ -40,22 +39,16 @@ rows_equal(a, b) = all(j -> j == EmblemC.OUT_US || isequal(a[j], b[j]), 1:NOUT) 
         for k in 1:n
             r = ref[k]
             exp = [collect(getfield(r, i) for i in 3:2+NCORE); collect(r.extras); x[4, k]]
-            if isfinite(r.logfO2)
-                q, _ = _T_floor(pts[k], src)
-                isnan(exp[IDIW]) && (exp[IDIW] = r.logfO2 - logfO2_IW(q.P * GPA_TO_BAR, q.T))
-            end
             same += status[k] == Cint(r.status) && rows_equal(out[:, k], exp) && out[EmblemC.OUT_US, k] > 0
         end
         @test same == n
         t = gtiming()
         @test t[8] == DEVICE_GPU && t[5] == n && t[4] == 0
-        # The CPU path: statuses; dIW the same function of logfO2 (host fill = the CPU's SLB IW)
+        # The CPU path: statuses
         @test ginit(DEVICE_CPU, 64) == OK
         sc = blank(n); oc = zeros(NOUT, n); stc = zeros(Cint, n)
         @test gsolve!(x, sc, 1, oc, stc) == OK
         @test count(stc .== status) >= n - 3
-        both = findall((stc .== Cint(CONVERGED)) .& (status .== Cint(CONVERGED)))
-        @test maximum(k -> abs((out[IDIW, k] - out[1, k]) - (oc[IDIW, k] - oc[1, k])), both) < 1e-9
     end
 
     @testset "Invalid cells (gather / scatter), seeded and cold calls" begin

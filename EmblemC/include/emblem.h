@@ -9,14 +9,16 @@ extern "C" {
 #endif
 
 #define EMBLEM_NIN               8
-#define EMBLEM_NOUT              47
-#define EMBLEM_NSTATE            68
-#define EMBLEM_NEXTRA            29
+#define EMBLEM_NOUT              46
+#define EMBLEM_NSTATE            67
+#define EMBLEM_NEXTRA            28
 #define EMBLEM_NTIMING           9
 #define EMBLEM_NDEVICE           8
 #define EMBLEM_NSET              3
 #define EMBLEM_NCIN              5
 #define EMBLEM_NCOUT             2
+#define EMBLEM_NIWIN             3
+#define EMBLEM_NIWOUT            2
 #define EMBLEM_FRAME_ABS         0
 #define EMBLEM_FRAME_DFMQ        1
 #define EMBLEM_FRAME_DIW         2
@@ -80,32 +82,31 @@ extern "C" {
 #define EMBLEM_OUT_FeR_melt       18
 #define EMBLEM_OUT_metal_wt       19
 #define EMBLEM_OUT_dFMQ           20
-#define EMBLEM_OUT_dIW            21
-#define EMBLEM_OUT_n_fluid        22
-#define EMBLEM_OUT_X_CH4          23
-#define EMBLEM_OUT_X_H2O          24
-#define EMBLEM_OUT_X_CO2          25
-#define EMBLEM_OUT_X_H2           26
-#define EMBLEM_OUT_X_CO           27
-#define EMBLEM_OUT_X_O2           28
-#define EMBLEM_OUT_X_C2H6         29
-#define EMBLEM_OUT_V_fluid        30
-#define EMBLEM_OUT_aH2O           31
-#define EMBLEM_OUT_fH2            32
-#define EMBLEM_OUT_S_H2O_melt     33
-#define EMBLEM_OUT_S_OH_melt      34
-#define EMBLEM_OUT_has_fluid      35
-#define EMBLEM_OUT_graphite       36
-#define EMBLEM_OUT_carbonate      37
-#define EMBLEM_OUT_redox_regime   38
-#define EMBLEM_OUT_carbon_regime  39
-#define EMBLEM_OUT_out_of_grid    40
-#define EMBLEM_OUT_FeM_solid      41
-#define EMBLEM_OUT_FeR_bulk       42
-#define EMBLEM_OUT_XCO2_melt      43
-#define EMBLEM_OUT_XH2_melt       44
-#define EMBLEM_OUT_solve_us       45
-#define EMBLEM_OUT_Oex            46
+#define EMBLEM_OUT_n_fluid        21
+#define EMBLEM_OUT_X_CH4          22
+#define EMBLEM_OUT_X_H2O          23
+#define EMBLEM_OUT_X_CO2          24
+#define EMBLEM_OUT_X_H2           25
+#define EMBLEM_OUT_X_CO           26
+#define EMBLEM_OUT_X_O2           27
+#define EMBLEM_OUT_X_C2H6         28
+#define EMBLEM_OUT_V_fluid        29
+#define EMBLEM_OUT_aH2O           30
+#define EMBLEM_OUT_fH2            31
+#define EMBLEM_OUT_S_H2O_melt     32
+#define EMBLEM_OUT_S_OH_melt      33
+#define EMBLEM_OUT_has_fluid      34
+#define EMBLEM_OUT_graphite       35
+#define EMBLEM_OUT_carbonate      36
+#define EMBLEM_OUT_redox_regime   37
+#define EMBLEM_OUT_carbon_regime  38
+#define EMBLEM_OUT_out_of_grid    39
+#define EMBLEM_OUT_FeM_solid      40
+#define EMBLEM_OUT_FeR_bulk       41
+#define EMBLEM_OUT_XCO2_melt      42
+#define EMBLEM_OUT_XH2_melt       43
+#define EMBLEM_OUT_solve_us       44
+#define EMBLEM_OUT_Oex            45
 
 /* TIMING rows */
 #define EMBLEM_TIMING_wall_s         0
@@ -144,6 +145,15 @@ extern "C" {
 #define EMBLEM_COUT_Csat_solid     0
 #define EMBLEM_COUT_Csat_melt      1
 
+/* IWIN rows */
+#define EMBLEM_IWIN_P              0  /* pressure [GPa] */
+#define EMBLEM_IWIN_T              1  /* temperature [K] */
+#define EMBLEM_IWIN_logfO2         2  /* log10 fO2 of the cell (a solve's logfO2 output) */
+
+/* IWOUT rows */
+#define EMBLEM_IWOUT_IW             0
+#define EMBLEM_IWOUT_dIW            1
+
 /* Runtime (emblem_start.c): threads explicit, else EMBLEM_NUM_THREADS, SLURM_CPUS_PER_TASK, 1 under Slurm/MPI,
    affinity (Linux), 1. Returns the thread count. Once per process, before any other call. */
 int  emblem_start(int nthreads_req);
@@ -161,6 +171,10 @@ int32_t emblem_solve_cells_at_fO2(int32_t n, const double *in, const double *fO2
 /* Capacities without a solve: in[NCIN*n] (CIN rows), out[NCOUT*n] (COUT rows, wt%), status[n] */
 int32_t emblem_cap_layout(int32_t *sizes);
 int32_t emblem_capacity_cells(int32_t n, const double *in, double *out, int32_t *status);
+/* Iron-wüstite buffer of solved cells: in[NIWIN*n] (IWIN rows), out[NIWOUT*n] (IWOUT rows, log10 units), status[n];
+   no tables needed (callable before emblem_init) */
+int32_t emblem_iw_layout(int32_t *sizes);
+int32_t emblem_iw_cells(int32_t n, const double *in, double *out, int32_t *status);
 int32_t emblem_last_timing(double *t);
 int32_t emblem_device_info(double *info);
 int32_t emblem_finalize(void);

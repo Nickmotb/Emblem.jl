@@ -37,6 +37,7 @@ struct Workspace
     # Water: laws at one (P, T), kept while the point is the same
     wpPT::Base.RefValue{NTuple{2,Float64}}  # (P, T) of wp
     wp::Base.RefValue{WaterPTF}             # water_pt there
+    wpm::Base.RefValue{UInt32}              # NAM slots wp holds (laws_needed)
 end
 
 function Workspace(sp::TableSpec)
@@ -46,7 +47,7 @@ function Workspace(sp::TableSpec)
                      copy(sp.Rw), Vector{NAMRecord}(undef, nRw), Matrix{Float64}(undef, N_DEEP, nRw),
                      copy(sp.la), Vector{NAMRecord}(undef, na), Vector{NAMRecord}(undef, na), NAMRecord[], Float64[],
                      Matrix{Float64}(undef, N_UMREC, na), Ref((NaN, NaN, :none, NaN)), Ref(UMPoint((1, 0.0, 1, 0.0, 1, 0.0))),
-                     WaterBuffers(na), WaterBuffers(na), Ref((1.0, 1600.0)), Ref(water_pt(1.0, 1600.0)))
+                     WaterBuffers(na), WaterBuffers(na), Ref((1.0, 1600.0)), Ref(water_pt(1.0, 1600.0)), Ref(NAM_ALL))
 end
 
 # --- Workspace of a source: table mode only
@@ -109,10 +110,11 @@ function _top_capacity(ws::Workspace, p::Point, R, ts::TableSet)
     P, T = Float64(p.P), Float64(p.T)
     db, pb = um_database(p.solid, cs)
     wd = deep_weight(db, P, cs)
-    wp = _water_pt(ws, P, T)
-    Cd = wd > 0 ? deep_capacity(_deep_at!(ws, ts, P, T, pb, R), wp, 1.0, cs) : 0.0
+    r  = wd > 0 ? _deep_at!(ws, ts, P, T, pb, R) : _NAM_NONE
+    um = wd < 1 ? _um_node(ts, length(sp.la), _um_coords(ws, sp, P, T, db, pb, R)) : _NAM_NONE
+    wp = _water_pt(ws, P, T, slot_mask(r) | ko_mask(r, P, T, cs) | slot_mask(um))
+    Cd = wd > 0 ? deep_capacity(r, wp, 1.0, cs) : 0.0
     wd >= 1 && return max(Cd, 1e-10)
-    um = _um_node(ts, length(sp.la), _um_coords(ws, sp, P, T, db, pb, R))
     return max((1 - wd) * max(um_capacity(um, wp, 1.0, cs), 1e-10) + wd * Cd, 1e-10)
 end
 
@@ -165,12 +167,18 @@ fe_curve!(ws::Workspace, s::FeScan) =
 
 # --- water_curve(rec, R, cs) into the buffer set the curve in use (cur) does not occupy
 water_curve!(ws::Workspace, cur, rec::SolidRecord, R, cs::CurveSettings) =
-    water_curve!(cur !== nothing && cur.la === ws.wb1.la ? ws.wb2 : ws.wb1, rec, R, cs, _water_pt(ws, rec.P, rec.T))
+    water_curve!(cur !== nothing && cur.la === ws.wb1.la ? ws.wb2 : ws.wb1, rec, R, cs,
+                 _water_pt(ws, rec.P, rec.T, laws_needed(rec, cs)))
 
-# --- water_pt(P, T), rebuilt only when (P, T) changes
-function _water_pt(ws::Workspace, P, T)
+# --- water_pt(P, T) holding at least the NAM slots in need: kept while (P, T) is the same, grown to the union when a
+#     record needs a law not yet evaluated (each law is the same whatever the mask)
+function _water_pt(ws::Workspace, P, T, need::UInt32)
     k = (Float64(P), Float64(T))
-    ws.wpPT[] === k || (ws.wp[] = water_pt(P, T); ws.wpPT[] = k)
+    if ws.wpPT[] === k
+        need & ~ws.wpm[] == 0 && return ws.wp[]
+        need |= ws.wpm[]
+    end
+    ws.wp[] = water_pt(P, T, need); ws.wpPT[] = k; ws.wpm[] = need
     return ws.wp[]
 end
 

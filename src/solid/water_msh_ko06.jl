@@ -129,3 +129,70 @@ function msh_min(NM, NS, G, K)
     end
     return bi, bj, bni, bnj
 end
+
+# --- The pairs that can hold (NM, NS), for many minimisations at one composition: which pairs qualify depends on
+#     NM, NS only (not on μ). Kept in msh_min's order with its arithmetic (raw moles in Σ n G, clamped ones
+#     returned), so msh_min(ps, G) == msh_min(NM, NS, G, K) bitwise. A, H, D: each pair's Σ n G = A − H μ at fixed
+#     P, T and whether it holds a DHMS (_msh_lines!)
+struct MSHPairs
+    n::Base.RefValue{Int}
+    i::Vector{Int}; j::Vector{Int}
+    ri::Vector{Float64}; rj::Vector{Float64}        # raw moles
+    ci::Vector{Float64}; cj::Vector{Float64}        # clamped at 0
+    A::Vector{Float64}; H::Vector{Float64}; D::Vector{Bool}
+end
+function MSHPairs(np::Integer = 136)                # 17 phases: 136 pairs
+    z() = zeros(np)
+    return MSHPairs(Ref(0), zeros(Int, np), zeros(Int, np), z(), z(), z(), z(), z(), z(), falses(np))
+end
+
+function msh_pairs!(ps::MSHPairs, NM, NS, K)
+    n = 0
+    for i in 1:length(K), j in i+1:length(K)
+        mi, si, mj, sj = K[i].m, K[i].s, K[j].m, K[j].s
+        det = mi * sj - mj * si
+        abs(det) < 1e-12 && continue
+        ni = (NM * sj - NS * mj) / det; nj = (mi * NS - si * NM) / det
+        (ni < -1e-12 || nj < -1e-12) && continue
+        n += 1
+        ps.i[n], ps.j[n], ps.ri[n], ps.rj[n] = i, j, ni, nj
+        ps.ci[n], ps.cj[n] = max(ni, zero(ni)), max(nj, zero(nj))
+    end
+    ps.n[] = n
+    return ps
+end
+
+function msh_min(ps::MSHPairs, G)
+    best = Inf; bi = 0; bj = 0; bni = 0.0; bnj = 0.0
+    @inbounds for k in 1:ps.n[]
+        g = ps.ri[k] * G[ps.i[k]] + ps.rj[k] * G[ps.j[k]]
+        g < best && (best = g; bi = ps.i[k]; bj = ps.j[k]; bni = ps.ci[k]; bnj = ps.cj[k])
+    end
+    return bi, bj, bni, bnj
+end
+
+# --- Lower envelope over μ ∈ [μa, μb] of the pair lines k with sel(k): its breakpoints into pts (μa first, μb last)
+#     and the line active from each into act. As μ rises, lines holding more water (larger H) take over
+function msh_envelope!(pts::Vector{Float64}, act::Vector{Int}, ps::MSHPairs, μa, μb, sel::S) where {S}
+    empty!(pts); empty!(act)
+    c = 0; gb = Inf
+    @inbounds for k in 1:ps.n[]
+        sel(k) || continue
+        g = ps.A[k] - ps.H[k] * μa
+        (g < gb || (g == gb && ps.H[k] > ps.H[c])) && (gb = g; c = k)
+    end
+    c == 0 && return 0
+    μ = μa; push!(pts, μa); push!(act, c)
+    while true
+        nx = 0; μx = μb
+        @inbounds for m in 1:ps.n[]
+            (sel(m) && ps.H[m] > ps.H[c]) || continue
+            x = (ps.A[m] - ps.A[c]) / (ps.H[m] - ps.H[c])
+            (x > μ && (x < μx || (x == μx && nx > 0 && ps.H[m] > ps.H[nx]))) && (μx = x; nx = m)
+        end
+        nx == 0 && break
+        μ = μx; c = nx; push!(pts, μ); push!(act, c)
+    end
+    push!(pts, μb)
+    return length(act)
+end

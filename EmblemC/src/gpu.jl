@@ -11,7 +11,6 @@ const BLANK     = PointState{Float64}(SETTINGS)       # unsolved state: the next
 const BATCH     = 2^16                                # cells per device batch (fewer if the device memory is short)
 const BATCH_MIN = 1024                                # below this the device is not worth it
 const IUS       = findfirst(==(:solve_us), EXTRA_NAMES)
-const OUT_DIW   = NCORE + findfirst(==(:dIW), EXTRA_NAMES)
 const OUT_DFMQ  = NCORE + findfirst(==(:dFMQ), EXTRA_NAMES)
 
 
@@ -118,7 +117,7 @@ function _slot_bytes(::Type{T}, src::TableSource) where {T}
     sp = src.ts.spec
     hb = GPUBatch(T, Float64, _to(T, SETTINGS), sp, 1, _fix_type(T, Fix()))
     return sum(sizeof, (hb.res, hb.inn, hb.pts, hb.pcs, hb.fix, hb.seedr, hb.seedi, hb.W, hb.Fv, hb.M, hb.wfl, hb.qfm,
-                        hb.emog, hb.LA, hb.LC, hb.nw, hb.CT)) + sizeof(Int32)
+                        hb.emog, hb.LA, hb.LC, hb.nw, hb.Rs)) + sizeof(Int32)
 end
 
 # --- Node-local rank from the launcher (Slurm, Open MPI, MPICH/Intel MPI, PMI); 0 when not under one
@@ -222,7 +221,7 @@ end
 
 # --- The cells on the device with nt host tasks: parse (invalid cells: NaN rows, INVALID_INPUT), states in place
 #     (gathered if some cells are invalid), the GPU bulk solve, a cold CPU retry of seeded cells that did not
-#     converge (as the CPU path), then the CPU path's rows: dIW and missing dFMQ on the host, solve_us the call's
+#     converge (as the CPU path), then the CPU path's rows: missing dFMQ on the host, solve_us the call's
 #     share (plus the cell's own time where the CPU solved it), thrown cells CELL_ERROR
 function _gpu_run!(s::GPUSolver, ctx::Context, n::Int, inp::Ptr{Float64}, state::Ptr{Float64}, sd::Bool,
                    out::Ptr{Float64}, status::Ptr{Cint}, nt::Int)
@@ -245,7 +244,7 @@ function _gpu_run!(s::GPUSolver, ctx::Context, n::Int, inp::Ptr{Float64}, state:
         nr > length(s.retry) ? push!(s.retry, q) : (s.retry[nr] = q)
     end
     nr > 0 && _threaded!((ws, j) -> _cold!(s, sv, ws, src, ctx.settings, s.retry[j]), nr, ctx.ws)
-    nv > 0 && _threaded!((_, q) -> _out_cell!(s, src, out, status, q), nv, ctx.ws)   # dIW (SLB) per cell: threaded
+    nv > 0 && _threaded!((_, q) -> _out_cell!(s, src, out, status, q), nv, ctx.ws)   # SLB FMQ where needed: threaded
     it = 0
     for q in 1:nv
         it += s.res[q].iters
@@ -320,14 +319,13 @@ end
     return nothing
 end
 
-# --- Rows the lean kernel leaves NaN, as the CPU computes them at the (P, T) the cell was solved at: dIW (SLB IW),
-#     dFMQ where the curve has no MAGEMin QFM (SLB FMQ)
+# --- Rows the lean kernel leaves NaN, as the CPU computes them at the (P, T) the cell was solved at: dFMQ where the
+#     curve has no MAGEMin QFM (SLB FMQ)
 @inline function _host_rows!(out::Ptr{Float64}, k, r::RES_T, p::Point, src::TableSource)
     isfinite(r.logfO2) || return nothing
     b = (k - 1) * NOUT
     q, _ = _T_floor(p, src)
     Pb = q.P * GPA_TO_BAR
-    isnan(unsafe_load(out, b + OUT_DIW)) && unsafe_store!(out, r.logfO2 - logfO2_IW(Pb, q.T), b + OUT_DIW)
     isnan(unsafe_load(out, b + OUT_DFMQ)) && unsafe_store!(out, r.logfO2 - logfO2_FMQ(Pb, q.T), b + OUT_DFMQ)
     return nothing
 end

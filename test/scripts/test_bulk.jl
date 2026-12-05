@@ -1,6 +1,6 @@
 using Emblem: TableSource, Workspace, workspace, solid_record, solid_record!, fe_curve, fe_curve!, water_curve,
               water_curve!, um_refresh, um_refresh!, _solve_point, solve_point, solve_points, solve_points!, PointState,
-              Settings, CPUDevice, CONVERGED, NOT_SOLVED, select_outputs
+              Settings, CPUDevice, CONVERGED, NOT_SOLVED, select_outputs, delta_IW, delta_IW!, Result
 @isdefined(synthetic_set) || include("synthetic_set.jl")
 
 @testset "Bulk solves" begin
@@ -75,5 +75,17 @@ using Emblem: TableSource, Workspace, workspace, solid_record, solid_record!, fe
             @test isbits(PointState{F}(s))
         end
         @test PointState{Float64}().result.status == NOT_SOLVED
+    end
+
+    @testset "ΔIW of a bulk solve: batch, threaded = serial = scalar = the :dIW extra" begin
+        s   = Settings(extras = select_outputs(:dIW))
+        out = solve_points(pts, src, s)
+        q1  = delta_IW(pts, out; ntasks = 1)
+        @test isequal(q1, delta_IW(pts, out; ntasks = 4)) && isequal(q1, [delta_IW(p, r) for (p, r) in zip(pts, out)])
+        @test isequal(getfield.(q1, :dIW), [r.extras[1] for r in out])
+        @test isnan(delta_IW(pts[1:1], [Result{Float64}(s)])[1].dIW)                 # unsolved: NaN ΔIW
+        @test_throws DimensionMismatch delta_IW(pts, out[1:end-1])
+        delta_IW!(q1, pts, out; ntasks = 1)
+        @test (@allocated delta_IW!(q1, pts, out; ntasks = 1)) == 0
     end
 end

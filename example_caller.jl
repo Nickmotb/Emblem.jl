@@ -155,6 +155,11 @@ moved = [Point(P = x.P * 1.002, T = x.T + 2, phi = x.phi, Oex = x.Oex, C = x.C, 
 t = @elapsed solve_points!(out, moved, src, s; state)  # step 2, seeded
 println("bulk seeded: $(count(x -> x.status == CONVERGED, out)) / $n converged, $(round(1e6t / n; digits = 1)) µs/point")
 
+# --- ΔIW of a step, only when needed (e.g. output steps): one batch call after the solve, threaded like it
+#     (delta_IW!(iw, moved, out) reuses a buffer; delta_IW(P, T, logfO2) for a single value)
+iw = delta_IW(moved, out; ntasks = Threads.nthreads())
+println("ΔIW of cell $i: $(round(iw[i].dIW; digits = 2))")
+
 # --- Live sources solve one point at a time (MAGEMin threads inside each point) and warn: use tables for bulk
 RUN_LIVE && solve_points(pts[1:4], live, s)
 

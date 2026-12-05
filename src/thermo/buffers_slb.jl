@@ -63,7 +63,38 @@ function slb_modifier(d, Pbar, T)
 end
 
 # --- Debye free-energy integral (HeFESTo/Perple_X form): −π⁴/45 + Σ e^{−ix}(x²/i² + 2x/i³ + 2/i⁴)
+#     = −I₃(t)/3 + (t³/3) ln(1 − e^{−t}),  I₃(t) = ∫₀ᵗ x³/(eˣ − 1) dx. Below t = 2 (θ/T: the mantle) I₃ from its Bernoulli
+#     series t³/3 − t⁴/8 + Σₙ B₂ₙ t^(2n+3) / ((2n)! (2n+3)) (radius 2π: 22 terms reach round-off at t = 2); the
+#     exponential series above, where it converges in a few terms. The series alone needs 60-200 terms at 1000-4000 K
+#     and stops at an absolute step of 1e-15, which plg/t³ amplifies at small t
+function _bernoulli_even(N)                         # B₂, B₄, …, B₂N (Akiyama-Tanigawa, exact rationals)
+    a = Vector{Rational{BigInt}}(undef, 2N + 1)
+    B = Rational{BigInt}[]
+    for m in 0:2N
+        a[m+1] = 1 // (m + 1)
+        for j in m:-1:1
+            a[j] = j * (a[j] - a[j+1])
+        end
+        m >= 2 && iseven(m) && push!(B, a[1])
+    end
+    return B
+end
+const DEBYE_NB = 22
+const DEBYE_C  = Tuple(Float64(b / (factorial(big(2n)) * (2n + 3))) for (n, b) in enumerate(_bernoulli_even(DEBYE_NB)))
+
 function slb_plg(t)
+    t < 2 || return _slb_plg_series(t)
+    u = t * t
+    s = DEBYE_C[DEBYE_NB]
+    for k in DEBYE_NB-1:-1:1
+        s = muladd(s, u, DEBYE_C[k])
+    end
+    I3 = t * u * (one(t) / 3 - t / 8 + u * s)
+    return -I3 / 3 + t * u / 3 * log(-expm1(-t))
+end
+
+# --- The exponential series (t ≥ 2)
+function _slb_plg_series(t)
     p0 = exp(-t); p1 = 1.0; p2 = t * t; p3 = 2t
     s  = -2.1646464674222763831  # −π⁴/45
     for i in 1:100000
@@ -168,6 +199,18 @@ slb_ΔG_IW(Pbar, T)  = (min(slb_gibbs(SLB_EM.wu, Pbar, T), slb_gibbs(SLB_EM.wuls
 # --- log10 fO2 on the buffers: μ(O2) = G°(O2) + RT ln fO2
 logfO2_FMQ(Pbar, T) = (slb_ΔG_FMQ(Pbar, T) - slb_gibbs_O2(T)) / (R_GAS * T * LN10)
 logfO2_IW(Pbar, T)  = (slb_ΔG_IW(Pbar, T)  - slb_gibbs_O2(T)) / (R_GAS * T * LN10)
+
+"""
+    delta_IW(P, T, logfO2) -> (IW, dIW)
+
+The iron-wüstite buffer (SLB, lowest iron polymorph and wüstite spin state) at `P` [GPa], `T` [K] as log10 fO2, and
+`logfO2` relative to it: a solve's ΔIW from its output, without requesting the `:dIW` extra. For a point solved at
+the table's T floor (`out_of_grid`), pass that T (the solve's `point.T`) to reproduce the extra.
+"""
+function delta_IW(P, T, logfO2)
+    IW = logfO2_IW(P * GPA_TO_BAR, T)
+    return (IW = IW, dIW = logfO2 - IW)
+end
 
 # --- The pair reported: FMQ from MAGEMin's own QFM (fO2 − dQFM off the solid scan)
 #     SLB Gibbs where it is NaN (the two agree to < 0.01 log units)

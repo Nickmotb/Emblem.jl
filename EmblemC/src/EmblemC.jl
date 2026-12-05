@@ -139,6 +139,33 @@ end
 end
 
 
+# Iron-wüstite buffer (no solve)
+# ======================================================================================================
+
+@inline function _iw_store!(out::Ptr{Float64}, status::Ptr{Cint}, k, a, b, st::Cint)
+    unsafe_store!(out, a, (k - 1) * NIWOUT + 1); unsafe_store!(out, b, (k - 1) * NIWOUT + 2)
+    unsafe_store!(status, st, k)
+    return nothing
+end
+
+# --- Item k of an IW call (see emblem_iw_cells)
+@inline function _iw!(inp::Ptr{Float64}, out::Ptr{Float64}, status::Ptr{Cint}, k)
+    try
+        P, T, f = ntuple(j -> unsafe_load(inp, (k - 1) * NIWIN + j), Val(NIWIN))
+        if isfinite(P) & isfinite(T) & isfinite(f) & (P >= 0) & (T > 0)
+            r = delta_IW(P, T, f)
+            isfinite(r.IW) ? _iw_store!(out, status, k, r.IW, r.dIW, Cint(CONVERGED)) :
+                             _iw_store!(out, status, k, NaN, NaN, CELL_ERROR)
+        else
+            _iw_store!(out, status, k, NaN, NaN, Cint(INVALID_INPUT))
+        end
+    catch
+        _iw_store!(out, status, k, NaN, NaN, CELL_ERROR)
+    end
+    return nothing
+end
+
+
 # Capacities (no solve)
 # ======================================================================================================
 
@@ -334,6 +361,34 @@ end
 Base.@ccallable function emblem_cap_layout(sizes::Ptr{Cint})::Cint
     sizes == C_NULL && return ERR_ARGUMENT
     unsafe_store!(sizes, Cint(NCIN), 1); unsafe_store!(sizes, Cint(NCOUT), 2)
+    return OK
+end
+
+# --- Iron-wüstite buffer of n solved cells: in(NIWIN, n) = P [GPa], T [K], log10 fO2; out(NIWOUT, n) = IW, ΔIW (log10
+#     units); status(n): CONVERGED, INVALID_INPUT (P < 0, T ≤ 0 or non-finite: NaN rows) or CELL_ERROR (no stable SLB
+#     volume, or a throw: NaN rows). No tables needed: works before emblem_init (serially); threaded above CHUNK items
+Base.@ccallable function emblem_iw_cells(n::Cint, inp::Ptr{Float64}, out::Ptr{Float64}, status::Ptr{Cint})::Cint
+    n < 0 && return ERR_ARGUMENT
+    n == 0 && return OK
+    _null(inp, out, status) && return ERR_ARGUMENT
+    try
+        if !_ready() || n <= CHUNK || length(CTX[].ws) == 1
+            for k in 1:Int(n)
+                _iw!(inp, out, status, k)
+            end
+        else
+            _threaded!((_, k) -> _iw!(inp, out, status, k), Int(n), CTX[].ws)
+        end
+        return OK
+    catch
+        return ERR_INTERNAL
+    end
+end
+
+# --- IW layout sizes: [NIWIN, NIWOUT]
+Base.@ccallable function emblem_iw_layout(sizes::Ptr{Cint})::Cint
+    sizes == C_NULL && return ERR_ARGUMENT
+    unsafe_store!(sizes, Cint(NIWIN), 1); unsafe_store!(sizes, Cint(NIWOUT), 2)
     return OK
 end
 

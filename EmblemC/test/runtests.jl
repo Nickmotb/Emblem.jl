@@ -2,7 +2,7 @@
 # warm starts, imposed fO2 in each frame, invalid input, timing counters, per-call allocation.
 using EmblemC, Emblem, Test
 using Emblem: _solve_point, _solve_at_fO2, _with_fO2, Fix, PointState, CPUDevice, CONVERGED, INVALID_INPUT, table_solid,
-              workspace, logfO2_IW, GPA_TO_BAR, water_capacity
+              workspace, logfO2_IW, GPA_TO_BAR, water_capacity, delta_IW
 using EmblemC: NIN, NOUT, NSTATE, SETTINGS, OK, FRAME_ABS, FRAME_DFMQ, FRAME_DIW, emblem_init, emblem_layout,
                emblem_reset_state, emblem_solve_cells, emblem_solve_cell, emblem_solve_cells_at_fO2, emblem_last_timing,
                emblem_device_info, emblem_finalize, emblem_settings
@@ -154,6 +154,33 @@ core(r) = (getfield(r, i) for i in 3:2+length(EmblemC.CORE_NAMES))
         t1 = zeros(EmblemC.NTIMING); emblem_last_timing(pointer(t1)); @test t1 == t0
         # Serial path (≤ CHUNK items, one workspace): no allocation
         a() = @allocated EmblemC.emblem_capacity_cells(Cint(10), pointer(xi), pointer(oc), pointer(sc2))
+        a(); @test a() == 0
+    end
+
+    @testset "IW of solved cells: a separate call, not a solve row" begin
+        @test :dIW ∉ EmblemC.EXTRA_NAMES                               # no per-solve SLB IW
+        si = zeros(Cint, 2); @test EmblemC.emblem_iw_layout(pointer(si)) == OK && si == [EmblemC.NIWIN, EmblemC.NIWOUT]
+        xs = cells(40); ss = zeros(NSTATE, 40); os = zeros(NOUT, 40); sts = zeros(Cint, 40)
+        emblem_reset_state(Cint(40), pointer(ss))
+        @test emblem_solve_cells(Cint(40), pointer(xs), pointer(ss), Cint(0), pointer(os), pointer(sts)) == OK
+        conv = findall(==(Cint(CONVERGED)), sts)
+        xw = vcat(xs[1:2, conv], os[1:1, conv]); m = length(conv)        # P, T, the solves' logfO2
+        ow = zeros(EmblemC.NIWOUT, m); sw = zeros(Cint, m)
+        @test EmblemC.emblem_iw_cells(Cint(m), pointer(xw), pointer(ow), pointer(sw)) == OK
+        @test all(==(Cint(CONVERGED)), sw)
+        @test all(k -> ow[1, k] == logfO2_IW(xw[1, k] * GPA_TO_BAR, xw[2, k]) && ow[2, k] == xw[3, k] - ow[1, k], 1:m)
+        @test all(k -> (d = delta_IW(xw[1, k], xw[2, k], xw[3, k]); d.IW == ow[1, k] && d.dIW == ow[2, k]), 1:m)
+        # = the :dIW extra of a native solve at the (P, T) the cell was solved at
+        k  = conv[1]; sol = _solve_point(ws, point(xs, k), src, Emblem.Settings(extras = Emblem.select_outputs(:dIW)), CPUDevice())
+        @test delta_IW(sol.point.P, sol.point.T, sol.result.logfO2).dIW == sol.result.extras[1]
+        # Invalid items, arguments, serial path without allocation
+        xb = repeat(xw[:, 1:1], 1, 4); xb[1, 1] = -1.0; xb[2, 2] = 0.0; xb[3, 3] = NaN; xb[2, 4] = Inf
+        ob = zeros(EmblemC.NIWOUT, 4); sb = zeros(Cint, 4)
+        @test EmblemC.emblem_iw_cells(Cint(4), pointer(xb), pointer(ob), pointer(sb)) == OK
+        @test all(==(Cint(INVALID_INPUT)), sb) && all(isnan, ob)
+        @test EmblemC.emblem_iw_cells(Cint(-1), pointer(xb), pointer(ob), pointer(sb)) == EmblemC.ERR_ARGUMENT
+        @test EmblemC.emblem_iw_cells(Cint(0), pointer(xb), pointer(ob), pointer(sb)) == OK
+        a() = @allocated EmblemC.emblem_iw_cells(Cint(min(m, 10)), pointer(xw), pointer(ow), pointer(sw))
         a(); @test a() == 0
     end
 

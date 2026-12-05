@@ -3,7 +3,7 @@
 # thermodynamic consistency, the held shift above 10 GPa, the water activity's reference.
 using ForwardDiff
 using Emblem: ps94, PS94_H2O, PS94_CO2, fh2o_ps94, pure_shift, PURE_PCAP, point_constants, zd09, SP, N_SPECIES,
-              SVector, R_GAS
+              SVector, R_GAS, _ps94_coeffs, _ps94_P, _ps94_P3, _ps94_root, _ps94_root1, _ps94_tc
 
 @testset "Fluid pure-species references" begin
 
@@ -39,6 +39,25 @@ using Emblem: ps94, PS94_H2O, PS94_CO2, fh2o_ps94, pure_shift, PURE_PCAP, point_
         end
     end
 
+    @testset "Root above the critical T: one root, Halley" begin
+        nmono = 0; nroot = 0; nd2 = 0
+        for C in (PS94_H2O, PS94_CO2)
+            for T in (_ps94_tc(C), 700.0, 1200.0, 2500.0, 4500.0)                # P(ρ) rises strictly: one root
+                c = _ps94_coeffs(C, T); RT = 1e6R_GAS * T
+                nmono += !all(r -> _ps94_P(r, c, RT)[2] > 0, range(1e-6, 0.4, length = 20_000))
+            end
+            for P in exp.(range(log(1e2), log(1e6), length = 25)), T in range(_ps94_tc(C) + 1, 4500.0, length = 25)
+                c = _ps94_coeffs(C, T); RT = 1e6R_GAS * T; Pp = 1e5P
+                ρ1 = _ps94_root1(c, RT, Pp); ρg = _ps94_root(c, RT, Pp, Pp / RT); ρl = _ps94_root(c, RT, Pp, 0.1)
+                nroot += !(isapprox(ρ1, ρg; rtol = 1e-11) && isapprox(ρ1, ρl; rtol = 1e-11))   # both starts, the same root
+                h = 1e-6ρ1; fd = (_ps94_P(ρ1 + h, c, RT)[2] - _ps94_P(ρ1 - h, c, RT)[2]) / 2h
+                q = _ps94_P3(ρ1, c, RT)
+                nd2 += !(q[1:2] === _ps94_P(ρ1, c, RT) && isapprox(q[3], fd; rtol = 1e-5))
+            end
+        end
+        @test nmono == 0 && nroot == 0 && nd2 == 0
+    end
+
     @testset "Hybrid: ZD09 mixing on the PS94 pure species" begin
         pure(i) = SVector{N_SPECIES,Float64}(ntuple(j -> j == i ? 1.0 : 0.0, N_SPECIES))
         for (P, T) in ((1.0, 1473.15), (5e3, 1273.15), (3e4, 1073.15), (1e5, 1673.15))
@@ -49,6 +68,10 @@ using Emblem: ps94, PS94_H2O, PS94_CO2, fh2o_ps94, pure_shift, PURE_PCAP, point_
             end
             @test all(iszero, d.dlnφ[[SP.CH4, SP.H2, SP.CO, SP.O2, SP.C2H6]])
             @test point_constants(P, T).lnphi_H2O ≈ ps94(PS94_H2O, P, T).lnφ atol = 1e-10   # water activity reference
+        end
+        # One pure-water ZD09 solve up to PURE_PCAP: point_constants = the reference taken on its own, bitwise
+        for (P, T) in ((1.0, 900.0), (5e3, 1273.15), (PURE_PCAP, 1673.15), (2PURE_PCAP, 1673.15), (1e6, 3000.0))
+            @test point_constants(P, T).lnphi_H2O === Emblem.lnphi_H2O_pure(P, T) + pure_shift(P, T).dlnφ[SP.H2O]
         end
         # Above PURE_PCAP: the shift held, no volume term (ZD09 volumes)
         d10, d20 = pure_shift(PURE_PCAP, 1673.15), pure_shift(2PURE_PCAP, 1673.15)

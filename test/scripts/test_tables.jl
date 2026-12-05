@@ -102,7 +102,7 @@ using Emblem: table_spec, table_sizes, table_arrays, nodes_sb24, nodes_um, grid_
             end
             # Lean read = full record path away from the solve's R: below, on and above the Rw/Ru nodes, at hand-overs
             full(ws, p, R) = (q = Emblem._T_floor(p, src)[1]; rec = Emblem._record(ws, q, src);
-                              Emblem.top_capacity(rec, Emblem._um_top(ws, rec, q, R, src), R, sp.cs, Emblem._water_pt(ws, rec.P, rec.T)))
+                              Emblem.top_capacity(rec, Emblem._um_top(ws, rec, q, R, src), R, sp.cs, Emblem.water_pt(rec.P, rec.T)))   # all laws
             wsf = Emblem.workspace(src); nd = 0
             for Pp in (0.3, 3.0, 5.5, 9.7, 15.0, 60.0), x in (0.0, 0.4, 0.9), R in (-2.0, -0.5, sp.Rw..., sp.Ru..., 0.7, 1.0)
                 p = Point(P = Pp, T = 1700.0, phi = 0.0, Oex = 0.0, C = 0.0, H = 0.0, solid = table_solid(x), melt = table_solid(x))

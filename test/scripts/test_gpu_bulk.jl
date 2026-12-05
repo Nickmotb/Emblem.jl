@@ -1,8 +1,8 @@
 # GPU bulk solves, host side (no KernelAbstractions: runs in CI). The kernel's code is run on the host
 # (_slot_solve via host_bulk); the launches themselves are checked in test_gpu.jl on a real backend.
-using Emblem: GPUDevice, CPUDevice, GPUBatch, _precision, _tag, _full, _to, csat_nodes, _stage!, _R_guess, _record,
+using Emblem: GPUDevice, CPUDevice, GPUBatch, _precision, _tag, _full, _to, _stage!, _R_guess, _record,
               _fe_curve, _refresh, _curves, workspace, point_constants, point_terms, solve_fO2, _csat_at_root,
-              top_capacity, _um_top, water_pt, _interp, _slot_solve, _cpu_redo, solve_point, solve_points, PointState,
+              top_capacity, _um_top, water_pt, _slot_csat, _slot_solve, _cpu_redo, solve_point, solve_points, PointState,
               Result, InnerResult, Settings, LiveSource, TableSource, Point, CONVERGED, DEFERRED, CLOSURE_FAILED,
               OVER_BUDGET, NOT_SOLVED, GPA_TO_BAR, select_outputs, Fix, fO2_fixed, _fix_at, _fix_type
 @isdefined(synthetic_set) || include("synthetic_set.jl")
@@ -10,16 +10,16 @@ using Emblem: GPUDevice, CPUDevice, GPUBatch, _precision, _tag, _full, _to, csat
 struct _FakeBackend end  # stands in for a KA backend (host checks)
 
 # --- Function barriers for @allocated
-_alloc_stage(hb, ws, p, src, s, prev, nodes) = @allocated _stage!(hb, 1, ws, 1, p, src, s, prev, nodes)
-_alloc_stage_fix(hb, ws, p, src, s, prev, nodes, fx) = @allocated _stage!(hb, 1, ws, 1, p, src, s, prev, nodes, fx)
+_alloc_stage(hb, ws, p, src, s, prev) = @allocated _stage!(hb, 1, ws, 1, p, src, s, prev)
+_alloc_stage_fix(hb, ws, p, src, s, prev, fx) = @allocated _stage!(hb, 1, ws, 1, p, src, s, prev, fx)
 _alloc_slot(args) = @allocated _slot_solve(args...)
+_alloc_csat(hb, k, ts) = @allocated _slot_csat(hb, k, ts)
 
 @testset "GPU bulk: host side" begin
 
     ts = synthetic_set(mktempdir()); sp = ts.spec; src = TableSource(ts); cs = sp.cs
     pts, moved = synthetic_points(80)
     s     = Settings()
-    nodes = csat_nodes(sp)
     ref   = [solve_point(p, src, s) for p in pts]
 
     @testset "Device type" begin
@@ -51,21 +51,18 @@ _alloc_slot(args) = @allocated _slot_solve(args...)
         @test _to(Float64, o.result) === o.result
     end
 
-    @testset "Solubility nodes and helpers" begin
-        @test issorted(nodes) && allunique(nodes) && maximum(diff(nodes)) <= 0.2 + 1e-12
-        @test all(x -> any(y -> abs(x - y) < 1e-9, nodes), vcat(sp.Rw, sp.Ru))              # every record node
-        @test _interp([0.0, 1.0, 3.0], [1.0, 3.0, 4.0], 2.0) == 3.5
-        @test _interp([0.0, 1.0], [1.0, 3.0], -1.0) == 1.0 && _interp([0.0, 1.0], [1.0, 3.0], 5.0) == 3.0
+    @testset "Helpers" begin
         @test _cpu_redo(DEFERRED) && _cpu_redo(CLOSURE_FAILED) && !_cpu_redo(CONVERGED) && !_cpu_redo(OVER_BUDGET)
     end
 
-    # Each slot = the CPU pieces: curves at the R guess (cold) or the previous step's R (seeded), table, seed
+    # Each slot = the CPU pieces: curves at the R guess (cold) or the previous step's R (seeded), seed; the solubility
+    # from the slot's stored pieces = top_capacity on the CPU record at any Fe³⁺/ΣFe, bitwise
     @testset "Host stage = CPU pieces" begin
         ws, ws2 = workspace(src), workspace(src)
         hb = GPUBatch(Float64, Float64, s, sp, length(pts))
         for (k, p) in enumerate(pts)
             prev = isodd(k) ? nothing : PointState(ref[k])
-            _stage!(hb, k, ws, k, p, src, s, prev, nodes)
+            _stage!(hb, k, ws, k, p, src, s, prev)
             seeded = prev !== nothing && prev.result.status == CONVERGED
             pc  = point_constants(p.P * GPA_TO_BAR, p.T)
             rec = _record(ws2, p, src); fe = _fe_curve(ws2, rec.scan)
@@ -76,8 +73,12 @@ _alloc_slot(args) = @allocated _slot_solve(args...)
             m = hb.nw[k]
             @test m == length(wc.la) && hb.LA[k, 1:m] == wc.la && hb.LC[k, 1:m] == wc.lC
             wp = water_pt(rec.P, rec.T)
-            @test all(hb.CT[k, j] == top_capacity(rec, _um_top(ws2, rec, p, nodes[j], src), nodes[j], cs, wp)
-                      for j in eachindex(nodes))
+            @test hb.cP[k] == rec.P && hb.cT[k] == rec.T && hb.db[k] === rec.db && hb.DR[k, :] == rec.deep
+            Rk = vcat(sp.Rw, sp.Ru, -1.5, -0.3, 0.07, 0.45, 0.93, 1.0)
+            @test all(Rk) do R
+                hb.Rs[k] = R
+                _slot_csat(hb, k, src.ts) === top_capacity(rec, _um_top(ws2, rec, p, R, src), R, cs, wp)
+            end
             @test seeded ? hb.seedr[k] === prev.result : hb.seedr[k].status == NOT_SOLVED
         end
     end
@@ -86,7 +87,7 @@ _alloc_slot(args) = @allocated _slot_solve(args...)
     # the solubility looked up on the table = its exact value at the root's Fe³⁺/ΣFe; re-solves = CPU full solve
     @testset "Kernel code = single corrected pass" begin
         out, hb = host_bulk(pts, src, s, Float64)
-        ws = workspace(src); nk = 0
+        ws = workspace(src); nk = 0; nsame = 0; nbit = 0
         for (k, p) in enumerate(pts)
             hb.ok[k] || continue
             if _cpu_redo(hb.res[k].status)
@@ -98,10 +99,11 @@ _alloc_slot(args) = @allocated _slot_solve(args...)
             r  = _csat_at_root(ws, p, src, cs, rec, tm, solve_fO2(p, pc, s, tm, GPUDevice()).result)
             @test out[k].status == r.status && isapprox(out[k].logfO2, r.logfO2; atol = 1e-12) &&
                   isapprox(out[k].H_solid, r.H_solid; rtol = 1e-10)                       # views vs vectors: round-off
-            @test isapprox(out[k].Csat_solid, r.Csat_solid; rtol = 1e-2)
+            @test isapprox(out[k].Csat_solid, r.Csat_solid; rtol = 1e-9)                # exact at the root
+            out[k].logfO2 === r.logfO2 && (nsame += 1; nbit += out[k].Csat_solid === r.Csat_solid)
             nk += out[k].status == CONVERGED
         end
-        @test nk >= 70
+        @test nk >= 70 && nsame >= 50 && nbit == nsame                                    # same root: same solubility
         # Forced hand-back (the lean profile cannot converge the fluid cases): those re-solved on the CPU
         hard = Settings(inner_maxiter = 2)
         oh, hh = host_bulk(pts[1:20], src, hard, Float64)
@@ -123,15 +125,18 @@ _alloc_slot(args) = @allocated _slot_solve(args...)
         ws = workspace(src); s32 = _to(Float32, s)
         hb = GPUBatch(Float32, Float64, s32, sp, 2)
         prev = PointState(ref[2])
-        _alloc_stage(hb, ws, pts[1], src, s, nothing, nodes); _alloc_stage(hb, ws, moved[2], src, s, prev, nodes)
-        @test _alloc_stage(hb, ws, pts[1], src, s, nothing, nodes) == 0
-        @test _alloc_stage(hb, ws, moved[2], src, s, prev, nodes) == 0
+        _alloc_stage(hb, ws, pts[1], src, s, nothing); _alloc_stage(hb, ws, moved[2], src, s, prev)
+        @test _alloc_stage(hb, ws, pts[1], src, s, nothing) == 0
+        @test _alloc_stage(hb, ws, moved[2], src, s, prev) == 0
+        hb.Rs[1] = 0.05f0; _alloc_csat(hb, 1, src.ts)
+        @test _alloc_csat(hb, 1, src.ts) == 0 && (@inferred _slot_csat(hb, 1, src.ts)) isa Float64
         @static if RUN_JET
             # EMBLEM code only: the Point constructor's error message (throw path) dispatches inside Base's show
-            JET.@test_opt target_modules = (Emblem,) _stage!(hb, 1, ws, 1, pts[1], src, s, nothing, nodes)
-            JET.@test_opt target_modules = (Emblem,) _stage!(hb, 2, ws, 2, moved[2], src, s, prev, nodes)
+            JET.@test_opt target_modules = (Emblem,) _stage!(hb, 1, ws, 1, pts[1], src, s, nothing)
+            JET.@test_opt target_modules = (Emblem,) _stage!(hb, 2, ws, 2, moved[2], src, s, prev)
             JET.@test_opt _slot_solve(1, hb.pts, hb.pcs, s32, hb.seedr, hb.seedi, hb.W, hb.Fv, hb.M, hb.wfl, hb.qfm, hb.emog,
-                                      hb.LA, hb.LC, hb.nw, Float32.(sp.R), Float32.(nodes), hb.CT)
+                                      hb.LA, hb.LC, hb.nw, Float32.(sp.R))
+            JET.@test_opt _slot_csat(hb, 1, src.ts)
         end
     end
 
@@ -159,19 +164,19 @@ _alloc_slot(args) = @allocated _slot_solve(args...)
             @test maximum(k -> abs(o32[k].logfO2 - out[k].logfO2), ok32) < 1e-2
             # Contract per mode and precision: staging 0 B, the kernel's code inferred, 0 B, dispatch-free
             for T in (Float64, Float32)
-                ws = workspace(src); sT = _to(T, s); Rax, RC = T.(sp.R), T.(nodes)
+                ws = workspace(src); sT = _to(T, s); Rax = T.(sp.R)
                 hb1 = GPUBatch(T, Float64, sT, sp, 1, _fix_type(T, fx)); f1 = _fix_at(fx, 1)
                 prev = PointState(solve_point(P[1], src, s; fix = f1))
-                _alloc_stage_fix(hb1, ws, P[1], src, s, prev, nodes, f1)
-                @test _alloc_stage_fix(hb1, ws, P[1], src, s, nothing, nodes, f1) == 0
-                @test _alloc_stage_fix(hb1, ws, P[1], src, s, prev, nodes, f1) == 0
+                _alloc_stage_fix(hb1, ws, P[1], src, s, prev, f1)
+                @test _alloc_stage_fix(hb1, ws, P[1], src, s, nothing, f1) == 0
+                @test _alloc_stage_fix(hb1, ws, P[1], src, s, prev, f1) == 0
                 args = (1, hb1.pts, hb1.pcs, sT, hb1.seedr, hb1.seedi, hb1.W, hb1.Fv, hb1.M, hb1.wfl, hb1.qfm, hb1.emog,
-                        hb1.LA, hb1.LC, hb1.nw, Rax, RC, hb1.CT, hb1.fix)
+                        hb1.LA, hb1.LC, hb1.nw, Rax, hb1.fix)
                 _alloc_slot(args)
                 @test _alloc_slot(args) == 0
-                @test (@inferred _slot_solve(args...)) isa Tuple{Result{T},InnerResult{T}}
+                @test (@inferred _slot_solve(args...)) isa Tuple{Result{T},InnerResult{T},T}
                 @static if RUN_JET
-                    JET.@test_opt target_modules = (Emblem,) _stage!(hb1, 1, ws, 1, P[1], src, s, nothing, nodes, f1)
+                    JET.@test_opt target_modules = (Emblem,) _stage!(hb1, 1, ws, 1, P[1], src, s, nothing, f1)
                     JET.@test_opt _slot_solve(args...)
                 end
             end

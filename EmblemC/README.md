@@ -53,6 +53,8 @@ julia --project=EmblemC EmblemC/test/smoke.jl --flavour=cuda                  # 
 | `emblem_solve_cells_at_fO2(n, in, fO2, frame, state, seeded, out, status)` | imposed fO2 (absolute, ΔFMQ, ΔIW); implied Oex in the last output |
 | `emblem_capacity_cells(n, in, out, status)` | no solve: a_H2O = 1 solid capacity and melt solubility (`CIN` rows P, T, x_solid, x_melt, FeR; `COUT` rows Csat_solid, Csat_melt, wt%), threaded, CPU; off-grid points take the edge values (not flagged) |
 | `emblem_cap_layout(sizes)`, `emblem_cap_layout_ok()` (Fortran) | capacity-call layout [NCIN, NCOUT] matches the library |
+| `emblem_iw_cells(n, in, out, status)` | iron-wüstite buffer of solved cells (`IWIN` rows P, T, logfO2; `IWOUT` rows IW, dIW): a solve's ΔIW from its output, not a solve row; no tables needed |
+| `emblem_iw_layout(sizes)`, `emblem_iw_layout_ok()` (Fortran) | IW-call layout [NIWIN, NIWOUT] matches the library |
 | `emblem_last_timing(t)`, `emblem_device_info(info)` | diagnostics |
 | `emblem_finalize()`, `emblem_stop()` | release workspaces, shut the runtime down |
 

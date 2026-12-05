@@ -13,14 +13,14 @@
 
 const PURE_PCAP = 1.0e5                                    # bar (10 GPa)
 
-# --- (Δ_i, ΔV_i) of one species at (P, T): (0, 0) where either EoS has no root
+# --- (Δ_i, ΔV_i) of one species at (P, T): (0, 0) where either EoS has no root; and ZD09's pure ln φ_i there
 @inline function _pure_ref(i, C, Pbar, T)
     F = float_type(Pbar, T)
     x = SVector{N_SPECIES,F}(ntuple(j -> j == i ? one(F) : zero(F), Val(N_SPECIES)))
     z = zd09(x, Pbar, T)
     r = ps94(C, Pbar, T)
     ok = isfinite(z.lnφ[i]) && isfinite(r.lnφ) && isfinite(z.V) && isfinite(r.V)
-    return ok ? (r.lnφ - z.lnφ[i], r.V - z.V) : (zero(F), zero(F))
+    return ok ? (r.lnφ - z.lnφ[i], r.V - z.V, z.lnφ[i]) : (zero(F), zero(F), z.lnφ[i])
 end
 
 """
@@ -30,12 +30,15 @@ Per species, the terms added to ZD09 at `Pbar` [bar], `T` [K]: `dlnφ` on ln φ_
 [cm³ mol⁻¹] on the molar volume (× x_i): PS94 pure H2O and CO2, 0 for the other species. Above `PURE_PCAP` `dlnφ`
 is held at its value there and `dV` is 0.
 """
-function pure_shift(Pbar, T)
+pure_shift(Pbar, T) = (s = _pure_shift(Pbar, T); (dlnφ = s.dlnφ, dV = s.dV))
+
+# --- pure_shift, plus ZD09's pure-water ln φ at the P it used (above PURE_PCAP: the held P, not Pbar)
+function _pure_shift(Pbar, T)
     F  = float_type(Pbar, T)
     above = primal(Pbar) > PURE_PCAP
     Pc = above ? convert(F, PURE_PCAP) : convert(F, Pbar)
     w  = _pure_ref(SP.H2O, PS94_H2O, Pc, T)
     c  = _pure_ref(SP.CO2, PS94_CO2, Pc, T)
     pick(k) = SVector{N_SPECIES,F}(ntuple(i -> i == SP.H2O ? w[k] : i == SP.CO2 ? c[k] : zero(F), Val(N_SPECIES)))
-    return (dlnφ = pick(1), dV = above ? zero(SVector{N_SPECIES,F}) : pick(2))
+    return (dlnφ = pick(1), dV = above ? zero(SVector{N_SPECIES,F}) : pick(2), lnφ_H2O_zd09 = w[3], held = above)
 end

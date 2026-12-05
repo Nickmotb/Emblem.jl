@@ -60,6 +60,41 @@ end
            c[9] / c[10] * (exp(-c[10]ρ) - 1) + P / (ρ * RT) + log(RT) - 1
 end
 
+# --- Critical temperature of each EoS [K]: above it P(ρ) rises strictly (one root; checked numerically: H2O 647.193 K,
+#     CO2 304.143 K, to 4500 K and ρ = 0.4 mol cm⁻³)
+@inline _ps94_tc(C) = C === PS94_H2O ? 647.2 : C === PS94_CO2 ? 304.2 : Inf
+
+# --- Pressure [Pa] and its first two ρ-derivatives (the terms of _ps94_P, the same two exponentials)
+@inline function _ps94_P3(ρ, c, RT)
+    D  = c[2] + c[3]ρ + c[4]ρ^2 + c[5]ρ^3 + c[6]ρ^4
+    N  = c[3] + 2c[4]ρ + 3c[5]ρ^2 + 4c[6]ρ^3                        # dD/dρ
+    N1 = 2c[4] + 6c[5]ρ + 12c[6]ρ^2
+    N2 = 6c[5] + 24c[6]ρ
+    e7, e9 = exp(-c[8]ρ), exp(-c[10]ρ)
+    P  = (ρ + c[1]ρ^2 - ρ^2 * N / D^2 + c[7]ρ^2 * e7 + c[9]ρ^2 * e9) * RT
+    dP = (1 + 2c[1]ρ - (2ρ * N / D^2 + ρ^2 * N1 / D^2 - 2ρ^2 * N^2 / D^3) +
+          c[7] * e7 * (2ρ - c[8]ρ^2) + c[9] * e9 * (2ρ - c[10]ρ^2)) * RT
+    h2 = 2N / D^2 + 4ρ * N1 / D^2 - 8ρ * N^2 / D^3 + ρ^2 * N2 / D^2 - 6ρ^2 * N * N1 / D^3 + 6ρ^2 * N^3 / D^4
+    d2 = (2c[1] - h2 + c[7] * e7 * (2 - 4c[8]ρ + c[8]^2 * ρ^2) + c[9] * e9 * (2 - 4c[10]ρ + c[10]^2 * ρ^2)) * RT
+    return P, dP, d2
+end
+
+# --- The one root above the critical T: Halley from min(ideal-gas density, 0.1) (gas-like at low P, liquid-like at
+#     high P), safeguarded by the bracket (0, 10³) as _ps94_root; same tolerance. No convergence: NaN
+function _ps94_root1(c, RT, P::F) where {F}
+    tol = max(convert(F, 1e-12), 4eps(F))
+    ρ, lb, ub = min(P / RT, convert(F, 0.1)), zero(F), convert(F, 1e3)
+    for _ in 1:200
+        Pg, dP, d2 = _ps94_P3(ρ, c, RT)
+        r = Pg - P
+        abs(r) <= tol * P && return dP > 0 ? ρ : convert(F, NaN)
+        r > 0 ? (ub = ρ) : (lb = ρ)
+        ρn = ρ - 2r * dP / (2dP^2 - r * d2)
+        ρ  = (isfinite(ρn) && lb < ρn < ub) ? ρn : (lb + ub) / 2
+    end
+    return convert(F, NaN)
+end
+
 # --- Root density [mol cm⁻³] at P [Pa] from ρ0: Newton safeguarded by the bracket (0, 10³), where P(0) = 0 < P and
 #     P(10³) > P keep a root inside. Mechanically unstable root (dP/dρ ≤ 0) or no convergence: NaN
 function _ps94_root(c, RT, P::F, ρ0) where {F}
@@ -79,8 +114,9 @@ end
     ps94(C, Pbar, T) -> (lnφ, V)
 
 ln φ and molar volume V [cm³ mol⁻¹] of a pure fluid (Pitzer & Sterner 1994; `C` = `PS94_H2O` or `PS94_CO2`) at
-`Pbar` [bar] and `T` [K]. The stable root: of a gas-like and a dense start, the lower fugacity (two roots below
-the critical point). Root on plain values, then one Newton step in the working type (derivatives for Dual P, T).
+`Pbar` [bar] and `T` [K]. Above the critical temperature the one root (Halley); below it, of a gas-like and a dense
+start, the lower fugacity (two roots near saturation). Root on plain values, then one Newton step in the working type
+(derivatives for Dual P, T).
 """
 function ps94(C, Pbar, T)
     F  = float_type(Pbar, T)
@@ -88,12 +124,16 @@ function ps94(C, Pbar, T)
     cp = _ps94_coeffs(C, Tp)
     RTp = convert(typeof(Tp), 1e6R_GAS) * Tp                         # cm³ Pa mol⁻¹
     Pp = convert(typeof(Tp), 1e5) * primal(Pbar)                     # Pa
-    ρg = _ps94_root(cp, RTp, Pp, Pp / RTp)                           # gas-like start: ideal-gas density
-    ρl = _ps94_root(cp, RTp, Pp, convert(typeof(Pp), 0.1))           # dense start
-    ρ  = !isfinite(ρl) ? ρg : !isfinite(ρg) ? ρl :
-         _ps94_lnf(ρg, cp, RTp, Pp) <= _ps94_lnf(ρl, cp, RTp, Pp) ? ρg : ρl
+    if Tp > _ps94_tc(C)
+        ρ = _ps94_root1(cp, RTp, Pp)
+    else
+        ρg = _ps94_root(cp, RTp, Pp, Pp / RTp)                       # gas-like start: ideal-gas density
+        ρl = _ps94_root(cp, RTp, Pp, convert(typeof(Pp), 0.1))       # dense start
+        ρ  = !isfinite(ρl) ? ρg : !isfinite(ρg) ? ρl :
+             _ps94_lnf(ρg, cp, RTp, Pp) <= _ps94_lnf(ρl, cp, RTp, Pp) ? ρg : ρl
+    end
     # One Newton step in F: the value is unchanged at the root, the derivative part becomes the implicit one
-    c  = _ps94_coeffs(C, convert(F, T))
+    c  = F === typeof(Tp) ? cp : _ps94_coeffs(C, convert(F, T))
     RT = convert(F, 1e6R_GAS) * convert(F, T)
     P  = convert(F, 1e5) * convert(F, Pbar)
     Pg, dP = _ps94_P(convert(F, ρ), c, RT)

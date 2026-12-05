@@ -40,6 +40,35 @@ Emblem.refresh(rec::SolidRecord, ::Point, R, ::_FixedSource) = rec
         @test water_pt(3.0, 1500.0).Lslot[NAM_SLOT.cpxAl] == nam_laws(3.0, 1500.0).cpxAl
     end
 
+    @testset "NAM laws on demand (slot masks)" begin
+        # Each evaluated law bitwise equal to the full evaluation whatever the mask; the others 0
+        Ps = (0.005, 0.01, 0.5, 2.5, 3.0, 8.0, 10.0, 13.4, 14.0, 14.2, 17.0, 19.0, 21.0, 23.0, 25.0, 40.0, 60.01, 95.0, 128.0, 140.0)
+        Ts = (400.0, 800.0, 873.0, 973.15, 1073.0, 1173.15, 1300.0, 1373.15, 1500.0, 1700.0, 2000.0, 2400.0, 3000.0, 4200.0)
+        masks = (Emblem.NAM_ALL, (Emblem.nam_bit(k) for k in 1:N_NAM)..., Emblem.nam_bit(NAM_SLOT.opxAl),
+                 Emblem.nam_bit(NAM_SLOT.ak), UInt32(0x000a5a5a) & Emblem.NAM_ALL, UInt32(0))
+        nbad = 0
+        for P in Ps, T in Ts
+            full = nam_laws(P, T)
+            for m in masks
+                L = nam_laws(P, T, m)
+                for (k, s) in enumerate(Emblem.NAM_SLOTS)
+                    s in (:pv, :ppv) && continue
+                    v = getfield(L, s)
+                    pair = (s === :ak && Emblem.nam_has(m, NAM_SLOT.ri)) || (s === :ri && Emblem.nam_has(m, NAM_SLOT.ak))   # ak = ri / 21
+                    nbad += Emblem.nam_has(m, k) || pair ? !(v === getfield(full, s)) : !(v == 0 || s in (:mw, :cf, :crst))
+                end
+                Emblem.nam_has(m, NAM_SLOT.ppv) && (nbad += !(L.rAl === full.rAl && L.rNo === full.rNo))
+            end
+        end
+        @test nbad == 0
+        @test nam_laws(3.0, 1500.0) === nam_laws(3.0, 1500.0, Emblem.NAM_ALL)
+        @inferred nam_laws(3.0, 1500.0, UInt32(3)); @inferred water_pt(3.0, 1500.0, UInt32(3))
+        nam_laws(3.0, 1500.0, UInt32(3)); @test (@allocated nam_laws(3.0, 1500.0, UInt32(3))) == 0
+        # DHMS terms (K&O G*, μ_H2O) only with their bit: NaN without, so a stray read would show
+        @test all(isnan, water_pt(3.0, 1500.0, UInt32(3)).G) && isnan(water_pt(3.0, 1500.0, UInt32(3)).μ0)
+        @test water_pt(3.0, 1500.0, Emblem.NAM_DHMS).G === water_pt(3.0, 1500.0).G && !any(isnan, water_pt(3.0, 1500.0).G)
+    end
+
     # Synthetic record: Fe scan of a plain curve, olivine-opx assemblage, buffered records with some hydrous water
     W(; ol = 0.0, opx = 0.0, wa = 0.0, ri = 0.0) =
         SVector{N_NAM}(ntuple(k -> k == NAM_SLOT.ol ? ol : k == NAM_SLOT.opx ? opx : k == NAM_SLOT.wa ? wa :
@@ -77,6 +106,77 @@ Emblem.refresh(rec::SolidRecord, ::Point, R, ::_FixedSource) = rec
         on = water_curve(r, cs.Rsol, cs); off = water_curve(r, cs.Rsol, CurveSettings(dhms = false))
         @test exp(on.lC[end]) > exp(off.lC[end])
         @test length(on.la) > length(off.la)
+        # Laws on demand: the record's slots (and the K&O partners where a DHMS can form) give the same curves and caps
+        need = Emblem.laws_needed
+        @test need(rec(15.0, 1100.0), cs) & (Emblem.KO_PARTNER_MASK | Emblem.NAM_DHMS) == Emblem.KO_PARTNER_MASK | Emblem.NAM_DHMS   # DHMS range
+        @test need(rec(15.0, 2000.0), cs) == Emblem.nam_bit(NAM_SLOT.ol) | Emblem.nam_bit(NAM_SLOT.opx)        # too hot
+        @test need(rec(15.0, 1100.0), CurveSettings(dhms = false)) == Emblem.nam_bit(NAM_SLOT.ol) | Emblem.nam_bit(NAM_SLOT.opx)
+        wb = Emblem.WaterBuffers(length(cs.la)); nd = 0
+        for (P, T) in ((3.0, 1500.0), (5.5, 1500.0), (15.0, 1100.0), (15.0, 1800.0), (30.0, 2000.0)), c in (cs, CurveSettings(dhms = false)),
+            R in (-1.0, cs.Rsol, 0.1, 0.2)
+            r  = rec(P, T)
+            a  = Emblem.water_curve!(wb, r, R, c, water_pt(P, T)); la, lC = copy(a.la), copy(a.lC)
+            b  = Emblem.water_curve!(wb, r, R, c, water_pt(P, T, need(r, c)))
+            nd += !(la == b.la && all(lC .=== b.lC))
+            nd += Emblem.top_capacity(r, r.um[end], R, c, water_pt(P, T)) !== Emblem.top_capacity(r, r.um[end], R, c, water_pt(P, T, need(r, c, r.um[end])))
+        end
+        @test nd == 0
+    end
+
+    @testset "DHMS minimiser: pairs once, envelope gate, pair changes" begin
+        # Pair list = msh_min bitwise, any composition and G
+        ps = Emblem.MSHPairs(); nbad = 0
+        for s in (1.0, 1e-7), ol in range(0, 1, length = 21), _ in 1:20
+            NM, NS = s * (2ol / 140.7 + (1 - ol) / 100.4), s * (ol / 140.7 + (1 - ol) / 100.4)
+            G = ntuple(_ -> -1e6 * (1 + rand()), Val(17))
+            nbad += Emblem.msh_min(Emblem.msh_pairs!(ps, NM, NS, KO17), G) !== msh_min(NM, NS, G, KO17)
+        end
+        @test nbad == 0
+        # Curves (sb24 side only) against the plain path: the old bisection on msh_min, deep_capacity at every node
+        function ref_curve(r, wp, c)
+            key(l) = Emblem._dhms_key(Emblem._msh_pair(r, wp, exp(l), c))
+            la = copy(c.la)
+            for k in 1:length(c.la)-1
+                lo, hi = c.la[k], c.la[k+1]; klo = key(lo); key(hi) == klo && continue
+                for _ in 1:50; mid = (lo + hi) / 2; key(mid) == klo ? (lo = mid) : (hi = mid); end
+                b = (lo + hi) / 2
+                append!(la, filter(l -> c.la[k] < l < c.la[k+1], [b - c.dhms_ramp, b + c.dhms_ramp]))
+            end
+            sort!(la)
+            C = [deep_capacity(r, wp, exp(l), c) for l in la]
+            for k in length(C)-1:-1:1; C[k] = min(C[k], C[k+1]); end
+            return la, log.(max.(C, 1e-10))
+        end
+        wb = Emblem.WaterBuffers(length(cs.la)); nlen = 0; dl = 0.0; dc = 0.0; nbit = 0; nnb = 0; ngate = 0; nskip = 0; nbr = 0
+        for s in (1.0, 1e-7), ol in (0.0, 0.3, 0.55, 0.7, 0.9, 1.0), P in (8.0, 13.0, 18.0, 24.0, 32.0, 45.0, 55.0),
+            T in (700.0, 900.0, 1100.0, 1300.0, 1500.0, 1800.0)
+            d  = deep(s * ol, s * (1 - ol))
+            sr = SolidRecord(P, T, scan, Rs, [d, d, d, d], :ume, 0.0, copy(cs.la), um, cs.Rsol)
+            wp = water_pt(P, T)
+            w  = Emblem.water_curve!(wb, sr, cs.Rsol, cs, wp)
+            la, lC = ref_curve(d, wp, cs)
+            if length(la) != length(w.la)
+                nlen += 1; continue
+            end
+            dl = max(dl, maximum(abs.(la .- w.la))); dc = max(dc, maximum(abs.(lC .- w.lC)))
+            brk = length(la) > length(cs.la); nbr += brk
+            brk || (nnb += 1; nbit += la == w.la && lC == w.lC)          # no pair change: bitwise
+            # Gate: skipped only where no DHMS is stable anywhere on a fine activity grid
+            Emblem._dhms_range(d, wp, cs) || continue
+            Emblem._msh_lines!(Emblem.msh_pairs!(ps, d.nM, d.nS, KO17), wp, cs)
+            Emblem._dhms_absent(wb, ps, wp, cs.la) || continue
+            nskip += 1
+            ngate += any(l -> Emblem._has_dhms(Emblem._msh_pair(d, wp, exp(l), cs)...), range(cs.la[1], 0, length = 2001))
+        end
+        @test nlen == 0 && dl < 1e-10 && dc < 1e-10
+        @test nbit == nnb && nbr > 20 && nskip > 50 && ngate == 0
+        # One curve with pair changes: no allocations, inferred
+        sr = SolidRecord(15.0, 1100.0, scan, Rs, fill(deep(0.55, 0.45), 4), :ume, 0.0, copy(cs.la), um, cs.Rsol)
+        wp = water_pt(15.0, 1100.0)
+        @test length(Emblem.water_curve!(wb, sr, cs.Rsol, cs, wp).la) > length(cs.la)
+        alloc(b, x, R, c, w) = @allocated Emblem.water_curve!(b, x, R, c, w)            # barrier: no boxed test locals
+        @test alloc(wb, sr, cs.Rsol, cs, wp) == 0
+        @inferred Emblem.water_curve!(wb, sr, cs.Rsol, cs, wp)
     end
 
     @testset "Hydrous-phase water: temperature limit" begin

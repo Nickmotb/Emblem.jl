@@ -114,6 +114,26 @@ int main(int argc, char **argv) {
         cbad += !((isnan(a) && isnan(b)) || a == b || fabs(a - b) <= rtol * (fabs(a) + fabs(b)) + 1e-18);
     }
     for (int k = 0; k < nc; k++) cbad += status[k] != (int32_t)cst[k];
+
+    // IW of solved cells (no solve)
+    int32_t wsz[2];
+    CHECK(emblem_iw_layout(wsz));
+    if (wsz[0] != EMBLEM_NIWIN || wsz[1] != EMBLEM_NIWOUT) { fprintf(stderr, "IW layout mismatch\n"); return 1; }
+    long nwin, nwref, nwst;
+    double *win  = read_doubles(argv[3], "iw_in.bin", &nwin);
+    double *wref = read_doubles(argv[3], "iw_out.bin", &nwref);
+    double *wst  = read_doubles(argv[3], "iw_status.bin", &nwst);
+    int nw = (int)(nwin / EMBLEM_NIWIN);
+    double *wout = malloc(sizeof(double) * EMBLEM_NIWOUT * nw);
+    double t9 = now();
+    CHECK(emblem_iw_cells(nw, win, wout, status));
+    double t10 = now();
+    long wbad = 0;
+    for (long i = 0; i < (long)EMBLEM_NIWOUT * nw; i++) {
+        double a = wout[i], b = wref[i];
+        wbad += !((isnan(a) && isnan(b)) || a == b || fabs(a - b) <= rtol * (fabs(a) + fabs(b)) + 1e-18);
+    }
+    for (int k = 0; k < nw; k++) wbad += status[k] != (int32_t)wst[k];
     CHECK(emblem_finalize());
 
     printf("threads %d  device %d  precision %g  start %.2f s  init %.2f s  cells %d\n", nt, mode,
@@ -124,6 +144,8 @@ int main(int argc, char **argv) {
            t6 - t5, 1e6 * (t6 - t5) / n, ts[3], ts[4], ts[5], ts[6]);
     printf("capacities %.3f s (%.1f us/item, %d items)  mismatched values or statuses %ld\n",
            t8 - t7, 1e6 * (t8 - t7) / nc, nc, cbad);
+    printf("IW %.3f s (%.1f us/item, %d items)  mismatched values or statuses %ld\n",
+           t10 - t9, 1e6 * (t10 - t9) / nw, nw, wbad);
     emblem_stop();
-    return (bad == 0 && badst == 0 && cbad == 0) ? 0 : 1;
+    return (bad == 0 && badst == 0 && cbad == 0 && wbad == 0) ? 0 : 1;
 }

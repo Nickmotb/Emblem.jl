@@ -185,7 +185,7 @@ _record(_, p::Point, src::RecordSource)                    = record(p, src)
 _refresh(_, rec::SolidRecord, p::Point, R, src::RecordSource) = refresh(rec, p, R, src)
 _fe_curve(_, scan::FeScan)                                 = fe_curve(scan)
 _water_curve(_, _, rec::SolidRecord, R, cs::CurveSettings)  = water_curve(rec, R, cs)
-_water_pt(_, P, T)                                         = water_pt(P, T)
+_water_pt(_, P, T, _)                                      = water_pt(P, T)        # all laws
 
 # --- R-consistency passes after the first solve
 function _R_passes(ws, p::Point, src::RecordSource, s::Settings, dev::Device, cs, pc, rec, fe, R, wc, tm, o, low::Bool)
@@ -227,7 +227,8 @@ end
 function _csat_at_root(ws, p::Point, src::RecordSource, cs, rec, tm, r::Result)
     r.status == CONVERGED || return r
     Rs = solid_R(rec.scan, tm.iron_solid, r.logfO2)
-    return _with_csat(r, top_capacity(rec, _um_top(ws, rec, p, Rs, src), Rs, cs, _water_pt(ws, rec.P, rec.T)))
+    um = _um_top(ws, rec, p, Rs, src)
+    return _with_csat(r, top_capacity(rec, um, Rs, cs, _water_pt(ws, rec.P, rec.T, laws_needed(rec, cs, um))))
 end
 
 # --- Buffered record at a_H2O = 1 and Fe³⁺/ΣFe R (any record from rec where none is used: the deep-only range)

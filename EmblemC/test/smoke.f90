@@ -9,8 +9,9 @@ program smoke_f
   real(c_double) :: rtol, tm(EMB_NTIMING)
   real(c_double), allocatable :: inp(:,:), ref(:,:), rst(:), state(:,:), out(:,:)
   real(c_double), allocatable :: cin(:,:), cref(:,:), cst(:), cout(:,:)
-  integer(c_int), allocatable :: status(:), cstat(:)
-  integer :: bad, badst, cbad, u, nbytes, nc
+  real(c_double), allocatable :: win(:,:), wref(:,:), wst(:), wout(:,:)
+  integer(c_int), allocatable :: status(:), cstat(:), wstat(:)
+  integer :: bad, badst, cbad, wbad, u, nbytes, nc, nw
 
   call get_command_argument(1, tables); call get_command_argument(2, tag)
   call get_command_argument(3, refdir); call get_command_argument(4, arg)
@@ -71,9 +72,27 @@ program smoke_f
   do k = 1, nc
     if (cstat(k) /= nint(cst(k))) cbad = cbad + 1
   end do
+  ! IW of solved cells (no solve)
+  if (.not. emblem_iw_layout_ok()) stop 'IW layout mismatch'
+  open(newunit=u, file=trim(refdir)//'/iw_in.bin', access='stream', form='unformatted', status='old')
+  inquire(unit=u, size=nbytes)
+  nw = nbytes / (8 * EMB_NIWIN)
+  allocate(win(EMB_NIWIN, nw), wref(EMB_NIWOUT, nw), wst(nw), wout(EMB_NIWOUT, nw), wstat(nw))
+  read(u) win; close(u)
+  open(newunit=u, file=trim(refdir)//'/iw_out.bin', access='stream', form='unformatted', status='old')
+  read(u) wref; close(u)
+  open(newunit=u, file=trim(refdir)//'/iw_status.bin', access='stream', form='unformatted', status='old')
+  read(u) wst; close(u)
+  rc = emblem_iw_cells(int(nw, c_int), win, wout, wstat)
+  if (rc /= EMB_OK) stop 'emblem_iw_cells failed'
+  wbad = count(.not. (wout == wref .or. (wout /= wout .and. wref /= wref) .or. &
+                      abs(wout - wref) <= rtol * (abs(wout) + abs(wref)) + 1d-18))
+  do k = 1, nw
+    if (wstat(k) /= nint(wst(k))) wbad = wbad + 1
+  end do
   rc = emblem_finalize()
-  write(*, '(a,i0,a,i0,a,i0,a,i0,a,i0)') 'fortran: threads ', nt, '  cells ', n, '  mismatched values ', bad, &
-                                         '  statuses ', badst, '  capacity mismatches ', cbad
+  write(*, '(a,i0,a,i0,a,i0,a,i0,a,i0,a,i0)') 'fortran: threads ', nt, '  cells ', n, '  mismatched values ', bad, &
+                                         '  statuses ', badst, '  capacity mismatches ', cbad, '  IW mismatches ', wbad
   call emblem_stop()
-  if (bad /= 0 .or. badst /= 0 .or. cbad /= 0) error stop 1
+  if (bad /= 0 .or. badst /= 0 .or. cbad /= 0 .or. wbad /= 0) error stop 1
 end program smoke_f

@@ -67,6 +67,13 @@ function reference()
     end
     write(joinpath(WORK, "cap_in.bin"), xc); write(joinpath(WORK, "cap_out.bin"), oc)
     write(joinpath(WORK, "cap_status.bin"), Float64.(status))
+    # IW of the solved cells: P, T and the solves' logfO2 (unsolved cells NaN: invalid items)
+    xw = vcat(x[1:2, :], out[1:1, :]); ow = zeros(EmblemC.NIWOUT, N)
+    GC.@preserve xw ow status begin
+        EmblemC.emblem_iw_cells(Cint(N), pointer(xw), pointer(ow), pointer(status)) == OK || error("iw")
+    end
+    write(joinpath(WORK, "iw_in.bin"), xw); write(joinpath(WORK, "iw_out.bin"), ow)
+    write(joinpath(WORK, "iw_status.bin"), Float64.(status))
     EmblemC.emblem_finalize()
 end
 

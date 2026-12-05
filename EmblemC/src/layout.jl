@@ -20,7 +20,7 @@ const CORE_NAMES  = (:logfO2, :O_solid, :O_melt, :O_meltCO2, :O_carbonate, :O_fl
                      :C_graphite, :C_carbonate, :C_melt, :C_fluid,
                      :H_solid, :H_melt, :H_meltH2, :H_fluid,
                      :Csat_solid, :Csat_melt)
-const EXTRA_NAMES = (:FeR_solid, :FeR_melt, :metal_wt, :dFMQ, :dIW, :n_fluid,
+const EXTRA_NAMES = (:FeR_solid, :FeR_melt, :metal_wt, :dFMQ, :n_fluid,
                      :X_CH4, :X_H2O, :X_CO2, :X_H2, :X_CO, :X_O2, :X_C2H6, :V_fluid,
                      :aH2O, :fH2, :S_H2O_melt, :S_OH_melt,
                      :has_fluid, :graphite, :carbonate, :redox_regime, :carbon_regime, :out_of_grid,
@@ -43,6 +43,15 @@ const CAP_INPUT_NAMES  = (:P,        # pressure [GPa]
 const CAP_OUTPUT_NAMES = (:Csat_solid, :Csat_melt)
 const NCIN   = length(CAP_INPUT_NAMES)
 const NCOUT  = length(CAP_OUTPUT_NAMES)
+
+# --- Iron-wüstite buffer of solved cells (emblem_iw_cells), per item: the SLB IW buffer at (P, T) and log10 fO2 relative
+#     to it (a solve's ΔIW from its output; not part of the solve's rows)
+const IW_INPUT_NAMES  = (:P,        # pressure [GPa]
+                         :T,        # temperature [K]
+                         :logfO2)   # log10 fO2 of the cell (a solve's logfO2 output)
+const IW_OUTPUT_NAMES = (:IW, :dIW)
+const NIWIN  = length(IW_INPUT_NAMES)
+const NIWOUT = length(IW_OUTPUT_NAMES)
 
 const NIN    = length(INPUT_NAMES)
 const NOUT   = length(OUTPUT_NAMES)

@@ -48,25 +48,25 @@ end
 same(a, b) = all(isequal(getfield(a, k), getfield(b, k)) for k in fieldnames(typeof(a)))
 
 # --- The GPU bulk path on the host, serially: host stage, the kernel's code per slot (_slot_solve) in precision T,
-#     CPU re-solves; fix: one Fix or one per point; returns (out, batch)
+#     the finish (CPU re-solves, the solubility at the root); fix: one Fix or one per point; returns (out, batch)
 function host_bulk(pts, src, s, ::Type{T}; state = nothing, fix = Emblem.Fix()) where {T}
     sp, n = src.ts.spec, length(pts)
-    nodes = Emblem.csat_nodes(sp); sT = Emblem._to(T, s)
+    sT = Emblem._to(T, s)
     hb  = Emblem.GPUBatch(T, Float64, sT, sp, n, Emblem._fix_type(T, fix)); ws = Emblem.workspace(src)
     errs = Emblem._BulkErrors()
     out = Vector{typeof(Emblem.Result{Float64}(s))}(undef, n)
-    foreach(k -> Emblem._stage_slot!(hb, k, ws, k, out, state, pts, src, s, errs, nodes, fix), 1:n)
-    Rax, RC = T.(sp.R), T.(nodes)
+    foreach(k -> Emblem._stage_slot!(hb, k, ws, k, out, state, pts, src, s, errs, fix), 1:n)
+    Rax = T.(sp.R)
     for k in 1:n
         hb.ok[k] || continue
-        hb.res[k], hb.inn[k] = Emblem._slot_solve(k, hb.pts, hb.pcs, sT, hb.seedr, hb.seedi, hb.W, hb.Fv, hb.M, hb.wfl,
-                                                  hb.qfm, hb.emog, hb.LA, hb.LC, hb.nw, Rax, RC, hb.CT, hb.fix)
+        hb.res[k], hb.inn[k], hb.Rs[k] = Emblem._slot_solve(k, hb.pts, hb.pcs, sT, hb.seedr, hb.seedi, hb.W, hb.Fv, hb.M,
+                                                            hb.wfl, hb.qfm, hb.emog, hb.LA, hb.LC, hb.nw, Rax, hb.fix)
     end
     for k in 1:n
         hb.ok[k] || continue
         Emblem._cpu_redo(hb.res[k].status) ?
             Emblem._bulk_point!(out, state, ws, pts, k, src, s, Emblem.CPUDevice(), errs, fix) :
-            Emblem._write_slot!(out, state, hb, k, s.extras)
+            Emblem._write_slot!(out, state, hb, k, s.extras, src.ts)
     end
     return out, hb
 end

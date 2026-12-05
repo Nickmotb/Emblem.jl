@@ -111,6 +111,48 @@ function solve_points(pts::AbstractVector{<:Point}, src::RecordSource, s::Settin
     return solve_points!(out, pts, src, s, dev; kw...)
 end
 
+# IW of solved points (no solve)
+# ======================================================================================================
+
+delta_IW(p::Point, r::Result) = delta_IW(p.P, p.T, r.logfO2)
+
+"""
+    delta_IW!(out, pts, res; ntasks = Threads.nthreads()) -> out
+    delta_IW(pts, res; ntasks = Threads.nthreads()) -> Vector{(IW, dIW)}
+
+ΔIW of a bulk solve from its points and results (`solve_points`), one `delta_IW(P, T, logfO2)` per point, on
+`ntasks` tasks for large batches. A point with non-finite P, T or a non-positive T gives NaN.
+"""
+function delta_IW!(out::AbstractVector, pts::AbstractVector{<:Point}, res::AbstractVector{<:Result};
+                   ntasks::Integer = Threads.nthreads())
+    Base.require_one_based_indexing(out, pts, res)
+    n = length(pts)
+    (length(res) == n && length(out) == n) ||
+        throw(DimensionMismatch("$n points, $(length(res)) results, $(length(out)) outputs"))
+    f = (_, i) -> @inbounds(out[i] = _iw_item(pts[i], res[i]))
+    if ntasks > 1 && n > 64
+        _threaded!(f, n, Base.OneTo(Int(ntasks)))
+    else
+        for i in 1:n; f(nothing, i); end
+    end
+    return out
+end
+
+function delta_IW(pts::AbstractVector{<:Point}, res::AbstractVector{<:Result}; ntasks::Integer = Threads.nthreads())
+    F = float(promote_type(_pfloat(eltype(pts)), _rfloat(eltype(res))))
+    return delta_IW!(Vector{@NamedTuple{IW::F, dIW::F}}(undef, length(pts)), pts, res; ntasks)
+end
+
+_rfloat(::Type{<:Result{F}}) where {F} = F
+
+@inline function _iw_item(p::Point, r::Result)
+    F = float(promote_type(typeof(p.P), typeof(r.logfO2)))
+    ok = isfinite(p.P) & isfinite(p.T) & (p.P >= 0) & (p.T > 0)
+    ok || return (IW = convert(F, NaN), dIW = convert(F, NaN))
+    q = delta_IW(p, r)
+    return (IW = convert(F, q.IW), dIW = convert(F, q.dIW))
+end
+
 # --- GPU bulk: host checks, then the launcher of the KernelAbstractions extension
 function _gpu_points!(out, pts, src::RecordSource, s::Settings, dev::GPUDevice, state, ntasks, batch, fix = Fix())
     dev.backend === nothing && throw(ArgumentError("GPU bulk solves need a backend: GPUDevice(MetalBackend()), " *
