@@ -39,7 +39,8 @@ using Emblem: point_terms, point_constants, InnerTrial, solve_inner, solve_fO2, 
                    -5.402370131275955, -5.171510501126524, -4.940495738953202, -4.7092859761887285, -4.477831194957404,
                    -4.246068700520263, -4.013919996768663, -3.781286942654586, -3.548047053673618, -3.3841502037431384,
                    0.9139419916400657, 0.9140335515625554, 0.9143695866300847, 2.0938595593416216, 2.0938595593416216]))
-        for c in cases
+        ba, bb = Tuple{Int,Float64}[], Tuple{Int,Float64}[]                  # failing (case, trial): CPU, GPU profile
+        for (j, c) in enumerate(cases)
             p  = Point(P = c.P, T = c.T, phi = 0.0, Oex = 0.0, C = c.C, H = c.H, solid = table_solid(c.x), melt = basalt)
             pc = point_constants(1e4 * p.P, p.T)
             tm = point_terms(p, pc, s, fe, SolidWaterCurve(c.la, c.lC))
@@ -47,10 +48,12 @@ using Emblem: point_terms, point_constants, InnerTrial, solve_inner, solve_fO2, 
                 tr = InnerTrial(p, pc, s, tm, f)
                 a  = solve_inner(tr, tm, s)
                 b  = solve_inner(tr, tm, s, GPUDevice())
-                @test a.converged && !a.fallback
-                @test b.converged || b.deferred  # lean profile: solved or handed back
+                a.converged && !a.fallback || push!(ba, (j, f))
+                b.converged || b.deferred || push!(bb, (j, f))  # lean profile: solved or handed back
             end
         end
+        @test ba == Tuple{Int,Float64}[]
+        @test bb == Tuple{Int,Float64}[]
     end
 
     # Beyond every capacity, and below the all-metal floor: state at the bound, Oex not held

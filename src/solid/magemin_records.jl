@@ -63,6 +63,10 @@ end
 # Records
 # ======================================================================================================
 
+# --- Exotic slices per table set (crust, KREEP, TTG, ...): at most this many, the fractions as a fixed-size tuple
+const MAX_EXOTIC = 4
+const NOEXO = ntuple(_ -> 0.0, MAX_EXOTIC)
+
 """
     NAMRecord
 
@@ -132,4 +136,16 @@ struct SolidRecord
     la::Vector{Float64}             # ln a_H2O of the buffered runs (empty if not needed)
     um::Vector{NAMRecord}           # one per activity node (aligned with la)
     um_R::Float64                   # Fe³⁺/ΣFe of the buffered runs [-]
+    # Exotic slices (table sets with slices): the solid's fractions in them, and the hand-over weight of the mixture
+    y::NTuple{MAX_EXOTIC,Float64}   # fraction of the solid in each slice of the set (set order; 0: none) [-]
+    wd::Float64                     # sb24 weight of the mixture at P (NaN: from db alone, as without slices) [-]
 end
+SolidRecord(P, T, scan, deepR, deep, db, p, la, um, um_R) =
+    SolidRecord(P, T, scan, deepR, deep, db, p, la, um, um_R, NOEXO, NaN)
+
+# --- A record with other buffered records (Fe³⁺/ΣFe R), its position kept
+_with_um(rec::SolidRecord, um, R) =
+    SolidRecord(rec.P, rec.T, rec.scan, rec.deepR, rec.deep, rec.db, rec.p, rec.la, um, R, rec.y, rec.wd)
+
+# --- Whether the record holds exotic material
+@inline has_exotic(rec::SolidRecord) = !isnan(rec.wd)

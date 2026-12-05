@@ -8,6 +8,7 @@ using EmblemC: NIN, NOUT, NSTATE, SETTINGS, OK, FRAME_ABS, FRAME_DFMQ, FRAME_DIW
                emblem_device_info, emblem_finalize, emblem_settings
 
 const GEN = joinpath(pkgdir(Emblem), "gen")
+include(joinpath(pkgdir(Emblem), "test", "scripts", "exotic_fixture.jl"))   # synthetic exotic slices
 const IUS = findfirst(==(:solve_us), EmblemC.EXTRA_NAMES)
 
 # --- n cells over the upper mantle and transition zone, with melt and volatiles in part of them
@@ -17,7 +18,7 @@ function cells(n; seed = 1)
     x = zeros(NIN, n)
     for k in 1:n
         P = 0.5 + 20rnd(); T = 1200 + 600rnd()
-        x[:, k] .= (P, T, rnd() < 0.3 ? 0.1rnd() : 0.0, 2e-4rnd() - 5e-5, 1e-3rnd(), 2e-3rnd(), rnd(), 1.0)
+        x[1:8, k] .= (P, T, rnd() < 0.3 ? 0.1rnd() : 0.0, 2e-4rnd() - 5e-5, 1e-3rnd(), 2e-3rnd(), rnd(), 1.0)
     end
     return x
 end
@@ -37,17 +38,20 @@ core(r) = (getfield(r, i) for i in 3:2+length(EmblemC.CORE_NAMES))
 
     @testset "Cold solve = solve_point" begin
         @test emblem_solve_cells(Cint(n), pointer(x), pointer(st), Cint(1), pointer(out), pointer(status)) == OK
-        nconv = 0
+        nconv = 0; bad = Dict(c => Int[] for c in (:status, :core, :extras, :us, :oex))
         for k in 1:n
             ref = _solve_point(ws, point(x, k), src, SETTINGS, CPUDevice()).result
-            @test status[k] == Cint(ref.status)
-            @test isequal(collect(core(ref)), out[1:length(EmblemC.CORE_NAMES), k])
+            status[k] == Cint(ref.status) || push!(bad[:status], k)
+            isequal(collect(core(ref)), out[1:length(EmblemC.CORE_NAMES), k]) || push!(bad[:core], k)
             ex = [v for (j, v) in enumerate(ref.extras) if j != IUS]   # wall time aside: run-dependent
-            @test isequal(ex, [out[length(EmblemC.CORE_NAMES)+j, k] for j in eachindex(ref.extras) if j != IUS])
-            @test isfinite(out[EmblemC.OUT_US, k]) && out[EmblemC.OUT_US, k] > 0
-            @test out[end, k] == x[4, k]
+            isequal(ex, [out[length(EmblemC.CORE_NAMES)+j, k] for j in eachindex(ref.extras) if j != IUS]) ||
+                push!(bad[:extras], k)
+            isfinite(out[EmblemC.OUT_US, k]) && out[EmblemC.OUT_US, k] > 0 || push!(bad[:us], k)
+            out[end, k] == x[4, k] || push!(bad[:oex], k)
             nconv += ref.status == CONVERGED
         end
+        @test bad[:status] == bad[:core] == bad[:extras] == Int[]
+        @test bad[:us] == bad[:oex] == Int[]
         @test nconv >= 0.9n
         t = zeros(EmblemC.NTIMING); @test emblem_last_timing(pointer(t)) == OK
         @test t[5] == n && t[4] == 0 && t[9] == 0                     # all cold (blank states), none handed back
@@ -57,12 +61,14 @@ core(r) = (getfield(r, i) for i in 3:2+length(EmblemC.CORE_NAMES))
         x2 = copy(x); x2[2, :] .+= 10.0; x2[6, :] .*= 1.05               # next step: warmer, a little wetter
         prev = [unsafe_load(Ptr{EmblemC.STATE_T}(pointer(st, (k - 1) * NSTATE + 1))) for k in 1:n]
         @test emblem_solve_cells(Cint(n), pointer(x2), pointer(st), Cint(1), pointer(out), pointer(status)) == OK
+        bad = Int[]
         for k in 1:n
             prev[k].result.status == CONVERGED || continue
             ref = _solve_point(ws, point(x2, k), src, SETTINGS, CPUDevice(), prev[k]).result
             ref.status == CONVERGED || continue                       # the library retried it cold
-            @test isequal(collect(core(ref)), out[1:length(EmblemC.CORE_NAMES), k])
+            isequal(collect(core(ref)), out[1:length(EmblemC.CORE_NAMES), k]) || push!(bad, k)
         end
+        @test bad == Int[]
         t = zeros(EmblemC.NTIMING); emblem_last_timing(pointer(t))
         @test t[4] >= 0.9n && t[4] + t[5] - t[6] == n                 # seeded + cold − retries = cells
     end
@@ -88,10 +94,10 @@ core(r) = (getfield(r, i) for i in 3:2+length(EmblemC.CORE_NAMES))
             fo .= [frame == FRAME_ABS ? -8.0 : 2.0 for _ in 1:m]
             @test emblem_solve_cells_at_fO2(Cint(m), pointer(xs), pointer(fo), frame, pointer(sf), Cint(0),
                                             pointer(of), pointer(stf)) == OK
-            for k in 1:m
+            @test filter(1:m) do k
                 ref = _solve_at_fO2(ws, point(xs, k), src, SETTINGS, _with_fO2(Fix(), fo[k] + shift(k)), CPUDevice())
-                @test isequal(ref.result.logfO2, of[1, k]) && isequal(Float64(ref.Oex), of[end, k])
-            end
+                !(isequal(ref.result.logfO2, of[1, k]) && isequal(Float64(ref.Oex), of[end, k]))
+            end == Int[]
         end
         fo .= 0.0                                                     # ΔFMQ = 0
         @test emblem_solve_cells_at_fO2(Cint(m), pointer(xs), pointer(fo), FRAME_DFMQ, pointer(sf), Cint(1),
@@ -210,15 +216,135 @@ core(r) = (getfield(r, i) for i in 3:2+length(EmblemC.CORE_NAMES))
         m = 60; xm = x[:, 1:m]; sm = zeros(NSTATE, m); om = zeros(NOUT, m); stm = zeros(Cint, m)
         emblem_reset_state(Cint(m), pointer(sm))
         @test emblem_solve_cells(Cint(m), pointer(xm), pointer(sm), Cint(1), pointer(om), pointer(stm)) == OK
-        nd = 0
+        nd = 0; bad = Int[]
         for k in 1:m
             ref = _solve_point(ws, point(xm, k), src, s, CPUDevice()).result
-            @test isequal(collect(core(ref)), om[1:length(EmblemC.CORE_NAMES), k])
+            isequal(collect(core(ref)), om[1:length(EmblemC.CORE_NAMES), k]) || push!(bad, k)
             nd += !isequal(ref.logfO2, _solve_point(ws, point(xm, k), src, SETTINGS, CPUDevice()).result.logfO2)
         end
+        @test bad == Int[]
         @test nd > 0                                                  # cells above 10 GPa see the lower fluid_Pmax
         @test emblem_finalize() == OK
         @test emblem_settings(pointer(v(NaN, NaN, NaN))) == OK && EmblemC.NEXT[] == SETTINGS
+    end
+
+    @testset "Exotic slices by name: setup, strides, solves and capacities = Julia" begin
+        nmbuf(v...) = join(rpad.(v, EmblemC.EXO_NLEN))
+        sz = zeros(Cint, 7); sc2 = zeros(Cint, 2)
+        # Setup: before init only, at most NEXO names, no blanks or repeats; the layout follows it
+        @test emblem_init(Base.unsafe_convert(Cstring, GEN), Base.unsafe_convert(Cstring, "coarse"), Cint(1), Cint(64)) == OK
+        b = nmbuf("crustx"); @test EmblemC.emblem_exotic_setup(Cint(1), pointer(b)) == EmblemC.ERR_ARGUMENT   # after init
+        @test emblem_layout(pointer(sz)) == OK && sz[1] == NIN                                               # K = 0
+        emblem_finalize()
+        for (k, v) in ((5, nmbuf("a", "b", "c", "d", "e")), (2, nmbuf("a", "a")), (1, nmbuf("")), (-1, nmbuf("a")))
+            @test EmblemC.emblem_exotic_setup(Cint(k), pointer(v)) == EmblemC.ERR_ARGUMENT
+        end
+        @test EmblemC.emblem_exotic_setup(Cint(1), Ptr{UInt8}(C_NULL)) == EmblemC.ERR_ARGUMENT
+        nul = vcat(Vector{UInt8}("crustx"), zeros(UInt8, EmblemC.EXO_NLEN - 6))                         # NUL-padded
+        @test EmblemC.emblem_exotic_setup(Cint(1), pointer(nul)) == OK && EmblemC.NEXT_EXO[] == ["crustx"]
+        @test emblem_layout(pointer(sz)) == OK && sz[1] == NIN + 2
+        @test emblem_init(Base.unsafe_convert(Cstring, GEN), Base.unsafe_convert(Cstring, "coarse"), Cint(1), Cint(64)) ==
+              EmblemC.ERR_EXOTIC                                                     # the plain set has no slices
+        # The synthetic set (slices crustx, kreepx), named in the reverse order: rows follow the names
+        dir = mktempdir(); cp(joinpath(GEN, "coarse"), joinpath(dir, "coarse"))
+        fake_slice!(joinpath(dir, "coarse"), "crustx", FAN_T, 2, :ume)
+        fake_slice!(joinpath(dir, "coarse"), "kreepx", KREEP_T, 3, :mbe)
+        b = nmbuf("kreepx", "crustx")
+        @test EmblemC.emblem_exotic_setup(Cint(2), pointer(b)) == OK
+        @test emblem_init(Base.unsafe_convert(Cstring, dir), Base.unsafe_convert(Cstring, "coarse"), Cint(1), Cint(64)) == OK
+        ex = EmblemC.CTX[].ex
+        @test ex.K == 2 && ex.slot == (2, 1, 0, 0) && ex.nin == NIN + 4 && ex.ncin == EmblemC.NCIN + 4
+        @test emblem_layout(pointer(sz)) == OK && sz[1] == NIN + 4
+        @test EmblemC.emblem_cap_layout(pointer(sc2)) == OK && sc2[1] == EmblemC.NCIN + 4
+        esrc = EmblemC.CTX[].src; ews = workspace(esrc); lsrc = TableSource("coarse"; dir = GEN)
+        m  = 120; K = 2; xe = zeros(NIN + 2K, m); xe[1:NIN, :] .= cells(m; seed = 7)
+        ys = [(0.0, 0.0), (0.3, 0.0), (0.2, 0.25), (0.0, 1.0), (1.0, 0.0), (0.05, 0.05)]   # (kreepx, crustx)
+        for k in 1:m
+            y = ys[mod1(k, length(ys))]
+            xe[NIN+1:NIN+2, k] .= y; xe[NIN+3, k] = y[2] / 2                  # melt: some crustx
+        end
+        se = zeros(NSTATE, m); oe = zeros(NOUT, m); ste = zeros(Cint, m)
+        emblem_reset_state(Cint(m), pointer(se))
+        @test emblem_solve_cells(Cint(m), pointer(xe), pointer(se), Cint(1), pointer(oe), pointer(ste)) == OK
+        same = 0; conv = 0; badl = Int[]
+        for k in 1:m
+            ysol = (crustx = xe[NIN+2, k], kreepx = xe[NIN+1, k]); ymel = (crustx = xe[NIN+4, k], kreepx = xe[NIN+3, k])
+            pe = Point(P = xe[1, k], T = xe[2, k], phi = xe[3, k], Oex = xe[4, k], C = xe[5, k], H = xe[6, k],
+                       solid = table_solid(xe[7, k], ysol, esrc), melt = table_solid(xe[8, k], ymel, esrc))
+            r  = _solve_point(ews, pe, esrc, SETTINGS, CPUDevice()).result
+            conv += r.status == CONVERGED
+            same += Cint(r.status) == ste[k] && isequal(collect(core(r)), oe[1:EmblemC.NCORE, k])
+            if all(iszero, xe[NIN+1:end, k])                                   # no exotic material: the plain set
+                rl = _solve_point(workspace(lsrc), point(xe, k), lsrc, SETTINGS, CPUDevice()).result
+                isequal(collect(core(rl)), oe[1:EmblemC.NCORE, k]) || push!(badl, k)
+            end
+        end
+        @test same == m && conv > 0.9m && badl == Int[]
+        # Single-cell call, same stride
+        s1 = zeros(NSTATE); o1 = zeros(NOUT); t1 = zeros(Cint, 1); emblem_reset_state(Cint(1), pointer(s1))
+        @test emblem_solve_cell(pointer(xe, (3 - 1) * (NIN + 2K) + 1), pointer(s1), Cint(0), pointer(o1), pointer(t1)) == OK
+        @test t1[1] == ste[3] && isequal(o1[1:EmblemC.NCORE], oe[1:EmblemC.NCORE, 3])
+        # Capacities: stride NCIN + 2K, rows by name order = water_capacity(...; y_solid, y_melt), bitwise
+        xc = zeros(EmblemC.NCIN + 2K, m)
+        for k in 1:m
+            xc[1:5, k] .= (xe[1, k], xe[2, k], xe[7, k], xe[8, k], 0.02)
+            xc[6:9, k] .= xe[NIN+1:NIN+4, k]
+        end
+        oc = zeros(EmblemC.NCOUT, m); scc = zeros(Cint, m)
+        @test EmblemC.emblem_capacity_cells(Cint(m), pointer(xc), pointer(oc), pointer(scc)) == OK
+        @test all(1:m) do k
+            w = water_capacity(xc[1, k], xc[2, k], xc[3, k], xc[4, k], 0.02, esrc;
+                               y_solid = (crustx = xc[7, k], kreepx = xc[6, k]), y_melt = (crustx = xc[9, k], kreepx = xc[8, k]))
+            scc[k] == Cint(CONVERGED) && oc[1, k] === w.solid && oc[2, k] === w.melt
+        end
+        # Invalid exotic fractions: a sum over 1, negative, NaN (solid or melt)
+        xb = repeat(xe[:, 1:1], 1, 4)
+        xb[NIN+1:NIN+2, 1] .= (0.7, 0.5); xb[NIN+3, 2] = -0.1; xb[NIN+2, 3] = NaN; xb[NIN+3:NIN+4, 4] .= (0.6, 0.6)
+        sb = zeros(NSTATE, 4); ob = zeros(NOUT, 4); stb = zeros(Cint, 4); emblem_reset_state(Cint(4), pointer(sb))
+        @test emblem_solve_cells(Cint(4), pointer(xb), pointer(sb), Cint(0), pointer(ob), pointer(stb)) == OK
+        @test all(==(Cint(INVALID_INPUT)), stb) && all(isnan, ob)
+        emblem_finalize()
+        # Only the slices named are loaded: one of two, none (the line alone, bitwise the plain set), an unknown name
+        b1 = nmbuf("kreepx")
+        @test EmblemC.emblem_exotic_setup(Cint(1), pointer(b1)) == OK
+        @test emblem_init(Base.unsafe_convert(Cstring, dir), Base.unsafe_convert(Cstring, "coarse"), Cint(1), Cint(64)) == OK
+        @test exotic_names(EmblemC.CTX[].src) == ["kreepx"] && EmblemC.CTX[].ex.slot == (1, 0, 0, 0)
+        emblem_finalize()
+        @test EmblemC.emblem_exotic_setup(Cint(0), Ptr{UInt8}(C_NULL)) == OK && EmblemC.NEXT_EXO[] == String[]
+        @test emblem_init(Base.unsafe_convert(Cstring, dir), Base.unsafe_convert(Cstring, "coarse"), Cint(1), Cint(64)) == OK
+        @test exotic_names(EmblemC.CTX[].src) == String[]
+        m0 = 40; x0 = cells(m0; seed = 11); s0 = zeros(NSTATE, m0); o0 = zeros(NOUT, m0); t0 = zeros(Cint, m0)
+        emblem_reset_state(Cint(m0), pointer(s0))
+        @test emblem_solve_cells(Cint(m0), pointer(x0), pointer(s0), Cint(1), pointer(o0), pointer(t0)) == OK
+        @test filter(k -> !isequal(collect(core(_solve_point(workspace(lsrc), point(x0, k), lsrc, SETTINGS, CPUDevice()).result)),
+                                   o0[1:EmblemC.NCORE, k]), 1:m0) == Int[]
+        emblem_finalize()
+        bn = nmbuf("nope")
+        @test EmblemC.emblem_exotic_setup(Cint(1), pointer(bn)) == OK
+        @test emblem_init(Base.unsafe_convert(Cstring, dir), Base.unsafe_convert(Cstring, "coarse"), Cint(1), Cint(64)) ==
+              EmblemC.ERR_EXOTIC
+        @test EmblemC.emblem_exotic_setup(Cint(0), Ptr{UInt8}(C_NULL)) == OK && EmblemC.NEXT_EXO[] == String[]
+        # Edge slices: init reads them with the named slices; rows = the Julia solves with edges, not the vertex-only ones
+        fake_edges!(joinpath(dir, "coarse"), "crustx", (0.3, 0.7)); fake_edges!(joinpath(dir, "coarse"), "kreepx", (0.5,))
+        @test EmblemC.emblem_exotic_setup(Cint(2), pointer(b)) == OK
+        @test emblem_init(Base.unsafe_convert(Cstring, dir), Base.unsafe_convert(Cstring, "coarse"), Cint(1), Cint(64)) == OK
+        @test length(EmblemC.CTX[].src.ts.nodes) == 2 + 6
+        gsrc = TableSource("coarse"; dir); vsrc = TableSource("coarse"; dir, edges = false)
+        emblem_reset_state(Cint(m), pointer(se))
+        @test emblem_solve_cells(Cint(m), pointer(xe), pointer(se), Cint(1), pointer(oe), pointer(ste)) == OK
+        same = 0; diff = 0
+        for k in 1:m
+            ysol = (crustx = xe[NIN+2, k], kreepx = xe[NIN+1, k]); ymel = (crustx = xe[NIN+4, k], kreepx = xe[NIN+3, k])
+            pe = Point(P = xe[1, k], T = xe[2, k], phi = xe[3, k], Oex = xe[4, k], C = xe[5, k], H = xe[6, k],
+                       solid = table_solid(xe[7, k], ysol, gsrc), melt = table_solid(xe[8, k], ymel, gsrc))
+            r = _solve_point(workspace(gsrc), pe, gsrc, SETTINGS, CPUDevice()).result
+            same += Cint(r.status) == ste[k] && isequal(collect(core(r)), oe[1:EmblemC.NCORE, k])
+            rv = _solve_point(workspace(vsrc), pe, vsrc, SETTINGS, CPUDevice()).result
+            diff += !isequal(collect(core(rv)), oe[1:EmblemC.NCORE, k])
+        end
+        @test same == m && diff > 0
+        emblem_finalize()
+        @test EmblemC.emblem_exotic_setup(Cint(0), Ptr{UInt8}(C_NULL)) == OK
     end
 end
 

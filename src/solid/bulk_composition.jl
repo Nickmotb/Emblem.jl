@@ -118,14 +118,34 @@ const HARZBURGITE = SVector(0.4347, 0.4597, 0.0835, 0.0090, 0.0100, 0.0001, 0.00
 const BASALT      = SVector(0.5097, 0.0988, 0.0718, 0.1268, 0.1698, 0.0225, 0.0007)
 const H2O_EXCESS  = (80.0, 800.0)                     # water excess of the ume/mbe runs [wt% units], harz and basalt
 
+# --- Exotic slice presets (generate_tables(exotic = (:crust, :fan)), add_slices(tag, :crust)): wt% in the OX order
+#     (SiO2, MgO, FeO, CaO, Al2O3, Na2O, Cr2O3; normalised on use), FeO total; TiO2, K2O, MnO and P2O5 dropped.
+#     Database :mbe (metabasite: mafic to intermediate rocks; ume is calibrated on ultramafic bulks).
+#     crust: bulk continental crust, Rudnick & Gao (2014, Treatise on Geochemistry 2nd ed., 4.1), Cr 135 ppm as Cr2O3
+#     fan:   lunar ferroan anorthosite, "mafic FA" average of Warren (1990, Am. Mineral. 75, 46-58, Table 4)
+#     kreep: high-K KREEP, Warren (1989, LPI Tech. Rpt. 89-03, 149-153, Table 1 "This work"; elements in mg/g as oxides:
+#            Si 235, Mg 50, Fe 80, Ca 70, Al 80, Na 7, Cr 1.2)
+#     ttg:   Archaean TTG, "All sodic (TTG s.l.)" average (N = 1439) of Moyen & Martin (2012, Lithos 148, 312-336,
+#            Table 2), Cr 40.36 ppm as Cr2O3
+const EXOTIC_PRESETS = (crust = (comp = (60.6, 4.66, 6.71, 6.41, 15.9, 3.07, 0.0197),        db = :mbe),
+                        fan   = (comp = (43.7, 4.15, 4.48, 17.4, 30.2, 0.27, 0.075),         db = :mbe),
+                        kreep = (comp = (50.27, 8.291, 10.29, 9.794, 15.12, 0.944, 0.175),   db = :mbe),
+                        ttg   = (comp = (69.15, 1.16, 2.73, 3.14, 15.53, 4.84, 0.0059),      db = :mbe))
+
 """
     basalt_fraction(c::Composition, (H, B) = (HARZBURGITE, BASALT)) -> (p, residual)
 
 Least-squares position `p` ∈ [0, 1] of `c` on the line from `H` (p = 0) to `B` (p = 1) and the norm of what is left
-off it. Default: Earth's harzburgite-basalt line; a table set's line is `line_endmembers(cs)`.
+off it. Default: Earth's harzburgite-basalt line; a table set's line is `line_endmembers(cs)`. A degenerate line
+(`H == B`: an exotic slice's one composition) gives `p = 0`.
 """
-function basalt_fraction(c::Composition, (H, B) = (HARZBURGITE, BASALT))
+basalt_fraction(c::Composition, HB = (HARZBURGITE, BASALT)) = basalt_fraction(SVector{N_OXIDES,Float64}(c.w), HB)
+
+# --- Same for a normalised mass vector w
+function basalt_fraction(w::SVector{N_OXIDES,Float64}, (H, B) = (HARZBURGITE, BASALT))
     d = B - H
-    p = clamp(sum((SVector{N_OXIDES,Float64}(c.w) - H) .* d) / sum(abs2, d), 0.0, 1.0)
-    return p, sqrt(sum(abs2, SVector{N_OXIDES,Float64}(c.w) - (H + p * d)))
+    dd = sum(abs2, d)
+    dd > 0 || return 0.0, sqrt(sum(abs2, w - H))
+    p = clamp(sum((w - H) .* d) / dd, 0.0, 1.0)
+    return p, sqrt(sum(abs2, w - (H + p * d)))
 end

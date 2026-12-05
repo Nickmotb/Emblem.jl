@@ -19,6 +19,8 @@ extern "C" {
 #define EMBLEM_NCOUT             2
 #define EMBLEM_NIWIN             3
 #define EMBLEM_NIWOUT            2
+#define EMBLEM_NEXO              4
+#define EMBLEM_EXO_NLEN          16
 #define EMBLEM_FRAME_ABS         0
 #define EMBLEM_FRAME_DFMQ        1
 #define EMBLEM_FRAME_DIW         2
@@ -31,6 +33,7 @@ extern "C" {
 #define EMBLEM_ERR_ARGUMENT      3
 #define EMBLEM_ERR_NO_GPU        4
 #define EMBLEM_ERR_INTERNAL      5
+#define EMBLEM_ERR_EXOTIC        6
 #define EMBLEM_CELL_ERROR        255
 #define EMBLEM_REASON_REQUESTED  0
 #define EMBLEM_REASON_NO_GPU_LIB 1
@@ -57,8 +60,8 @@ extern "C" {
 #define EMBLEM_IN_Oex            3  /* --- Settings the caller may set (emblem_settings, before emblem_init); NaN keeps EMBLEM's default */
 #define EMBLEM_IN_C              4  /* carbon [-] */
 #define EMBLEM_IN_H              5  /* hydrogen as H2O [-] */
-#define EMBLEM_IN_x_solid        6  /* basalt fraction of the solid [-], 0..1 */
-#define EMBLEM_IN_x_melt         7  /* basalt fraction of the melt [-], 0..1 */
+#define EMBLEM_IN_x_solid        6  /* basalt fraction of the solid's line part [-], 0..1 */
+#define EMBLEM_IN_x_melt         7  /* basalt fraction of the melt's line part [-], 0..1 */
 
 /* OUT rows */
 #define EMBLEM_OUT_logfO2         0
@@ -137,8 +140,8 @@ extern "C" {
 /* CIN rows */
 #define EMBLEM_CIN_P              0  /* pressure [GPa] */
 #define EMBLEM_CIN_T              1  /* temperature [K] */
-#define EMBLEM_CIN_x_solid        2  /* basalt fraction of the solid [-], 0..1 */
-#define EMBLEM_CIN_x_melt         3  /* basalt fraction of the melt [-], 0..1 */
+#define EMBLEM_CIN_x_solid        2  /* basalt fraction of the solid's line part [-], 0..1 */
+#define EMBLEM_CIN_x_melt         3  /* basalt fraction of the melt's line part [-], 0..1 */
 #define EMBLEM_CIN_FeR            4  /* Fe³⁺/ΣFe of the solid [-], -2..1 (below 0: Fe metal) */
 
 /* COUT rows */
@@ -175,6 +178,11 @@ int32_t emblem_capacity_cells(int32_t n, const double *in, double *out, int32_t 
    no tables needed (callable before emblem_init) */
 int32_t emblem_iw_layout(int32_t *sizes);
 int32_t emblem_iw_cells(int32_t n, const double *in, double *out, int32_t *status);
+/* Exotic slices (crust, KREEP, ...) the caller uses, before emblem_init: k names (0..NEXO), names[k*EXO_NLEN],
+   EXO_NLEN characters each, blank- or NUL-padded. Each cell's input then has NIN + 2k rows: the base rows, the
+   solid's fractions in the k slices, the melt's (in this order); capacities NCIN + 2k. emblem_init returns
+   EMBLEM_ERR_EXOTIC if a name is not a slice of the loaded table set */
+int32_t emblem_exotic_setup(int32_t k, const char *names);
 int32_t emblem_last_timing(double *t);
 int32_t emblem_device_info(double *info);
 int32_t emblem_finalize(void);

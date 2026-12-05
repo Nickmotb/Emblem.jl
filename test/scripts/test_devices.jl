@@ -23,14 +23,18 @@ using Emblem: solve_fO2, resolve_deferred, solve_inner, oxygen_demand, point_ter
     end
 
     @testset "Same answer on both profiles" begin
+        bst, bab, bf = (NTuple{5,Float64}[] for _ in 1:3)                    # failing (P, phi, C, H, df)
         for P in (1.0, 8.0), phi in (0.0, 0.05), (C, H) in ((1e-3, 2e-2), (5e-3, 1e-3)), df in (-4.0, 0.0, 2.0)
             p, pc, tm, f = plant(; P = P, phi = phi, C = C, H = H, f_rel = df)
             a = solve_fO2(p, pc, s, tm, CPUDevice())
             b = solve_fO2(p, pc, s, tm, GPUDevice())
-            @test a.result.status == b.result.status == CONVERGED
-            @test isapprox(a.result.logfO2, b.result.logfO2; atol = 1e-8)     # φ closed to phi_tol by different paths
-            @test isapprox(b.result.logfO2, f; atol = 1e-6)
+            a.result.status == b.result.status == CONVERGED || push!(bst, (P, phi, C, H, df))
+            isapprox(a.result.logfO2, b.result.logfO2; atol = 1e-8) || push!(bab, (P, phi, C, H, df))
+            isapprox(b.result.logfO2, f; atol = 1e-6) || push!(bf, (P, phi, C, H, df))
         end
+        @test bst == NTuple{5,Float64}[]
+        @test bab == NTuple{5,Float64}[]                                      # φ closed to phi_tol by different paths
+        @test bf == NTuple{5,Float64}[]
         p, pc, tm, _ = plant(; f_rel = -1.0)
         @test solve_fO2(p, pc, s, tm) === solve_fO2(p, pc, s, tm, CPUDevice())    # default device: CPU
     end

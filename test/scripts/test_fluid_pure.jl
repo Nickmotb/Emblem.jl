@@ -11,20 +11,26 @@ using Emblem: ps94, PS94_H2O, PS94_CO2, fh2o_ps94, pure_shift, PURE_PCAP, point_
 
     @testset "PS94 against IAPWS-95 and Span-Wagner" begin
         # (P [bar], T [K], ln φ reference): vapour and liquid below the critical point, supercritical
+        bw, bc = NTuple{2,Float64}[], NTuple{2,Float64}[]                    # failing (P, T): H2O, CO2
         for (P, T, l) in ((1.0, 500.0, -0.0041), (20.0, 500.0, -0.0879), (50.0, 500.0, -0.7459), (1e3, 500.0, -3.2678),
                           (10.0, 873.0, -0.0046), (100.0, 873.0, -0.0470), (1e3, 1073.0, -0.1630), (1e4, 1273.0, 0.6095))
-            @test ps94(PS94_H2O, P, T).lnφ ≈ l atol = 0.05
+            isapprox(ps94(PS94_H2O, P, T).lnφ, l; atol = 0.05) || push!(bw, (P, T))
         end
         for (P, T, l) in ((1.0, 1000.0, 0.0002), (1e3, 1000.0, 0.2604), (5e3, 1100.0, 1.5673))
-            @test ps94(PS94_CO2, P, T).lnφ ≈ l atol = 0.02
+            isapprox(ps94(PS94_CO2, P, T).lnφ, l; atol = 0.02) || push!(bc, (P, T))
         end
+        @test bw == NTuple{2,Float64}[]
+        @test bc == NTuple{2,Float64}[]
     end
 
     @testset "Ideal gas at 1 bar (gas root found at low pressure)" begin
+        bw, bc = Float64[], Float64[]                                         # failing T: H2O, CO2
         for T in (500.0, 873.0, 1273.0, 1673.0, 2000.0)
-            @test fh2o_ps94(1e-4, T) ≈ 1e-4 rtol = 1e-2                       # f_H2O [GPa] at 1 bar
-            @test abs(ps94(PS94_CO2, 1.0, T).lnφ) < 1e-2
+            isapprox(fh2o_ps94(1e-4, T), 1e-4; rtol = 1e-2) || push!(bw, T)  # f_H2O [GPa] at 1 bar
+            abs(ps94(PS94_CO2, 1.0, T).lnφ) < 1e-2 || push!(bc, T)
         end
+        @test bw == Float64[]
+        @test bc == Float64[]
         # Below the critical point: the stable root changes at saturation (~26 bar at 500 K), f continuous across it
         lf(P) = ps94(PS94_H2O, P, 500.0).lnφ + log(P)
         @test abs(lf(27.0) - lf(26.0)) < 0.05
@@ -60,15 +66,22 @@ using Emblem: ps94, PS94_H2O, PS94_CO2, fh2o_ps94, pure_shift, PURE_PCAP, point_
 
     @testset "Hybrid: ZD09 mixing on the PS94 pure species" begin
         pure(i) = SVector{N_SPECIES,Float64}(ntuple(j -> j == i ? 1.0 : 0.0, N_SPECIES))
+        bl, bV = Tuple{Float64,Float64,Int}[], Tuple{Float64,Float64,Int}[]  # failing (P, T, species)
+        bz, br = NTuple{2,Float64}[], NTuple{2,Float64}[]                    # failing (P, T)
         for (P, T) in ((1.0, 1473.15), (5e3, 1273.15), (3e4, 1073.15), (1e5, 1673.15))
             d = pure_shift(P, T)
             for (i, C) in ((SP.H2O, PS94_H2O), (SP.CO2, PS94_CO2))
-                @test zd09(pure(i), P, T).lnφ[i] + d.dlnφ[i] ≈ ps94(C, P, T).lnφ atol = 1e-10
-                @test zd09(pure(i), P, T).V + d.dV[i] ≈ ps94(C, P, T).V rtol = 1e-10
+                isapprox(zd09(pure(i), P, T).lnφ[i] + d.dlnφ[i], ps94(C, P, T).lnφ; atol = 1e-10) ||
+                    push!(bl, (P, T, i))
+                isapprox(zd09(pure(i), P, T).V + d.dV[i], ps94(C, P, T).V; rtol = 1e-10) || push!(bV, (P, T, i))
             end
-            @test all(iszero, d.dlnφ[[SP.CH4, SP.H2, SP.CO, SP.O2, SP.C2H6]])
-            @test point_constants(P, T).lnphi_H2O ≈ ps94(PS94_H2O, P, T).lnφ atol = 1e-10   # water activity reference
+            all(iszero, d.dlnφ[[SP.CH4, SP.H2, SP.CO, SP.O2, SP.C2H6]]) || push!(bz, (P, T))
+            isapprox(point_constants(P, T).lnphi_H2O, ps94(PS94_H2O, P, T).lnφ; atol = 1e-10) || push!(br, (P, T))
         end
+        @test bl == Tuple{Float64,Float64,Int}[]
+        @test bV == Tuple{Float64,Float64,Int}[]
+        @test bz == NTuple{2,Float64}[]                                       # no shift on the other species
+        @test br == NTuple{2,Float64}[]                                       # water activity reference
         # One pure-water ZD09 solve up to PURE_PCAP: point_constants = the reference taken on its own, bitwise
         for (P, T) in ((1.0, 900.0), (5e3, 1273.15), (PURE_PCAP, 1673.15), (2PURE_PCAP, 1673.15), (1e6, 3000.0))
             @test point_constants(P, T).lnphi_H2O === Emblem.lnphi_H2O_pure(P, T) + pure_shift(P, T).dlnφ[SP.H2O]

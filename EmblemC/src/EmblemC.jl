@@ -7,7 +7,8 @@ module EmblemC
 using Emblem
 using Emblem: Point, Settings, TableSource, Workspace, PointState, Result, Fix, CPUDevice, CONVERGED, INVALID_INPUT,
               select_outputs, workspace, table_solid, checked_point, settings, logfO2_FMQ, logfO2_IW, GPA_TO_BAR,
-              _solve_point, _solve_at_fO2, _with_fO2, _record, _fe_curve, _water_capacity, _threaded!
+              _solve_point, _solve_at_fO2, _with_fO2, _record, _fe_curve, _water_capacity, _threaded!,
+              MAX_EXOTIC
 
 include("layout.jl")
 
@@ -27,8 +28,28 @@ const OUT_US   = NCORE + findfirst(==(:solve_us), EXTRA_NAMES)   # output row of
 @assert isbitstype(STATE_T)
 @assert fieldnames(RES_T)[3:2+NCORE] == CORE_NAMES
 
+# --- The caller's exotic slices (emblem_exotic_setup) against the loaded set: how many it names, the caller's slot of each
+#     loaded set slice (init loads only the named ones), and the row strides that follow (base rows + 2K)
+struct ExoMap
+    K::Int
+    slot::NTuple{NEXO,Int}
+    nin::Int                                  # cell input stride: NIN + 2K
+    ncin::Int                                 # capacity input stride: NCIN + 2K
+end
+const NOEXOMAP = ExoMap(0, ntuple(_ -> 0, Val(NEXO)), NIN, NCIN)
+
+# --- The map of the caller's names on the set src; nothing if a name is not one of its slices
+function _exomap(names::Vector{String}, src::TableSource)
+    set = src.ts.spec.exotic
+    all(in(set), names) || return nothing
+    K = length(names)
+    return ExoMap(K, ntuple(i -> i <= length(set) ? something(findfirst(==(set[i]), names), 0) : 0, Val(NEXO)),
+                  NIN + 2K, NCIN + 2K)
+end
+
 mutable struct Context
     src::TableSource
+    ex::ExoMap                                # the caller's exotic slices (strides of the input rows)
     settings::SET_T                           # SETTINGS with the caller's values (emblem_settings)
     ws::Vector{Workspace}                     # one per thread
     device::Cint
@@ -45,6 +66,7 @@ end
 const CTX   = Ref{Context}()
 const READY = Ref(false)
 const NEXT  = Ref(SETTINGS)                   # settings the next emblem_init takes
+const NEXT_EXO = Ref(String[])                # exotic slices the next emblem_init maps (emblem_exotic_setup)
 _ready() = READY[]
 _null(ps::Ptr...) = any(p -> p == C_NULL, ps)
 
@@ -56,14 +78,35 @@ const GPU_HOOK = Ref{Any}(nothing)
 # Cells
 # ======================================================================================================
 
-@inline _in(inp::Ptr{Float64}, k, j) = unsafe_load(inp, (k - 1) * NIN + j)
+@inline _in(inp::Ptr{Float64}, k, j, n = NIN) = unsafe_load(inp, (k - 1) * n + j)
 @inline _statep(state::Ptr{Float64}, k) = Ptr{STATE_T}(state + (k - 1) * NSTATE * sizeof(Float64))
 
-# --- Cell k as a Point (basalt fractions -> compositions on the table set's line, cs); false if rejected
-@inline function _point(inp::Ptr{Float64}, k, cs)
-    P, T, phi, Oex, C, H, xs, xm = ntuple(j -> _in(inp, k, j), Val(NIN))
-    okx = isfinite(xs) & isfinite(xm) & (0 <= xs <= 1) & (0 <= xm <= 1)
-    ok, p = checked_point(P, T, phi, Oex, C, H, table_solid(okx ? xs : 0.0, cs), table_solid(okx ? xm : 1.0, cs))
+# --- Exotic fractions of item k (stride n) in the set's slice order: the caller's row base + its slot, 0 for set slices
+#     it does not name (−0.0 read as 0.0)
+@inline _exo_rows(inp::Ptr{Float64}, k, n, base, ex::ExoMap) =
+    ntuple(i -> (j = ex.slot[i]; j > 0 ? unsafe_load(inp, (k - 1) * n + base + j) + 0.0 : 0.0), Val(NEXO))
+
+# --- Whether a slice named for the set `tag` in dir is not among the set's slices
+function _exo_missing(dir, tag, names)
+    h = joinpath(dir, tag)
+    isfile(joinpath(h, "set.toml")) || return false
+    have = try Emblem._read_header(h)[1].exotic catch; return false end
+    return any(n -> !(n in have), names)
+end
+
+# --- Exotic fractions of a phase: finite, ≥ 0, Σ ≤ 1
+@inline _exo_ok(y) = all(map(v -> isfinite(v) & (v >= 0), y)) & (sum(y) <= 1 + 1e-12)
+
+# --- Cell k as a Point (line basalt fractions, then the caller's exotic fractions -> compositions in the table set);
+#     false if rejected
+@inline function _point(inp::Ptr{Float64}, k, src::TableSource, ex::ExoMap)
+    n  = ex.nin
+    P, T, phi, Oex, C, H, xs, xm = ntuple(j -> _in(inp, k, j, n), Val(NIN))
+    ys = _exo_rows(inp, k, n, NIN, ex); ym = _exo_rows(inp, k, n, NIN + ex.K, ex)
+    okx = isfinite(xs) & isfinite(xm) & (0 <= xs <= 1) & (0 <= xm <= 1) & _exo_ok(ys) & _exo_ok(ym)
+    cs = settings(src)
+    ok, p = checked_point(P, T, phi, Oex, C, H, okx ? table_solid(xs, ys, src) : table_solid(0.0, cs),
+                          okx ? table_solid(xm, ym, src) : table_solid(1.0, cs))
     return ok & okx, p
 end
 
@@ -95,9 +138,9 @@ end
 
 # --- Closed solve of cell k, seeded from its state when that converged (one cold retry if the seeded solve fails).
 #     Returns (seeded, cold, retry, iterations)
-@inline function _closed!(ws, src, s::SET_T, inp, state, seeded::Bool, out, status, k)
+@inline function _closed!(ws, src, ex::ExoMap, s::SET_T, inp, state, seeded::Bool, out, status, k)
     t0 = time_ns()
-    ok, p = _point(inp, k, settings(src))
+    ok, p = _point(inp, k, src, ex)
     if !ok
         _nan!(out, k); unsafe_store!(status, Cint(INVALID_INPUT), k)
         return (0, 0, 0, 0)
@@ -116,9 +159,10 @@ end
 end
 
 # --- Imposed-fO2 solve of cell k (frame: absolute, ΔFMQ, ΔIW); the implied Oex goes to the last output
-@inline function _at_fO2!(ws, src, s::SET_T, inp, f::Ptr{Float64}, frame::Cint, state, seeded::Bool, out, status, k)
+@inline function _at_fO2!(ws, src, ex::ExoMap, s::SET_T, inp, f::Ptr{Float64}, frame::Cint, state, seeded::Bool, out,
+                          status, k)
     t0 = time_ns()
-    ok, p = _point(inp, k, settings(src))
+    ok, p = _point(inp, k, src, ex)
     fk = unsafe_load(f, k)
     if !ok || !isfinite(fk)
         _nan!(out, k); unsafe_store!(status, Cint(INVALID_INPUT), k)
@@ -169,7 +213,7 @@ end
 # Capacities (no solve)
 # ======================================================================================================
 
-@inline _cin(inp::Ptr{Float64}, k, j) = unsafe_load(inp, (k - 1) * NCIN + j)
+@inline _cin(inp::Ptr{Float64}, k, j, n = NCIN) = unsafe_load(inp, (k - 1) * n + j)
 
 @inline function _cap_store!(out::Ptr{Float64}, status::Ptr{Cint}, k, a, b, st::Cint)
     unsafe_store!(out, a, (k - 1) * NCOUT + 1); unsafe_store!(out, b, (k - 1) * NCOUT + 2)
@@ -179,12 +223,16 @@ end
 
 # --- Item k of a capacity call: caps at a_H2O = 1 into out(NCOUT, k), status CONVERGED; NaN rows with
 #     INVALID_INPUT (P, T, basalt fractions or FeR out of range) or CELL_ERROR (a throw)
-@inline function _capacity!(ws, src, inp::Ptr{Float64}, out::Ptr{Float64}, status::Ptr{Cint}, k)
+@inline function _capacity!(ws, src, ex::ExoMap, inp::Ptr{Float64}, out::Ptr{Float64}, status::Ptr{Cint}, k)
     try
-        P, T, xs, xm, R = ntuple(j -> _cin(inp, k, j), Val(NCIN))
+        n = ex.ncin
+        P, T, xs, xm, R = ntuple(j -> _cin(inp, k, j, n), Val(NCIN))
+        ys = _exo_rows(inp, k, n, NCIN, ex); ym = _exo_rows(inp, k, n, NCIN + ex.K, ex)
         cs  = settings(src)
-        okx = isfinite(xs) & isfinite(xm) & (0 <= xs <= 1) & (0 <= xm <= 1) & isfinite(R) & (-2 <= R <= 1)
-        ok, p = checked_point(P, T, 0.0, 0.0, 0.0, 0.0, table_solid(okx ? xs : 0.0, cs), table_solid(okx ? xm : 1.0, cs))
+        okx = isfinite(xs) & isfinite(xm) & (0 <= xs <= 1) & (0 <= xm <= 1) & isfinite(R) & (-2 <= R <= 1) &
+              _exo_ok(ys) & _exo_ok(ym)
+        ok, p = checked_point(P, T, 0.0, 0.0, 0.0, 0.0, okx ? table_solid(xs, ys, src) : table_solid(0.0, cs),
+                              okx ? table_solid(xm, ym, src) : table_solid(1.0, cs))
         if ok & okx
             c = _water_capacity(ws, p, R, src)
             _cap_store!(out, status, k, c.solid, c.melt, Cint(CONVERGED))
@@ -252,13 +300,16 @@ Base.@ccallable function emblem_init(dir::Cstring, tag::Cstring, device_mode::Ci
     try
         (dir == C_NULL || tag == C_NULL) && return ERR_ARGUMENT
         device_mode in (DEVICE_AUTO, DEVICE_CPU, DEVICE_GPU) || return ERR_ARGUMENT
+        d, t, names = unsafe_string(dir), unsafe_string(tag), NEXT_EXO[]
         src = try
-            TableSource(unsafe_string(tag); dir = unsafe_string(dir))
+            TableSource(t; dir = d, exotic = names)                 # only the slices named (none: the line alone)
         catch
-            return ERR_INIT
+            return _exo_missing(d, t, names) ? ERR_EXOTIC : ERR_INIT
         end
+        ex  = _exomap(names, src)
+        ex === nothing && return ERR_EXOTIC
         nt  = Threads.nthreads()
-        ctx = Context(src, NEXT[], [workspace(src) for _ in 1:nt], DEVICE_CPU, REASON_REQUESTED, Inf, NaN, NaN, NaN,
+        ctx = Context(src, ex, NEXT[], [workspace(src) for _ in 1:nt], DEVICE_CPU, REASON_REQUESTED, Inf, NaN, NaN, NaN,
                       64.0, zeros(NTIMING), fill((0.0, 0.0, 0.0, 0.0, 0.0), nt))
         if device_mode != DEVICE_CPU
             if GPU_HOOK[] === nothing
@@ -291,10 +342,13 @@ Base.@ccallable function emblem_settings(values::Ptr{Float64})::Cint
     end
 end
 
-# --- Layout sizes: [NIN, NOUT, NSTATE, NEXTRA, NTIMING, NDEVICE, NSET]
+# --- Layout sizes: [NIN + 2K, NOUT, NSTATE, NEXTRA, NTIMING, NDEVICE, NSET], K the exotic slices named (of the context,
+#     or set up for the next emblem_init)
+_nexo() = _ready() ? CTX[].ex.K : length(NEXT_EXO[])
+
 Base.@ccallable function emblem_layout(sizes::Ptr{Cint})::Cint
     sizes == C_NULL && return ERR_ARGUMENT
-    for (j, v) in enumerate((NIN, NOUT, NSTATE, NEXTRA, NTIMING, NDEVICE, NSET))
+    for (j, v) in enumerate((NIN + 2_nexo(), NOUT, NSTATE, NEXTRA, NTIMING, NDEVICE, NSET))
         unsafe_store!(sizes, Cint(v), j)
     end
     return OK
@@ -323,7 +377,8 @@ Base.@ccallable function emblem_solve_cells(n::Cint, inp::Ptr{Float64}, state::P
     _null(inp, state, out, status) && return ERR_ARGUMENT
     try
         ctx = CTX[]; src = ctx.src; s = ctx.settings; sd = seeded != 0
-        cell = (ws, k) -> _closed!(ws, src, s, inp, state, sd, out, status, k)
+        ex = ctx.ex
+        cell = (ws, k) -> _closed!(ws, src, ex, s, inp, state, sd, out, status, k)
         if ctx.device != DEVICE_CPU && n >= ctx.n_star
             return gpu_solve!(GPU_HOOK[], ctx, Int(n), inp, state, sd, out, status)
         end
@@ -342,14 +397,14 @@ Base.@ccallable function emblem_capacity_cells(n::Cint, inp::Ptr{Float64}, out::
     n == 0 && return OK
     _null(inp, out, status) && return ERR_ARGUMENT
     try
-        ctx = CTX[]; src = ctx.src
+        ctx = CTX[]; src = ctx.src; ex = ctx.ex
         if n <= CHUNK || length(ctx.ws) == 1
             ws = ctx.ws[1]
             for k in 1:Int(n)
-                _capacity!(ws, src, inp, out, status, k)
+                _capacity!(ws, src, ex, inp, out, status, k)
             end
         else
-            _threaded!((ws, k) -> _capacity!(ws, src, inp, out, status, k), Int(n), ctx.ws)
+            _threaded!((ws, k) -> _capacity!(ws, src, ex, inp, out, status, k), Int(n), ctx.ws)
         end
         return OK
     catch
@@ -357,10 +412,29 @@ Base.@ccallable function emblem_capacity_cells(n::Cint, inp::Ptr{Float64}, out::
     end
 end
 
-# --- Capacity layout sizes: [NCIN, NCOUT]
+# --- Exotic slices the caller uses, for the next emblem_init (before it, as emblem_settings): k names (0..NEXO) in
+#     names(k * EXO_NLEN), EXO_NLEN characters each, blank- or NUL-padded, in the order of the caller's exotic rows.
+#     emblem_init maps them on the loaded set's slices (ERR_EXOTIC if one is not there). k = 0: none (the default)
+Base.@ccallable function emblem_exotic_setup(k::Cint, names::Ptr{UInt8})::Cint
+    (_ready() || !(0 <= k <= NEXO) || (k > 0 && names == C_NULL)) && return ERR_ARGUMENT
+    try
+        v = String[]
+        for j in 1:Int(k)
+            b = UInt8[unsafe_load(names, (j - 1) * EXO_NLEN + c) for c in 1:EXO_NLEN]
+            push!(v, strip(String(map(c -> c == 0x00 ? UInt8(' ') : c, b))))
+        end
+        (all(!isempty, v) && allunique(v)) || return ERR_ARGUMENT
+        NEXT_EXO[] = v
+        return OK
+    catch
+        return ERR_INTERNAL
+    end
+end
+
+# --- Capacity layout sizes: [NCIN + 2K, NCOUT]
 Base.@ccallable function emblem_cap_layout(sizes::Ptr{Cint})::Cint
     sizes == C_NULL && return ERR_ARGUMENT
-    unsafe_store!(sizes, Cint(NCIN), 1); unsafe_store!(sizes, Cint(NCOUT), 2)
+    unsafe_store!(sizes, Cint(NCIN + 2_nexo()), 1); unsafe_store!(sizes, Cint(NCOUT), 2)
     return OK
 end
 
@@ -400,7 +474,7 @@ Base.@ccallable function emblem_solve_cell(inp::Ptr{Float64}, state::Ptr{Float64
     try
         ctx = CTX[]
         try
-            _closed!(ctx.ws[1], ctx.src, ctx.settings, inp, state, seeded != 0, out, status, 1)
+            _closed!(ctx.ws[1], ctx.src, ctx.ex, ctx.settings, inp, state, seeded != 0, out, status, 1)
         catch
             _nan!(out, 1); unsafe_store!(status, CELL_ERROR, 1)
         end
@@ -420,7 +494,8 @@ Base.@ccallable function emblem_solve_cells_at_fO2(n::Cint, inp::Ptr{Float64}, f
     _null(inp, fO2, state, out, status) && return ERR_ARGUMENT
     try
         ctx = CTX[]; src = ctx.src; s = ctx.settings; sd = seeded != 0
-        cell = (ws, k) -> _at_fO2!(ws, src, s, inp, fO2, frame, state, sd, out, status, k)
+        ex = ctx.ex
+        cell = (ws, k) -> _at_fO2!(ws, src, ex, s, inp, fO2, frame, state, sd, out, status, k)
         _bulk!(cell, ctx, Int(n), out, status)
         return OK
     catch

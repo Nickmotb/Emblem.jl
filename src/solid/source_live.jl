@@ -39,9 +39,14 @@ Upper-mantle database for the solid `c` (`:ume` or `:mbe`) and its basalt fracti
 function um_database(c::Composition, cs::CurveSettings)
     p, res = basalt_fraction(c, line_endmembers(cs))
     res > 0.05 && Base.invokelatest(_warn_off_line, res)   # barrier: logging is not type-stable (Julia ≥ 1.13)
-    db =cs.um_db === :auto ? (p >= cs.pmbe ? :mbe : :ume) : cs.um_db
+    return _um_db(p, cs), p
+end
+
+# --- Upper-mantle database at basalt fraction p of the line of cs
+function _um_db(p, cs::CurveSettings)
+    db = cs.um_db === :auto ? (p >= cs.pmbe ? :mbe : :ume) : cs.um_db
     db in (:ume, :mbe) || throw(ArgumentError("um_db must be :auto, :ume or :mbe, got :$(cs.um_db)"))
-    return db, p
+    return db
 end
 
 @noinline _warn_off_line(res) =

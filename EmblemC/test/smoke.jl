@@ -8,6 +8,7 @@
 # (else gfortran).
 using EmblemC, Emblem
 using EmblemC: NIN, NOUT, NSTATE, OK, DEVICE_CPU, DEVICE_GPU
+include(joinpath(pkgdir(Emblem), "test", "scripts", "exotic_fixture.jl"))   # synthetic exotic slices
 
 opt(name, default) = (i = findlast(a -> startswith(a, "--$name="), ARGS);
                       i === nothing ? default : String(split(ARGS[i], "="; limit = 2)[2]))
@@ -38,7 +39,7 @@ function cells(n; seed = 7)
     rnd() = (r = (1103515245r + 12345) % 2^31; r / 2^31)
     x = zeros(NIN, n)
     for k in 1:n
-        x[:, k] .= (0.5 + 20rnd(), 1200 + 600rnd(), rnd() < 0.3 ? 0.1rnd() : 0.0, 2e-4rnd() - 5e-5, 1e-3rnd(),
+        x[1:8, k] .= (0.5 + 20rnd(), 1200 + 600rnd(), rnd() < 0.3 ? 0.1rnd() : 0.0, 2e-4rnd() - 5e-5, 1e-3rnd(),
                     2e-3rnd(), rnd(), 1.0)
     end
     x[1, 1:3] .= -1.0                                         # invalid cells
@@ -75,6 +76,37 @@ function reference()
     write(joinpath(WORK, "iw_in.bin"), xw); write(joinpath(WORK, "iw_out.bin"), ow)
     write(joinpath(WORK, "iw_status.bin"), Float64.(status))
     EmblemC.emblem_finalize()
+    exotic_reference()
+end
+
+# --- Exotic slices by name: a copy of :coarse with two synthetic slices (set order crustx, kreepx), named by the callers
+#     in the reverse order (kreepx, crustx: the map is exercised); cells with solid and melt fractions in both
+const EXO_NAMES = ("kreepx", "crustx")
+function exotic_reference()
+    exo = joinpath(WORK, "exo_gen"); rm(exo; recursive = true, force = true); mkpath(exo)
+    cp(joinpath(GEN, "coarse"), joinpath(exo, "coarse"))
+    fake_slice!(joinpath(exo, "coarse"), "crustx", FAN_T, 2, :ume)
+    fake_slice!(joinpath(exo, "coarse"), "kreepx", KREEP_T, 3, :mbe)
+    write(joinpath(WORK, "exo_dir.txt"), exo)
+    nm = join(rpad.(EXO_NAMES, EmblemC.EXO_NLEN)); K = length(EXO_NAMES)
+    GC.@preserve nm EmblemC.emblem_exotic_setup(Cint(K), pointer(nm)) == OK || error("exotic setup")
+    GC.@preserve exo EmblemC.emblem_init(Base.unsafe_convert(Cstring, exo), Base.unsafe_convert(Cstring, "coarse"),
+                                         MODE, Cint(PREC)) == OK || error("init with exotic slices")
+    m = 2000; xe = zeros(NIN + 2K, m); xe[1:NIN, :] .= cells(m; seed = 11)
+    for k in 1:m                                              # kreepx, crustx: solid rows NIN+1:NIN+2, melt NIN+3:NIN+4
+        t = (k % 5) / 5
+        xe[NIN+1:NIN+4, k] .= (0.3t, 0.6t, 0.2t, 0.0)
+    end
+    se = zeros(NSTATE, m); oe = zeros(NOUT, m); ste = zeros(Cint, m)
+    GC.@preserve xe se oe ste begin
+        EmblemC.emblem_reset_state(Cint(m), pointer(se))
+        EmblemC.emblem_solve_cells(Cint(m), pointer(xe), pointer(se), Cint(1), pointer(oe), pointer(ste)) == OK ||
+            error("exotic solve")
+    end
+    write(joinpath(WORK, "exo_in.bin"), xe); write(joinpath(WORK, "exo_out.bin"), oe)
+    write(joinpath(WORK, "exo_status.bin"), Float64.(ste))
+    EmblemC.emblem_finalize()
+    EmblemC.emblem_exotic_setup(Cint(0), Ptr{UInt8}(C_NULL)) == OK || error("exotic reset")
 end
 
 # --- Compilers and link flags (Unix: lib/ + rpath; Windows: the DLLs in bin/, found through PATH at run time)

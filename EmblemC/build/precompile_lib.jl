@@ -18,7 +18,7 @@ function cells(n)
     rnd() = (r = (1103515245r + 12345) % 2^31; r / 2^31)
     x = zeros(NIN, n)
     for k in 1:n
-        x[:, k] .= (0.5 + 20rnd(), 1200 + 600rnd(), rnd() < 0.3 ? 0.1rnd() : 0.0, 2e-4rnd() - 5e-5, 1e-3rnd(),
+        x[1:8, k] .= (0.5 + 20rnd(), 1200 + 600rnd(), rnd() < 0.3 ? 0.1rnd() : 0.0, 2e-4rnd() - 5e-5, 1e-3rnd(),
                     2e-3rnd(), rnd(), 1.0)
     end
     x[1, n] = -1.0                                            # one invalid cell
@@ -83,6 +83,10 @@ function exercise()
             init(DEVICE_GPU, 64) == ERR_NO_GPU || error("GPU mode without a device must give ERR_NO_GPU")
         end
     end
+    nm = rpad("nosuch", EmblemC.EXO_NLEN)                    # exotic names: one the set lacks, then none again
+    GC.@preserve nm check(EmblemC.emblem_exotic_setup(Cint(1), pointer(nm)))
+    init(DEVICE_CPU, 64) == EmblemC.ERR_EXOTIC || error("an exotic name the set lacks was accepted")
+    check(EmblemC.emblem_exotic_setup(Cint(0), Ptr{UInt8}(C_NULL)))
     check(init(DEVICE_AUTO, 64))
     check(init(DEVICE_CPU, 64)); calls((10, 200))           # serial, threaded
     return nothing

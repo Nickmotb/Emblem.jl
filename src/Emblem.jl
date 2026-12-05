@@ -30,9 +30,9 @@ include("report.jl")
 include("bulk/wrap_bulk.jl")
 
 # === Public API
-export solve_point, solve_at_fO2, solve_points, solve_points!, water_capacity, delta_IW, delta_IW!, PointState, outputs, report, Point, Composition, Settings, LiveSource,
+export solve_point, solve_at_fO2, solve_points, solve_points!, water_capacity, NAMModes, exotic_names, solid_position, delta_IW, delta_IW!, PointState, outputs, report, Point, Composition, Settings, LiveSource,
        TableSource, CurveSettings, CPUDevice, GPUDevice, Fix, select_outputs,
-       list_tables, generate_tables, clear_tables, table_solid, HARZBURGITE, BASALT, list_tables, generate_tables, select_outputs, table_solid, HARZBURGITE, BASALT,
+       list_tables, generate_tables, clear_tables, add_slices, remove_slice, add_edges, remove_edges, scout_edges, table_solid, HARZBURGITE, BASALT, EXOTIC_PRESETS,
        Status, NOT_SOLVED, CONVERGED, BRACKET_FAILED, MAXITER_REACHED, CLOSURE_FAILED, DEFERRED, OVER_BUDGET,
        UNDER_BUDGET, C_UNDERSATURATED, INVALID_INPUT
 

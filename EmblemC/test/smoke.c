@@ -3,6 +3,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 #include "emblem.h"
 
@@ -134,7 +135,44 @@ int main(int argc, char **argv) {
         wbad += !((isnan(a) && isnan(b)) || a == b || fabs(a - b) <= rtol * (fabs(a) + fabs(b)) + 1e-18);
     }
     for (int k = 0; k < nw; k++) wbad += status[k] != (int32_t)wst[k];
+
     CHECK(emblem_finalize());
+
+    // Exotic slices by name, on the reference's synthetic set: a name it lacks (ERR_EXOTIC), then kreepx, crustx
+    char exo_dir[4096] = {0};
+    {
+        char path[4096]; snprintf(path, sizeof(path), "%s/exo_dir.txt", argv[3]);
+        FILE *f = fopen(path, "r"); if (!f || !fgets(exo_dir, sizeof(exo_dir), f)) { fprintf(stderr, "no exo_dir\n"); return 2; }
+        fclose(f);
+    }
+    char unknown_nm[EMBLEM_EXO_NLEN], nm[2 * EMBLEM_EXO_NLEN];
+    memset(unknown_nm, ' ', sizeof(unknown_nm)); memcpy(unknown_nm, "nosuch", 6);
+    memset(nm, ' ', sizeof(nm)); memcpy(nm, "kreepx", 6); memcpy(nm + EMBLEM_EXO_NLEN, "crustx", 6);
+    CHECK(emblem_exotic_setup(1, unknown_nm));
+    if (emblem_init(exo_dir, "coarse", mode, prec) != EMBLEM_ERR_EXOTIC) { fprintf(stderr, "unknown slice accepted\n"); return 1; }
+    CHECK(emblem_exotic_setup(2, nm));
+    CHECK(emblem_init(exo_dir, "coarse", mode, prec));
+    int32_t esz[7]; CHECK(emblem_layout(esz));
+    const int ne_in = EMBLEM_NIN + 4;
+    if (esz[0] != ne_in) { fprintf(stderr, "exotic layout %d != %d\n", esz[0], ne_in); return 1; }
+    long nei, ner, nes;
+    double *ein = read_doubles(argv[3], "exo_in.bin", &nei);
+    double *eref = read_doubles(argv[3], "exo_out.bin", &ner);
+    double *est = read_doubles(argv[3], "exo_status.bin", &nes);
+    int ne = (int)(nei / ne_in);
+    double *estate = malloc(sizeof(double) * EMBLEM_NSTATE * ne), *eout = malloc(sizeof(double) * EMBLEM_NOUT * ne);
+    int32_t *estat = malloc(sizeof(int32_t) * ne);
+    CHECK(emblem_reset_state(ne, estate));
+    CHECK(emblem_solve_cells(ne, ein, estate, 1, eout, estat));
+    long ebad = 0;
+    for (long i = 0; i < (long)EMBLEM_NOUT * ne; i++) {
+        if (i % EMBLEM_NOUT == EMBLEM_OUT_solve_us) continue;
+        double a = eout[i], b = eref[i];
+        ebad += !((isnan(a) && isnan(b)) || a == b || fabs(a - b) <= rtol * (fabs(a) + fabs(b)) + 1e-18);
+    }
+    for (int k = 0; k < ne; k++) ebad += estat[k] != (int32_t)est[k];
+    CHECK(emblem_finalize());
+    CHECK(emblem_exotic_setup(0, NULL));
 
     printf("threads %d  device %d  precision %g  start %.2f s  init %.2f s  cells %d\n", nt, mode,
            dev[EMBLEM_DEVICE_precision], t1 - t0, t2 - t1, n);
@@ -146,6 +184,7 @@ int main(int argc, char **argv) {
            t8 - t7, 1e6 * (t8 - t7) / nc, nc, cbad);
     printf("IW %.3f s (%.1f us/item, %d items)  mismatched values or statuses %ld\n",
            t10 - t9, 1e6 * (t10 - t9) / nw, nw, wbad);
+    printf("exotic slices by name (kreepx, crustx): %d cells, stride %d  mismatched values or statuses %ld\n", ne, ne_in, ebad);
     emblem_stop();
-    return (bad == 0 && badst == 0 && cbad == 0 && wbad == 0) ? 0 : 1;
+    return (bad == 0 && badst == 0 && cbad == 0 && wbad == 0 && ebad == 0) ? 0 : 1;
 }

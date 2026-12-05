@@ -130,8 +130,8 @@ function _local_rank()
 end
 
 # --- n synthetic cells over the tables' range (deterministic): warm-up
-function _calib_cells(n::Int)
-    x = zeros(NIN, n)
+function _calib_cells(n::Int, nin::Int = NIN)                   # nin: the context's stride (exotic rows 0)
+    x = zeros(nin, n)
     u = Ref(0x9e3779b97f4a7c15)
     r() = (u[] = u[] * 0x5851f42d4c957f2d + 0x14057b7ef767814f; (u[] >> 11) * 2.0^-53)
     for k in 1:n
@@ -148,7 +148,7 @@ end
 # --- Kernel and host code compiled before any threaded call: one task first (cold, then seeded), then all
 function _warm!(s::GPUSolver, ctx::Context)
     n = 256
-    x = _calib_cells(n); st = zeros(NSTATE, n); out = zeros(NOUT, n); status = zeros(Cint, n)
+    x = _calib_cells(n, ctx.ex.nin); st = zeros(NSTATE, n); out = zeros(NOUT, n); status = zeros(Cint, n)
     GC.@preserve x st out status begin
         for nt in (1, length(ctx.ws)), sd in (false, true)
             _gpu_run!(s, ctx, n, pointer(x), pointer(st), sd, pointer(out), pointer(status), nt)
@@ -227,7 +227,7 @@ function _gpu_run!(s::GPUSolver, ctx::Context, n::Int, inp::Ptr{Float64}, state:
                    out::Ptr{Float64}, status::Ptr{Cint}, nt::Int)
     t0  = time_ns()
     src = ctx.src
-    nv  = _gpu_cells!(s, n, inp, out, status, settings(src))
+    nv  = _gpu_cells!(s, n, inp, out, status, src, ctx.ex)
     sv  = nv == n ? unsafe_wrap(Array, Ptr{STATE_T}(state), n; own = false) : _gather!(s, state, nv)
     resize!(s.res, nv); resize!(s.warm, nv)
     for q in 1:nv
@@ -263,11 +263,12 @@ function _gpu_run!(s::GPUSolver, ctx::Context, n::Int, inp::Ptr{Float64}, state:
 end
 
 # --- Valid cells into s.pts / s.idx (input order); invalid ones get NaN rows and INVALID_INPUT. Returns their count
-function _gpu_cells!(s::GPUSolver, n::Int, inp::Ptr{Float64}, out::Ptr{Float64}, status::Ptr{Cint}, cs)
+function _gpu_cells!(s::GPUSolver, n::Int, inp::Ptr{Float64}, out::Ptr{Float64}, status::Ptr{Cint}, src::TableSource,
+                     ex::ExoMap)
     resize!(s.pts, n); resize!(s.idx, n)
     nv = 0
     for k in 1:n
-        ok, p = _point(inp, k, cs)
+        ok, p = _point(inp, k, src, ex)
         if ok
             nv += 1
             s.pts[nv], s.idx[nv] = p, k

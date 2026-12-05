@@ -4,15 +4,20 @@
 # ======================================================================================================
 
 # --- Input per cell: budgets as mass fractions of the cell; solid and melt as basalt fractions of the loaded table set's
-#     harzburgite-basalt line (Earth's, or the set's scenario line)
+#     harzburgite-basalt line (Earth's, or the set's scenario line). These NIN base rows are followed by the cell's
+#     exotic fractions when the caller named K exotic slices (emblem_exotic_setup, before emblem_init): rows NIN+1..NIN+K
+#     the solid's fractions in them, NIN+K+1..NIN+2K the melt's, in the caller's name order (stride NIN + 2K; K = 0:
+#     the base rows only). A composition is (1 − Σy)·line(x) + Σ y_k·slice_k; each y ≥ 0, Σy ≤ 1 (else INVALID_INPUT)
 const INPUT_NAMES = (:P,        # pressure [GPa]
                      :T,        # temperature [K]
                      :phi,      # melt mass fraction [-]
                      :Oex,      # excess oxygen [-], signed
                      :C,        # carbon [-]
                      :H,        # hydrogen as H2O [-]
-                     :x_solid,  # basalt fraction of the solid [-], 0..1
-                     :x_melt)   # basalt fraction of the melt [-], 0..1
+                     :x_solid,  # basalt fraction of the solid's line part [-], 0..1
+                     :x_melt)   # basalt fraction of the melt's line part [-], 0..1
+const NEXO     = Emblem.MAX_EXOTIC        # most exotic slices a caller can name
+const EXO_NLEN = 16                       # characters per slice name (emblem_exotic_setup; blank-padded)
 
 # --- Output per cell: the Result fields after status and iters (fractions of the cell mass, Csat in wt%), the
 #     extras below, then the cell's Oex (the input for closed solves, the implied budget for imposed-fO2 solves)
@@ -37,9 +42,10 @@ const SETTING_NAMES = (:fluid_Pmax,   # GPa; above it the fluid is ideal pure wa
 #     FeR and the melt's water solubility at a_H2O = 1, wt% (as the outputs Csat_solid, Csat_melt of a solve at that FeR)
 const CAP_INPUT_NAMES  = (:P,        # pressure [GPa]
                           :T,        # temperature [K]
-                          :x_solid,  # basalt fraction of the solid [-], 0..1
-                          :x_melt,   # basalt fraction of the melt [-], 0..1
+                          :x_solid,  # basalt fraction of the solid's line part [-], 0..1
+                          :x_melt,   # basalt fraction of the melt's line part [-], 0..1
                           :FeR)      # Fe³⁺/ΣFe of the solid [-], -2..1 (below 0: Fe metal)
+#     ... then, with K exotic names, the solid's K fractions and the melt's K fractions (stride NCIN + 2K)
 const CAP_OUTPUT_NAMES = (:Csat_solid, :Csat_melt)
 const NCIN   = length(CAP_INPUT_NAMES)
 const NCOUT  = length(CAP_OUTPUT_NAMES)
@@ -75,6 +81,7 @@ const ERR_INIT        = Cint(2)       # tables could not be loaded
 const ERR_ARGUMENT    = Cint(3)       # bad argument (n < 0, null pointer, unknown frame or mode)
 const ERR_NO_GPU      = Cint(4)       # GPU required but unavailable (or a CPU-only build)
 const ERR_INTERNAL    = Cint(5)       # an unexpected exception in the call
+const ERR_EXOTIC      = Cint(6)       # an exotic slice named in emblem_exotic_setup is not in the loaded table set
 const CELL_ERROR      = Cint(255)
 
 # --- emblem_last_timing / emblem_device_info vectors (append only: Fortran indexes them)

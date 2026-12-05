@@ -61,12 +61,16 @@ workspace(::RecordSource)   = nothing
 # --- sb24 record of no assemblage: the deep records below the hand-over (unused there, not interpolated)
 const _NAM_NONE = NAMRecord(zero(SVector{N_NAM,Float64}), zero(SVector{N_NAM,Float64}), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
 
-# --- solid_record(p, ts) into ws (same interpolation, same order of operations)
+# --- solid_record(p, ts) into ws (same interpolation, same order of operations). Exotic material (solid_position,
+#     _exo_stencil): the line's corners weighted by its share, then each one-node set's P, T corners by its weight
 function solid_record!(ws::Workspace, p::Point, ts::TableSet)
     sp, cs = ts.spec, ts.spec.cs
     P, T = Float64(p.P), Float64(p.T)
-    db, pb = um_database(p.solid, cs)
-    wd   = deep_weight(db, P, cs)
+    db, pb, ye = solid_position(p.solid, ts)
+    st   = _exo_stencil(ts, pb, ye)
+    exo  = st.on
+    wl   = st.wl
+    wd   = exo ? _exo_deep_weight(ts, db, st, P) : deep_weight(db, P, cs)
     deep = wd > 0                                                       # sb24 records used (above the hand-over)
     s = _sector(sp, P)
     iP, tP = _uaxis(P, sp.sectors[s][1], sp.sectors[s][2], sp.nP)
@@ -78,6 +82,7 @@ function solid_record!(ws::Workspace, p::Point, ts::TableSet)
     @inbounds for (a, wa) in ((0, 1 - tX), (1, tX)), (b, wb) in ((0, 1 - tT), (1, tT)), (c, wc) in ((0, 1 - tP), (1, tP))
         w = wa * wb * wc
         a == 0 && (q += wb * wc * ts.qfm[iT+b, iP+c, s])
+        exo && (w *= wl)
         w > 0 || continue
         x, y, z = iX + a, iT + b, iP + c
         carb && (e += w * ts.emog[x, y, z, s])
@@ -92,13 +97,35 @@ function solid_record!(ws::Workspace, p::Point, ts::TableSet)
             D[k, j] += w * Float64(ts.deep[k, j, x, y, z, s])
         end
     end
+    for i in 1:N_STENCIL                                                # the one-node sets (no X)
+        yi = st.w[i]
+        yi > 0 || continue
+        E = ts.nodes[st.i[i]]
+        @inbounds for (b, wb) in ((0, 1 - tT), (1, tT)), (c, wc) in ((0, 1 - tP), (1, tP))
+            w = yi * (wb * wc)
+            w > 0 || continue
+            y, z = iT + b, iP + c
+            carb && (e += w * E.emog[1, y, z, s])
+            for k in eachindex(f)
+                f[k] += w * E.f[k, 1, y, z, s]
+            end
+            for k in eachindex(m)
+                m[k] += w * E.metal[k, 1, y, z, s]
+            end
+            deep || continue
+            for j in axes(D, 2), k in axes(D, 1)
+                D[k, j] += w * Float64(E.deep[k, j, 1, y, z, s])
+            end
+        end
+    end
     for j in eachindex(ws.deep)
         ws.deep[j] = deep ? unpack_deep(SVector{N_DEEP,Float64}(ntuple(k -> D[k, j], Val(N_DEEP)))) : _NAM_NONE
     end
     wfl  = sb24_loads!(ws.w, p.solid, ws.R)
     scan = FeScan(ws.R, ws.w, f, m, wfl, q, carb ? e : NaN)
-    um   = wd < 1 ? table_um!(ws.um1, ws.uacc, ts, _um_coords(ws, sp, P, T, db, pb, cs.Rsol)) : ws.none
-    return SolidRecord(P, T, scan, ws.Rw, ws.deep, db, pb, isempty(um) ? ws.nola : ws.la, um, cs.Rsol)
+    um   = wd < 1 ? table_um!(ws.um1, ws.uacc, ts, _um_coords(ws, sp, P, T, db, pb, cs.Rsol), st) : ws.none
+    return SolidRecord(P, T, scan, ws.Rw, ws.deep, db, pb, isempty(um) ? ws.nola : ws.la, um, cs.Rsol, ye,
+                       exo ? wd : NaN)
 end
 
 # --- Solid water capacity at a_H2O = 1 and Fe³⁺/ΣFe R, reading only what it needs: the two sb24 columns around R
@@ -108,10 +135,11 @@ function _top_capacity(ws::Workspace, p::Point, R, ts::TableSet)
     isnan(R) && throw(DomainError(R, "Fe³⁺/ΣFe is NaN"))                # would index past the R axes
     sp, cs = ts.spec, ts.spec.cs
     P, T = Float64(p.P), Float64(p.T)
-    db, pb = um_database(p.solid, cs)
-    wd = deep_weight(db, P, cs)
-    r  = wd > 0 ? _deep_at!(ws, ts, P, T, pb, R) : _NAM_NONE
-    um = wd < 1 ? _um_node(ts, length(sp.la), _um_coords(ws, sp, P, T, db, pb, R)) : _NAM_NONE
+    db, pb, ye = solid_position(p.solid, ts)
+    st = _exo_stencil(ts, pb, ye)
+    wd = st.on ? _exo_deep_weight(ts, db, st, P) : deep_weight(db, P, cs)
+    r  = wd > 0 ? _deep_at!(ws, ts, P, T, pb, R, st) : _NAM_NONE
+    um = wd < 1 ? _um_node(ts, length(sp.la), _um_coords(ws, sp, P, T, db, pb, R), st) : _NAM_NONE
     wp = _water_pt(ws, P, T, slot_mask(r) | ko_mask(r, P, T, cs) | slot_mask(um))
     Cd = wd > 0 ? deep_capacity(r, wp, 1.0, cs) : 0.0
     wd >= 1 && return max(Cd, 1e-10)
@@ -120,8 +148,9 @@ end
 
 # --- sb24 record at (P, T, basalt fraction pb) and Fe³⁺/ΣFe R: deep_record over solid_record!'s columns, only the one
 #     or two columns around R interpolated (one contiguous pass per corner, corners summed in solid_record!'s order)
-function _deep_at!(ws::Workspace, ts::TableSet, P, T, pb, R)
+function _deep_at!(ws::Workspace, ts::TableSet, P, T, pb, R, st::ExoStencil = NOSTENCIL)
     sp, Rs = ts.spec, ts.spec.Rw
+    exo, wl = st.on, st.wl
     j  = R <= Rs[1] ? 1 : R >= Rs[end] ? length(Rs) : searchsortedlast(Rs, R)
     nc = (R <= Rs[1] || R >= Rs[end]) ? 1 : 2
     s = _sector(sp, P)
@@ -134,10 +163,24 @@ function _deep_at!(ws::Workspace, ts::TableSet, P, T, pb, R)
     end
     @inbounds for (a, wa) in ((0, 1 - tX), (1, tX)), (b, wb) in ((0, 1 - tT), (1, tT)), (c, wc) in ((0, 1 - tP), (1, tP))
         w = wa * wb * wc
+        exo && (w *= wl)
         w > 0 || continue
         x, y, z = iX + a, iT + b, iP + c
         for q in 1:nc, k in axes(D, 1)
             D[k, q] += w * Float64(ts.deep[k, j+q-1, x, y, z, s])
+        end
+    end
+    for i in 1:N_STENCIL                                                # the one-node sets, as solid_record!
+        yi = st.w[i]
+        yi > 0 || continue
+        E = ts.nodes[st.i[i]].deep
+        @inbounds for (b, wb) in ((0, 1 - tT), (1, tT)), (c, wc) in ((0, 1 - tP), (1, tP))
+            w = yi * (wb * wc)
+            w > 0 || continue
+            y, z = iT + b, iP + c
+            for q in 1:nc, k in axes(D, 1)
+                D[k, q] += w * Float64(E[k, j+q-1, 1, y, z, s])
+            end
         end
     end
     col(q) = @inbounds unpack_deep(SVector{N_DEEP,Float64}(ntuple(k -> D[k, q], Val(N_DEEP))))
@@ -150,8 +193,8 @@ function um_refresh!(ws::Workspace, rec::SolidRecord, R, ts::TableSet)
     isempty(rec.um) && return rec
     Ru  = clamp(R, 0.0, 1.0)
     buf = rec.um === ws.um1 ? ws.um2 : ws.um1
-    return SolidRecord(rec.P, rec.T, rec.scan, rec.deepR, rec.deep, rec.db, rec.p, rec.la,
-                       table_um!(buf, ws.uacc, ts, _um_coords(ws, ts.spec, rec.P, rec.T, rec.db, rec.p, Ru)), Ru)
+    return _with_um(rec, table_um!(buf, ws.uacc, ts, _um_coords(ws, ts.spec, rec.P, rec.T, rec.db, rec.p, Ru),
+                                   _exo_stencil(ts, rec.p, rec.y)), Ru)
 end
 
 # --- _um_coords with the point's cell kept while (P, T, db, basalt fraction) is the same
@@ -189,4 +232,5 @@ _fe_curve(ws::Workspace, scan::FeScan)                                = fe_curve
 _water_curve(ws::Workspace, cur, rec::SolidRecord, R, cs::CurveSettings) = water_curve!(ws, cur, rec, R, cs)
 _um_top(ws::Workspace, rec::SolidRecord, ::Point, R, src::TableSource) =
     isempty(rec.um) ? rec.deep[1] :
-                      _um_node(src.ts, length(src.ts.spec.la), _um_coords(ws, src.ts.spec, rec.P, rec.T, rec.db, rec.p, R))
+                      _um_node(src.ts, length(src.ts.spec.la), _um_coords(ws, src.ts.spec, rec.P, rec.T, rec.db, rec.p, R),
+                               _exo_stencil(src.ts, rec.p, rec.y))

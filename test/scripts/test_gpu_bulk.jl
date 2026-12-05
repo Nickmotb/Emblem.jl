@@ -60,6 +60,7 @@ _alloc_csat(hb, k, ts) = @allocated _slot_csat(hb, k, ts)
     @testset "Host stage = CPU pieces" begin
         ws, ws2 = workspace(src), workspace(src)
         hb = GPUBatch(Float64, Float64, s, sp, length(pts))
+        bR, bfe, bwc, brec, bcs, bsd = (Int[] for _ in 1:6)                  # failing points, one list per check
         for (k, p) in enumerate(pts)
             prev = isodd(k) ? nothing : PointState(ref[k])
             _stage!(hb, k, ws, k, p, src, s, prev)
@@ -67,20 +68,27 @@ _alloc_csat(hb, k, ts) = @allocated _slot_csat(hb, k, ts)
             pc  = point_constants(p.P * GPA_TO_BAR, p.T)
             rec = _record(ws2, p, src); fe = _fe_curve(ws2, rec.scan)
             R   = seeded ? prev.R : _R_guess(p, pc, s, rec, fe)
-            @test hb.ok[k] && hb.idx[k] == k && hb.R[k] == R
-            @test hb.W[k, :] == fe.w && hb.Fv[k, :] == fe.f && hb.M[k, :] == fe.metal && hb.wfl[k] == fe.w_floor
+            hb.ok[k] && hb.idx[k] == k && hb.R[k] == R || push!(bR, k)
+            hb.W[k, :] == fe.w && hb.Fv[k, :] == fe.f && hb.M[k, :] == fe.metal && hb.wfl[k] == fe.w_floor ||
+                push!(bfe, k)
             rec, _, wc = _curves(ws2, p, src, R)
             m = hb.nw[k]
-            @test m == length(wc.la) && hb.LA[k, 1:m] == wc.la && hb.LC[k, 1:m] == wc.lC
+            m == length(wc.la) && hb.LA[k, 1:m] == wc.la && hb.LC[k, 1:m] == wc.lC || push!(bwc, k)
             wp = water_pt(rec.P, rec.T)
-            @test hb.cP[k] == rec.P && hb.cT[k] == rec.T && hb.db[k] === rec.db && hb.DR[k, :] == rec.deep
+            hb.cP[k] == rec.P && hb.cT[k] == rec.T && hb.db[k] === rec.db && hb.DR[k, :] == rec.deep || push!(brec, k)
             Rk = vcat(sp.Rw, sp.Ru, -1.5, -0.3, 0.07, 0.45, 0.93, 1.0)
-            @test all(Rk) do R
+            all(Rk) do R
                 hb.Rs[k] = R
                 _slot_csat(hb, k, src.ts) === top_capacity(rec, _um_top(ws2, rec, p, R, src), R, cs, wp)
-            end
-            @test seeded ? hb.seedr[k] === prev.result : hb.seedr[k].status == NOT_SOLVED
+            end || push!(bcs, k)
+            (seeded ? hb.seedr[k] === prev.result : hb.seedr[k].status == NOT_SOLVED) || push!(bsd, k)
         end
+        @test bR == Int[]                                                     # staged, R guess or previous R
+        @test bfe == Int[]                                                    # Fe curve
+        @test bwc == Int[]                                                    # water curve
+        @test brec == Int[]                                                   # record P, T, db, deep
+        @test bcs == Int[]                                                    # solubility = top_capacity, bitwise
+        @test bsd == Int[]                                                    # seed
     end
 
     # The kernel's code (Float64, on the host) = an independent single pass at the slot's R: same root and hosts,
@@ -88,21 +96,25 @@ _alloc_csat(hb, k, ts) = @allocated _slot_csat(hb, k, ts)
     @testset "Kernel code = single corrected pass" begin
         out, hb = host_bulk(pts, src, s, Float64)
         ws = workspace(src); nk = 0; nsame = 0; nbit = 0
+        bredo, bres, bcs = Int[], Int[], Int[]                                 # failing points
         for (k, p) in enumerate(pts)
             hb.ok[k] || continue
             if _cpu_redo(hb.res[k].status)
-                @test same(out[k], ref[k].result)
+                same(out[k], ref[k].result) || push!(bredo, k)
                 continue
             end
             pc = point_constants(p.P * GPA_TO_BAR, p.T)
             rec, fe, wc = _curves(ws, p, src, hb.R[k]); tm = point_terms(p, pc, s, fe, wc)
             r  = _csat_at_root(ws, p, src, cs, rec, tm, solve_fO2(p, pc, s, tm, GPUDevice()).result)
-            @test out[k].status == r.status && isapprox(out[k].logfO2, r.logfO2; atol = 1e-12) &&
-                  isapprox(out[k].H_solid, r.H_solid; rtol = 1e-10)                       # views vs vectors: round-off
-            @test isapprox(out[k].Csat_solid, r.Csat_solid; rtol = 1e-9)                # exact at the root
+            out[k].status == r.status && isapprox(out[k].logfO2, r.logfO2; atol = 1e-12) &&
+                isapprox(out[k].H_solid, r.H_solid; rtol = 1e-10) || push!(bres, k)  # views vs vectors: round-off
+            isapprox(out[k].Csat_solid, r.Csat_solid; rtol = 1e-9) || push!(bcs, k)    # exact at the root
             out[k].logfO2 === r.logfO2 && (nsame += 1; nbit += out[k].Csat_solid === r.Csat_solid)
             nk += out[k].status == CONVERGED
         end
+        @test bredo == Int[]                                                  # re-solves = CPU full solve
+        @test bres == Int[]
+        @test bcs == Int[]
         @test nk >= 70 && nsame >= 50 && nbit == nsame                                    # same root: same solubility
         # Forced hand-back (the lean profile cannot converge the fluid cases): those re-solved on the CPU
         hard = Settings(inner_maxiter = 2)
@@ -146,34 +158,36 @@ _alloc_csat(hb, k, ts) = @allocated _slot_csat(hb, k, ts)
         fO2 = [Fix(fO2 = ref[k].result.status == CONVERGED ? ref[k].result.logfO2 + 0.3 : -8.0) for k in eachindex(pts)]
         cases = ((Fix(aC = :saturated, fH2 = 100.0), low), (Fix(aC = :saturated, fH2 = 100.0, n = 1e-4, open = :O), low),
                  (fO2, eachindex(pts)), (Fix(fO2 = -8.0, fH2 = 10.0), low), (Fix(aC = 0.1), eachindex(pts)))
-        for (fx0, ix) in cases
+        bst, bok, bR, bf, bn32, bf32 = (Int[] for _ in 1:6)                  # failing modes (index in cases)
+        ba0, ba1, bas = (Tuple{Int,DataType}[] for _ in 1:3)                  # failing (mode, precision): 0 B
+        for (m, (fx0, ix)) in enumerate(cases)
             P  = pts[ix]
             fx = fx0 isa Fix ? fx0 : fx0[ix]
             cpu = solve_points(P, src, s; fix = fx)
             out, hb = host_bulk(P, src, s, Float64; fix = fx)
-            @test all(k -> out[k].status == cpu[k].status, eachindex(P))
+            all(k -> out[k].status == cpu[k].status, eachindex(P)) || push!(bst, m)
             ok = [k for k in eachindex(P) if cpu[k].status == CONVERGED]
-            @test !isempty(ok)
+            !isempty(ok) || push!(bok, m)
             # Fixed fO2: the slot's water curve is built at that fO2, as solve_at_fO2 does (one exact R step)
-            fO2_fixed(_fix_at(fx, 1)) && @test all(k -> isequal(hb.R[k], solve_point(P[k], src, s; fix = _fix_at(fx, k)).R),
-                                                   eachindex(P))
-            @test maximum(k -> abs(out[k].logfO2 - cpu[k].logfO2), ok) < 5e-2  # single R pass vs the CPU's R passes
+            fO2_fixed(_fix_at(fx, 1)) && (all(k -> isequal(hb.R[k], solve_point(P[k], src, s; fix = _fix_at(fx, k)).R),
+                                              eachindex(P)) || push!(bR, m))
+            maximum(k -> abs(out[k].logfO2 - cpu[k].logfO2), ok) < 5e-2 || push!(bf, m)
             o32, _ = host_bulk(P, src, s, Float32; fix = fx)
             ok32 = [k for k in ok if o32[k].status == CONVERGED]
-            @test length(ok32) >= length(ok) - 2
-            @test maximum(k -> abs(o32[k].logfO2 - out[k].logfO2), ok32) < 1e-2
+            length(ok32) >= length(ok) - 2 || push!(bn32, m)
+            maximum(k -> abs(o32[k].logfO2 - out[k].logfO2), ok32) < 1e-2 || push!(bf32, m)
             # Contract per mode and precision: staging 0 B, the kernel's code inferred, 0 B, dispatch-free
             for T in (Float64, Float32)
                 ws = workspace(src); sT = _to(T, s); Rax = T.(sp.R)
                 hb1 = GPUBatch(T, Float64, sT, sp, 1, _fix_type(T, fx)); f1 = _fix_at(fx, 1)
                 prev = PointState(solve_point(P[1], src, s; fix = f1))
                 _alloc_stage_fix(hb1, ws, P[1], src, s, prev, f1)
-                @test _alloc_stage_fix(hb1, ws, P[1], src, s, nothing, f1) == 0
-                @test _alloc_stage_fix(hb1, ws, P[1], src, s, prev, f1) == 0
+                _alloc_stage_fix(hb1, ws, P[1], src, s, nothing, f1) == 0 || push!(ba0, (m, T))
+                _alloc_stage_fix(hb1, ws, P[1], src, s, prev, f1) == 0 || push!(ba1, (m, T))
                 args = (1, hb1.pts, hb1.pcs, sT, hb1.seedr, hb1.seedi, hb1.W, hb1.Fv, hb1.M, hb1.wfl, hb1.qfm, hb1.emog,
                         hb1.LA, hb1.LC, hb1.nw, Rax, hb1.fix)
                 _alloc_slot(args)
-                @test _alloc_slot(args) == 0
+                _alloc_slot(args) == 0 || push!(bas, (m, T))
                 @test (@inferred _slot_solve(args...)) isa Tuple{Result{T},InnerResult{T},T}
                 @static if RUN_JET
                     JET.@test_opt target_modules = (Emblem,) _stage!(hb1, 1, ws, 1, P[1], src, s, nothing, f1)
@@ -181,6 +195,15 @@ _alloc_csat(hb, k, ts) = @allocated _slot_csat(hb, k, ts)
                 end
             end
         end
+        @test bst == Int[]                                                    # statuses = CPU
+        @test bok == Int[]                                                    # some converged
+        @test bR == Int[]                                                     # fixed fO2: R as solve_point
+        @test bf == Int[]                                                     # single R pass vs the CPU's R passes
+        @test bn32 == Int[]                                                   # Float32: converged
+        @test bf32 == Int[]                                                   # Float32: roots
+        @test ba0 == Tuple{Int,DataType}[]                                    # staging, cold: 0 B
+        @test ba1 == Tuple{Int,DataType}[]                                    # staging, seeded: 0 B
+        @test bas == Tuple{Int,DataType}[]                                    # kernel code: 0 B
         # A Fix the point cannot take is refused on the host (the point unsolved, as on the CPU), never in the kernel
         deep = [p for p in pts if p.P > s.fluid_Pmax][1:3]
         o, h = host_bulk(deep, src, s, Float32; fix = Fix(fH2 = 10.0))

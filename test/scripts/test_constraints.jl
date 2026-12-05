@@ -23,59 +23,69 @@ using ForwardDiff
 
     @testset "A closed solution's intensives give back its state" begin
         nC = nH = nN = nS = 0
+        # failing points, one list per check and branch
+        bC = (st = Int[], f = Int[], ex = Int[]); bH = (st = Int[], Oex = Int[], ex = Int[])
+        bN = (st = Int[], f = Int[], n = Int[]);  bS = (st = Int[], S = Int[], Oex = Int[])
         for i in ok
             p, sol = pts[i], sols[i]; r, inn, f = sol.result, sol.inner, sol.result.logfO2
             if p.C > 0 && isfinite(inn.x)                                     # a_C: C opened, budget given back
                 o = solve_point(p, src, s; fix = Fix(aC = exp(inn.x)))
-                @test o.result.status == CONVERGED
-                @test o.result.logfO2 ≈ f atol = 1e-3
-                @test abs(outputs(o).C_exchange) <= 1e-2 * p.C
+                o.result.status == CONVERGED || push!(bC.st, i)
+                isapprox(o.result.logfO2, f; atol = 1e-3) || push!(bC.f, i)
+                abs(outputs(o).C_exchange) <= 1e-2 * p.C || push!(bC.ex, i)
                 nC += 1
             end
             if p.H > 0 && isfinite(inn.y) && p.P <= s.fluid_Pmax              # fO2 + fH2: O and H opened
                 o = solve_point(p, src, s; fix = Fix(fO2 = f, fH2 = exp(inn.y)))
-                @test o.result.status == CONVERGED
-                @test o.Oex ≈ p.Oex rtol = 1e-2 atol = 1e-8
-                @test abs(outputs(o).H_exchange) <= 2e-2 * p.H
+                o.result.status == CONVERGED || push!(bH.st, i)
+                isapprox(o.Oex, p.Oex; rtol = 1e-2, atol = 1e-8) || push!(bH.Oex, i)
+                abs(outputs(o).H_exchange) <= 2e-2 * p.H || push!(bH.ex, i)
                 nH += 1
             end
             if inn.n > 0                                                      # n with H opened
                 o = solve_point(p, src, s; fix = Fix(n = inn.n, open = :H))
-                @test o.result.status == CONVERGED
-                @test o.result.logfO2 ≈ f atol = 1e-6
-                @test o.inner.n ≈ inn.n rtol = 1e-10
+                o.result.status == CONVERGED || push!(bN.st, i)
+                isapprox(o.result.logfO2, f; atol = 1e-6) || push!(bN.f, i)
+                isapprox(o.inner.n, inn.n; rtol = 1e-10) || push!(bN.n, i)
                 nN += 1
                 if p.C > 0 && p.P <= s.fluid_Pmax                             # fO2 from S = 1: Oex given back
                     # (with the silicate carbonate cap ln S need not be monotone in fO2: another root is valid too)
                     o = solve_point(p, src, s; fix = Fix(aC = exp(inn.x), fH2 = exp(inn.y), n = inn.n, open = :O))
-                    @test o.result.status == CONVERGED
-                    @test outputs(o).S_fluid ≈ 1 atol = 1e-8
+                    o.result.status == CONVERGED || push!(bS.st, i)
+                    isapprox(outputs(o).S_fluid, 1; atol = 1e-8) || push!(bS.S, i)
                     if abs(o.result.logfO2 - f) <= 1e-6
                         # up to the R pass solve_point may skip (R_skip): solid water only, as in test_fixed_fO2
-                        @test abs(o.point.Oex - p.Oex) <= 1e-2 * (abs(p.Oex) + p.C + p.H)
+                        abs(o.point.Oex - p.Oex) <= 1e-2 * (abs(p.Oex) + p.C + p.H) || push!(bS.Oex, i)
                         nS += 1
                     end
                 end
             end
         end
+        @test bC.st == Int[]; @test bC.f == Int[];   @test bC.ex == Int[]
+        @test bH.st == Int[]; @test bH.Oex == Int[]; @test bH.ex == Int[]
+        @test bN.st == Int[]; @test bN.f == Int[];   @test bN.n == Int[]
+        @test bS.st == Int[]; @test bS.S == Int[];   @test bS.Oex == Int[]
         @test nC >= 8 && nH >= 8 && nN >= 4 && nS >= 2
     end
 
     @testset "Saturated and sub-saturated a_C" begin
+        bst, bsol, bex, bsub, bsex = (Int[] for _ in 1:5)                    # failing points
         for i in ok[1:12]
             p = pts[i]; p.C > 0 || continue
             o = solve_point(p, src, s; fix = Fix(aC = :saturated))
-            @test o.result.status in (CONVERGED, C_UNDERSATURATED)
+            o.result.status in (CONVERGED, C_UNDERSATURATED) || push!(bst, i)
             if o.result.status == CONVERGED                                   # graphite/carbonate hold the rest
-                @test o.result.C_graphite + o.result.C_carbonate >= 0
-                @test abs(outputs(o).C_exchange) <= 1e-6 * p.C
+                o.result.C_graphite + o.result.C_carbonate >= 0 || push!(bsol, i)
+                abs(outputs(o).C_exchange) <= 1e-6 * p.C || push!(bex, i)
             end
             # Well below the cap: no solid carbon, the rest of p.C goes out
             sub = solve_point(p, src, s; fix = Fix(aC = 1e-6 * exp(min(0.0, sols[i].inner.x))))
             sub.result.status == CONVERGED || continue
-            @test abs(sub.result.C_graphite + sub.result.C_carbonate) <= 1e-8 * p.C
-            @test outputs(sub).C_exchange ≈ p.C - sub.result.C_melt - sub.result.C_fluid rtol = 1e-10
+            abs(sub.result.C_graphite + sub.result.C_carbonate) <= 1e-8 * p.C || push!(bsub, i)
+            isapprox(outputs(sub).C_exchange, p.C - sub.result.C_melt - sub.result.C_fluid; rtol = 1e-10) ||
+                push!(bsex, i)
         end
+        @test bst == Int[]; @test bsol == Int[]; @test bex == Int[]; @test bsub == Int[]; @test bsex == Int[]
         # No carbon given at saturation: melt and fluid carbon cannot be paid for
         p = pts[ok[1]]
         q = Point(P = p.P, T = p.T, phi = 0.1, Oex = p.Oex, C = 0.0, H = p.H, solid = p.solid, melt = p.melt)
@@ -83,17 +93,19 @@ using ForwardDiff
     end
 
     @testset "Fluid suppressed" begin
-        nconv = 0
+        nconv = 0; bst, bfl, bn, bf = (Int[] for _ in 1:4)                    # failing points
         for i in ok[1:8]
             o = solve_point(pts[i], src, s; fix = Fix(n = :none))
             # Hydrogen beyond what solid and melt hold at a_H2O = 1 cannot close without a fluid
-            @test o.result.status in (CONVERGED, CLOSURE_FAILED)
-            @test o.result.C_fluid == 0 && o.result.H_fluid == 0
+            o.result.status in (CONVERGED, CLOSURE_FAILED) || push!(bst, i)
+            o.result.C_fluid == 0 && o.result.H_fluid == 0 || push!(bfl, i)
             o.result.status == CONVERGED || continue
             nconv += 1
-            @test o.inner.n == 0 && isfinite(outputs(o).S_fluid)
-            sols[i].inner.n == 0 && @test o.result.logfO2 ≈ sols[i].result.logfO2 atol = 1e-8   # no fluid anyway
+            o.inner.n == 0 && isfinite(outputs(o).S_fluid) || push!(bn, i)
+            sols[i].inner.n == 0 &&                                           # no fluid anyway
+                (isapprox(o.result.logfO2, sols[i].result.logfO2; atol = 1e-8) || push!(bf, i))
         end
+        @test bst == Int[]; @test bfl == Int[]; @test bn == Int[]; @test bf == Int[]
         @test nconv >= 4
     end
 

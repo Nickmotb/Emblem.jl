@@ -18,6 +18,8 @@ module emblem_api
   integer(c_int), parameter :: EMB_NCOUT             = 2
   integer(c_int), parameter :: EMB_NIWIN             = 3
   integer(c_int), parameter :: EMB_NIWOUT            = 2
+  integer(c_int), parameter :: EMB_NEXO              = 4
+  integer(c_int), parameter :: EMB_EXO_NLEN          = 16
   integer(c_int), parameter :: EMB_FRAME_ABS         = 0
   integer(c_int), parameter :: EMB_FRAME_DFMQ        = 1
   integer(c_int), parameter :: EMB_FRAME_DIW         = 2
@@ -30,6 +32,7 @@ module emblem_api
   integer(c_int), parameter :: EMB_ERR_ARGUMENT      = 3
   integer(c_int), parameter :: EMB_ERR_NO_GPU        = 4
   integer(c_int), parameter :: EMB_ERR_INTERNAL      = 5
+  integer(c_int), parameter :: EMB_ERR_EXOTIC        = 6
   integer(c_int), parameter :: EMB_CELL_ERROR        = 255
   integer(c_int), parameter :: EMB_REASON_REQUESTED  = 0
   integer(c_int), parameter :: EMB_REASON_NO_GPU_LIB = 1
@@ -233,6 +236,12 @@ contains
     emblem_iw_cells = EMB_ERR_NOT_READY
   end function
 
+  integer(c_int) function emblem_exotic_setup_c(k, names)
+    integer(c_int), value :: k
+    character(kind=c_char), intent(in) :: names(*)
+    emblem_exotic_setup_c = EMB_ERR_NOT_READY
+  end function
+
   integer(c_int) function emblem_last_timing(t)
     real(c_double), intent(out) :: t(*)
     emblem_last_timing = EMB_ERR_NOT_READY
@@ -254,19 +263,46 @@ contains
     emblem_init = emblem_init_c(trim(tables_dir)//c_null_char, trim(tag)//c_null_char, device_mode, precision)
   end function
 
+  ! Exotic slices this run uses, before emblem_init: their names (at most EMB_NEXO, each at most EMB_EXO_NLEN
+  ! characters), in the order of the cell's exotic rows: the solid's fractions at rows EMB_NIN+1 .. EMB_NIN+k, the
+  ! melt's at EMB_NIN+k+1 .. EMB_NIN+2k (capacities: after EMB_NCIN). EMB_ERR_ARGUMENT on too many or too long names
+  integer(c_int) function emblem_exotic_setup(names)
+    character(len=*), intent(in) :: names(:)
+    character(kind=c_char) :: buf(EMB_EXO_NLEN*EMB_NEXO)
+    character(len=len(names)) :: nm
+    integer :: j, c
+    emblem_exotic_setup = EMB_ERR_ARGUMENT
+    if (size(names) > EMB_NEXO) return
+    buf = ' '
+    do j = 1, size(names)
+      nm = adjustl(names(j))
+      if (len_trim(nm) > EMB_EXO_NLEN) return
+      do c = 1, len_trim(nm)
+        buf((j-1)*EMB_EXO_NLEN + c) = nm(c:c)
+      end do
+    end do
+    emblem_exotic_setup = emblem_exotic_setup_c(int(size(names), c_int), buf)
+  end function
+
   ! The library's layout matches this module's constants
-  logical function emblem_layout_ok()
-    integer(c_int) :: sz(7)
+  ! (nexo: the exotic slices set up, default 0: the cell stride is EMB_NIN + 2*nexo)
+  logical function emblem_layout_ok(nexo)
+    integer, intent(in), optional :: nexo
+    integer(c_int) :: sz(7), k
+    k = 0;  if (present(nexo)) k = int(nexo, c_int)
     emblem_layout_ok = emblem_layout(sz) == EMB_OK
-    emblem_layout_ok = emblem_layout_ok .and. all(sz == [EMB_NIN, EMB_NOUT, EMB_NSTATE, EMB_NEXTRA, &
+    emblem_layout_ok = emblem_layout_ok .and. all(sz == [EMB_NIN + 2_c_int*k, EMB_NOUT, EMB_NSTATE, EMB_NEXTRA, &
                                                         EMB_NTIMING, EMB_NDEVICE, EMB_NSET])
   end function
 
   ! The library's capacity layout matches this module's constants
-  logical function emblem_cap_layout_ok()
-    integer(c_int) :: sz(2)
+  ! (nexo as emblem_layout_ok: the capacity stride is EMB_NCIN + 2*nexo)
+  logical function emblem_cap_layout_ok(nexo)
+    integer, intent(in), optional :: nexo
+    integer(c_int) :: sz(2), k
+    k = 0;  if (present(nexo)) k = int(nexo, c_int)
     emblem_cap_layout_ok = emblem_cap_layout(sz) == EMB_OK
-    emblem_cap_layout_ok = emblem_cap_layout_ok .and. all(sz == [EMB_NCIN, EMB_NCOUT])
+    emblem_cap_layout_ok = emblem_cap_layout_ok .and. all(sz == [EMB_NCIN + 2_c_int*k, EMB_NCOUT])
   end function
 
   ! The library's IW layout matches this module's constants

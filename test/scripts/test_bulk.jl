@@ -10,20 +10,22 @@ using Emblem: TableSource, Workspace, workspace, solid_record, solid_record!, fe
 
     @testset "Workspace builders" begin
         ws = Workspace(sp)
-        for p in pts[1:40]
+        brec, bfe, bwc, bum = (Int[] for _ in 1:4)                            # failing points
+        for (k, p) in enumerate(pts[1:40])
             a = solid_record(p, ts); b = solid_record!(ws, p, ts)
-            @test a.scan.f == b.scan.f && a.scan.w == b.scan.w && a.scan.metal == b.scan.metal && a.deep == b.deep &&
-                  a.um == b.um && a.la == b.la && a.db === b.db
-            @test fe_curve(a.scan).f == fe_curve!(ws, b.scan).f
+            a.scan.f == b.scan.f && a.scan.w == b.scan.w && a.scan.metal == b.scan.metal && a.deep == b.deep &&
+                a.um == b.um && a.la == b.la && a.db === b.db || push!(brec, k)
+            fe_curve(a.scan).f == fe_curve!(ws, b.scan).f || push!(bfe, k)
             # A new water curve never overwrites the one in use; refresh writes into the other record set
             w1 = water_curve!(ws, nothing, b, cs.Rsol, cs); l1 = copy(w1.lC)
             w2 = water_curve!(ws, w1, b, 0.3, cs)
-            @test w1.lC == l1 && w2.la !== w1.la && w2.lC == water_curve(a, 0.3, cs).lC
+            w1.lC == l1 && w2.la !== w1.la && w2.lC == water_curve(a, 0.3, cs).lC || push!(bwc, k)
             if !isempty(b.um)
                 u0 = copy(b.um); b2 = um_refresh!(ws, b, 0.3, ts)
-                @test b.um == u0 && b2.um !== b.um && b2.um == um_refresh(a, p, 0.3, ts).um
+                b.um == u0 && b2.um !== b.um && b2.um == um_refresh(a, p, 0.3, ts).um || push!(bum, k)
             end
         end
+        @test brec == Int[]; @test bfe == Int[]; @test bwc == Int[]; @test bum == Int[]
         @test count(p -> !issorted(solid_record(p, ts).scan.f), pts) > 0             # isotonic path exercised
         # Public solve_point: each call has its own curves
         o1 = solve_point(pts[1], src); c1 = copy(o1.curves.water.lC); solve_point(pts[2], src)

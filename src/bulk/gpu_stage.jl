@@ -66,6 +66,8 @@ struct GPUBatch{T,F,RT,FX}
     ump::Vector{UMPoint}                    # buffered-grid cell of (P, T, basalt fraction) (wd < 1)
     wp::Vector{_WPT}                        # water_pt at (P, T), its laws in wpm
     wpm::Vector{UInt32}
+    st::Vector{ExoStencil}                  # exotic stencil of the record (NOSTENCIL: none)
+    wde::Vector{Float64}                    # its sb24 weight (deep_weight of the record)
     # Cold seed (unsolved placeholder)
     coldr::RT
     coldi::InnerResult{T}
@@ -84,7 +86,7 @@ function GPUBatch(::Type{T}, ::Type{F}, sT::Settings, sp::TableSpec, B::Integer,
                                m(T, nfe), v(T), v(T), v(T), m(T, nwm), m(T, nwm), zeros(Int32, B),
                                fill(cold.result, B), fill(cold.inner, B), fill(convert(T, NaN), B),
                                v(Float64), v(Float64), fill(:ume, B), fill(_NAM_NONE, B, nrw), v(UMPoint), v(_WPT),
-                               zeros(UInt32, B), cold.result, cold.inner)
+                               zeros(UInt32, B), fill(NOSTENCIL, B), v(Float64), cold.result, cold.inner)
 end
 
 # ======================================================================================================
@@ -125,7 +127,8 @@ function _stage!(b::GPUBatch{T,F,RT,FX}, k, ws, i, p::Point, src::TableSource, s
     for j in eachindex(rec.deep)
         b.DR[k, j] = rec.deep[j]
     end
-    deep_weight(rec.db, rec.P, cs) < 1 && (b.ump[k] = _um_point(sp, rec.P, rec.T, rec.db, rec.p))
+    b.st[k], b.wde[k] = _exo_stencil(src.ts, rec.p, rec.y), deep_weight(rec, cs)
+    b.wde[k] < 1 && (b.ump[k] = _um_point(sp, rec.P, rec.T, rec.db, rec.p))
     b.wp[k]  = _water_pt(ws, rec.P, rec.T, laws_needed(rec, cs))       # the curve's laws (cached)
     b.wpm[k] = ws.wpm[]
     b.seedr[k], b.seedi[k] = seeded ? (_to(T, prev.result), _to(T, prev.inner)) : (b.coldr, b.coldi)
@@ -243,10 +246,10 @@ end
 function _slot_csat(b::GPUBatch, k, ts::TableSet)
     sp, cs = ts.spec, ts.spec.cs
     R  = Float64(b.Rs[k])
-    P, T, db = b.cP[k], b.cT[k], b.db[k]
+    P, T, wd = b.cP[k], b.cT[k], b.wde[k]
     deep = view(b.DR, k, :)
-    um = deep_weight(db, P, cs) < 1 ? _um_node(ts, length(sp.la), merge(b.ump[k], _um_Ru(sp, R))) : deep[1]
+    um = wd < 1 ? _um_node(ts, length(sp.la), merge(b.ump[k], _um_Ru(sp, R)), b.st[k]) : deep[1]
     need, m = slot_mask(um), b.wpm[k]
     wp = need & ~m == 0 ? b.wp[k] : water_pt(P, T, need | m)
-    return top_capacity(P, db, sp.Rw, deep, um, R, cs, wp)
+    return top_capacity(P, wd, sp.Rw, deep, um, R, cs, wp)
 end

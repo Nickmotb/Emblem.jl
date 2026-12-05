@@ -17,13 +17,21 @@ LiveSource() = LiveSource(CurveSettings())
 
 """
     TableSource(ts::TableSet)
-    TableSource(tag; dir = GEN_DIR)
-    TableSource(res, scenario; dir = GEN_DIR)
+    TableSource(tag; dir = GEN_DIR, exotic = :all, edges = true, span_tol = 0.002)
+    TableSource(res, scenario; dir = GEN_DIR, exotic = :all, edges = true, span_tol = 0.002)
 
 Records interpolated from a loaded table set; assembly uses the settings the set was generated with (its
 harzburgite-basalt line included: compositions are placed on it by basalt fraction). A set is named by its folder
 `tag`, or by resolution and scenario: `TableSource(:default)` is Earth's, `TableSource(:default, :moon)` loads
 `moon_default` (see `generate_tables`).
+
+Compositional dimensions: the line (basalt fraction x) and the exotic slices loaded, `exotic = :all` (default), `()`
+(the line only: no slice is read) or names (`[:crust]`, in the set's order); a slice not loaded takes no memory and
+is no dimension (fractions in it are refused). A slice's edge slices (`add_edges`) are read with it unless
+`edges = false` (the line-to-slice mixing is then linear). A table set takes mixtures of its end-members only: a composition
+further than `span_tol` (mass-fraction norm) from the line and loaded slices throws (in `solve_points`: that point
+is unsolved); give (x, y) through `table_solid`, add the slice (`add_slices`), or use `LiveSource` for arbitrary
+oxides. `show(src)` prints the line, the slices and the active dimensions.
 
 Domain: the set's P-T sectors (default 1e-4–7 GPa at 500–2000 K, 7–25 and 25–135 GPa at 700–4000 K; the buffered
 records up to 10 GPa at 500–2000 K). Outside it the records are taken at the grid's edge and the point is still
@@ -32,15 +40,100 @@ solved; `outputs(p, sol).out_of_grid` (or the extra `:out_of_grid`) flags it. Su
 struct TableSource <: RecordSource
     ts::TableSet                    # loaded table set
 end
-TableSource(tag::Union{Symbol,AbstractString}; dir = GEN_DIR) = TableSource(load_tables(tag; dir))
-TableSource(res::Union{Symbol,AbstractString}, scenario::Union{Symbol,AbstractString}; dir = GEN_DIR) =
-    TableSource(load_tables(set_tag(res, scenario); dir))
+TableSource(tag::Union{Symbol,AbstractString}; dir = GEN_DIR, exotic = :all, edges::Bool = true, span_tol = SPAN_TOL) =
+    TableSource(load_tables(tag; dir, exotic, edges, span_tol))
+TableSource(res::Union{Symbol,AbstractString}, scenario::Union{Symbol,AbstractString}; dir = GEN_DIR, exotic = :all,
+            edges::Bool = true, span_tol = SPAN_TOL) = TableSource(load_tables(set_tag(res, scenario); dir, exotic, edges, span_tol))
 
 settings(src::LiveSource)  = src.cs
 settings(src::TableSource) = src.ts.spec.cs
 
+# --- Shown: the line, the loaded slices, the set's other slices, the active dimensions, axes and mapped memory
+function Base.show(io::IO, src::TableSource)
+    K = length(src.ts.exotic)
+    print(io, "TableSource(\"", _set_name(src.ts), "\": line", K == 0 ? "" : " + $(join(src.ts.spec.exotic, ", "))", ")")
+end
+
+function Base.show(io::IO, ::MIME"text/plain", src::TableSource)
+    ts = src.ts; sp = ts.spec; cs = sp.cs
+    ox(c) = join(("$(keys(OX)[k]) $(round(100c[k]; digits = 2))" for k in 1:N_OXIDES), "  ")
+    H, B = line_endmembers(cs)
+    db = cs.um_db === :auto ? "ume below x = $(cs.pmbe), mbe above" : string(cs.um_db)
+    println(io, "TableSource \"", _set_name(ts), "\" (", cs.scenario, ")")
+    println(io, "  line (x)    em0, x = 0:  ", ox(H ./ sum(H)))
+    println(io, "              em1, x = 1:  ", ox(B ./ sum(B)))
+    println(io, "              upper-mantle database: ", db)
+    w = maximum(length, sp.exotic; init = 0)
+    for (j, n) in enumerate(sp.exotic)
+        c  = _slice_comp(ts.exotic[j])
+        pr = findfirst(v -> isapprox(c, SVector(v.comp) ./ sum(v.comp); atol = 1e-9), EXOTIC_PRESETS)
+        println(io, j == 1 ? "  slices (y)  " : "              ", rpad(n, w), "  ", ts.exotic[j].spec.cs.um_db, "  ", ox(c),
+                pr === nothing ? "" : "  (preset :$pr)")
+        ed = ts.edges[j]
+        on = isempty(ed.t) ? (isempty(_read_edges(ts.dir, n).t) ? "none" : "none loaded (edges = false)") :
+             "y = " * join(("$(_lvl(ed.t[i])) ($(ts.nodes[ed.a[i]].spec.cs.um_db)/$(ts.nodes[ed.b[i]].spec.cs.um_db))"
+                            for i in eachindex(ed.t)), ", ") * ", $(join(unique(ed.from), ", "))  [em0/em1-edge databases]" 
+        println(io, "              ", " "^w, "  edges ", on)
+    end
+    hdr = joinpath(ts.dir, "set.toml")
+    off = isfile(hdr) ? setdiff(_read_header(ts.dir)[1].exotic, sp.exotic) : String[]
+    isempty(off) || println(io, "  not loaded  ", join(off, ", "))
+    K = length(ts.exotic)
+    println(io, "  dimensions  x", K == 0 ? "" : " + $K ($(join(sp.exotic, ", ")))", "  ·  span_tol ", ts.span_tol)
+    println(io, "  axes        ", length(sp.sectors), " P-T sectors of $(sp.nP)×$(sp.nT), $(length(sp.X)) X, $(length(sp.R)) R, ",
+            "$(length(sp.Rw)) Rw, $(length(sp.la)) a, $(length(sp.Ru)) Ru")
+    print(io, "  memory      ", _human(_mapped_bytes(ts)), " mapped")
+end
+
+_set_name(ts::TableSet) = isempty(ts.dir) ? "in memory" : basename(ts.dir)
+_mapped_bytes(ts::TableSet) = sum(sizeof, (ts.f, ts.metal, ts.qfm, ts.deep, ts.um, ts.emog)) +
+                              sum(_mapped_bytes, ts.nodes; init = 0)
+
 # --- Composition at basalt fraction x on a source's line (a non-Earth table set: its own end-members)
 table_solid(x, src::RecordSource) = table_solid(x, settings(src))
+
+"""
+    table_solid(x, y, src::TableSource) -> Composition
+
+Composition at coordinates (`x`, `y`) of a table set with exotic slices: `(1 − Σy)·line(x) + Σ y_k·slice_k`, the slices'
+fractions `y` by name (`(crust = 0.3,)`) or in the set's order (a tuple or vector, `exotic_names(src)`), each ≥ 0 with
+`Σy ≤ 1`. `solid_position` recovers them (to rounding); a melt takes the same form.
+"""
+function table_solid(x, y, src::TableSource)
+    ts = src.ts
+    ye = _exotic_tuple(y, ts)
+    (all(>=(0), ye) && sum(ye) <= 1 + 1e-12) || throw(ArgumentError("exotic fractions must be ≥ 0 with a sum ≤ 1, got $y"))
+    ye === NOEXO && return table_solid(x, ts.spec.cs)                # no exotic material: the line's own, bitwise
+    wl = max(1 - sum(ye), 0.0)
+    v  = wl * table_solid(x, ts.spec.cs).w
+    for j in eachindex(ts.exotic)
+        v = v + ye[j] * _slice_comp(ts.exotic[j])
+    end
+    return Composition(v)
+end
+
+# --- Exotic fractions as the set's MAX_EXOTIC tuple: by name, or positional in the set's order
+function _exotic_tuple(y::NamedTuple, ts::TableSet)
+    names = ts.spec.exotic
+    for k in keys(y)
+        string(k) in names || throw(ArgumentError("no exotic slice :$k in the set (slices: $(join(names, ", ")))"))
+    end
+    return ntuple(j -> j <= length(names) ? Float64(get(y, Symbol(names[j]), 0.0)) : 0.0, Val(MAX_EXOTIC))
+end
+function _exotic_tuple(y::Union{Tuple,AbstractVector}, ts::TableSet)
+    K = length(ts.exotic)
+    length(y) <= MAX_EXOTIC && all(j -> iszero(y[j]), K+1:length(y)) ||
+        throw(ArgumentError("exotic fractions beyond the set's $K slices must be 0"))
+    return ntuple(j -> j <= length(y) ? Float64(y[j]) : 0.0, Val(MAX_EXOTIC))
+end
+
+"""
+    exotic_names(src::TableSource) -> Vector{String}
+
+The set's exotic slices in order (the positions of exotic fractions in `table_solid`, `solid_position` and the C/Fortran
+layout).
+"""
+exotic_names(src::TableSource) = copy(src.ts.spec.exotic)
 
 record(p::Point, src::LiveSource)  = solid_record(p, src.cs)
 record(p::Point, src::TableSource) = solid_record(p, src.ts)
@@ -245,12 +338,17 @@ and Fe³⁺/ΣFe `R` ∈ [-2, 1], and the solubility (H2O + OH) of the melt at b
 [K]. The same assembly as a solve's `Csat_solid` (at its Fe³⁺/ΣFe) and `Csat_melt`; below the set's lowest T of the
 P sector the point is taken at it, as in a solve. Outside the grid the edge values are taken (not flagged).
 `ws = Emblem.workspace(src)` reused across calls (one per task) avoids the per-call buffers: no allocation.
+In a set with exotic slices, `y_solid` and `y_melt` give the solid's and melt's fractions in them (by name or in the
+set's order, as `table_solid(x, y, src)`); empty: none.
 """
-function water_capacity(P::Real, T::Real, x_solid::Real, x_melt::Real, R::Real, src::TableSource, ws = workspace(src))
+function water_capacity(P::Real, T::Real, x_solid::Real, x_melt::Real, R::Real, src::TableSource, ws = workspace(src);
+                        y_solid = (), y_melt = ())
     (0 <= x_solid <= 1 && 0 <= x_melt <= 1) || throw(ArgumentError("basalt fractions must lie in [0, 1]"))
     (isfinite(R) && -2 <= R <= 1) || throw(ArgumentError("R = Fe³⁺/ΣFe must lie in [-2, 1], got $R"))
     cs = settings(src)
-    p  = Point(P = P, T = T, phi = 0, Oex = 0, C = 0, H = 0, solid = table_solid(x_solid, cs), melt = table_solid(x_melt, cs))
+    sol = isempty(y_solid) ? table_solid(x_solid, cs) : table_solid(x_solid, y_solid, src)
+    mel = isempty(y_melt) ? table_solid(x_melt, cs) : table_solid(x_melt, y_melt, src)
+    p  = Point(P = P, T = T, phi = 0, Oex = 0, C = 0, H = 0, solid = sol, melt = mel)
     return _water_capacity(ws, p, R, src)
 end
 
@@ -259,6 +357,94 @@ function _water_capacity(ws, p::Point, R, src::TableSource)
     q, _ = _T_floor(p, src)
     S    = solubility(MeltWaterTerm(q), zero(q.T))
     return (solid = _top_capacity(ws, q, R, src.ts), melt = S.H2O + S.OH)
+end
+
+# --- Names a caller may give a NAM slot (case-insensitive): the slot names, then the MAGEMin phase names that map to one
+#     slot (q, qtz -> coe; pl4tr -> pl; g -> grt; ...). cpx-type phases (aug, dio, omph, cpx) split over di, jd and cpxAl
+#     by composition in the records: give those slots instead
+const NAM_NAMES = let v = Pair{Symbol,Int}[s => NAM_SLOT[s] for s in NAM_SLOTS]
+    for (ph, law) in pairs(NAM_PHASE)
+        haskey(NAM_SLOT, law) && all(p -> lowercase(string(p.first)) != lowercase(string(ph)), v) &&
+            push!(v, ph => NAM_SLOT[law])
+    end
+    Tuple(v)
+end
+
+"""
+    nam_slot(name) -> Int
+
+Slot of the NAM `name` (`Symbol` or string, case-insensitive) in `NAM_SLOTS`: a slot name or a MAGEMin phase name of
+one slot (see `NAM_NAMES`); 0 if unknown.
+"""
+function nam_slot(name::Union{Symbol,AbstractString})
+    s = lowercase(string(name))
+    for (k, j) in NAM_NAMES
+        lowercase(string(k)) == s && return j
+    end
+    return 0
+end
+
+# --- Slots whose weight is not a mass fraction: the pyroxene Al terms (mass × Al saturation for opxAl, mass × IV-Al p.f.u.
+#     for cpxAl, as the records build them)
+const NAM_AL_SLOTS = (NAM_SLOT.opxAl, NAM_SLOT.cpxAl)
+
+@inline nam_mask(W) = reduce(|, ntuple(k -> W[k] != 0 ? nam_bit(k) : zero(UInt32), Val(N_NAM)))
+
+# --- Weights a NAMModes takes: finite, ≥ 0, mass fractions summing to ≤ 1 (the rest: dry phases)
+@inline nam_weights_ok(W) = all(w -> isfinite(w) & (w >= 0), W) &&
+                            sum(W) - W[NAM_SLOT.opxAl] - W[NAM_SLOT.cpxAl] <= 1 + 1e-9
+
+"""
+    NAMModes(; name = fraction, ...)
+    NAMModes(W::AbstractVector)
+
+Nominally anhydrous minerals of a rock of fixed mineralogy: mass fractions [g g⁻¹] per law slot of `NAM_SLOTS`, by name
+(`nam_slot`: e.g. `NAMModes(pl = 0.9, opx = 0.05, di = 0.05)`, repeated slots add up) or as the full slot vector. The
+fractions sum to ≤ 1; the rest counts as dry phases. The Al-term slots (`opxAl`, `cpxAl`) are not mass fractions (see
+`NAM_AL_SLOTS`) and stay 0 unless given: plain `opx`/`di` take the Al-free laws. For `water_capacity(P, T, m)`.
+"""
+struct NAMModes
+    W::SVector{N_NAM,Float64}
+    mask::UInt32                                  # slots with weight (what nam_laws evaluates)
+    function NAMModes(W::SVector{N_NAM,Float64})
+        nam_weights_ok(W) || throw(ArgumentError("NAM fractions must be finite and ≥ 0, mass fractions summing to ≤ 1"))
+        return new(W, nam_mask(W))
+    end
+end
+function NAMModes(W::AbstractVector{<:Real})
+    length(W) == N_NAM || throw(ArgumentError("NAMModes takes $N_NAM slot weights (NAM_SLOTS), got $(length(W))"))
+    return NAMModes(SVector{N_NAM,Float64}(W))
+end
+function NAMModes(; kw...)
+    W = zeros(MVector{N_NAM,Float64})
+    for (k, v) in kw
+        j = nam_slot(k)
+        j == 0 && throw(ArgumentError("unknown NAM :$k; slots: $(join(NAM_SLOTS, ", "))"))
+        W[j] += v
+    end
+    return NAMModes(SVector(W))
+end
+Base.broadcastable(m::NAMModes) = Ref(m)
+Base.show(io::IO, m::NAMModes) =
+    print(io, "NAMModes(", join(("$(NAM_SLOTS[k]) = $(m.W[k])" for k in 1:N_NAM if m.W[k] != 0), ", "), ")")
+
+"""
+    water_capacity(P, T, m::NAMModes) -> wt%
+
+Water capacity at a_H2O = 1 of a rock of fixed NAM mineralogy `m` at `P` [GPa] and `T` [K]: Σ fraction × law, with the
+laws of the solves (each clamped to its calibration box; bridgmanite and post-perovskite at their Al-free laws). No
+tables, MAGEMin or Fe³⁺/ΣFe; hydrous phases, the DHMS and the melt are not part of it. Allocation-free, AD-compatible.
+"""
+function water_capacity(P::Real, T::Real, m::NAMModes)
+    (isfinite(P) && isfinite(T) && P >= 0 && T > 0) ||
+        throw(ArgumentError("P [GPa] must be ≥ 0 and T [K] > 0, both finite; got P = $P, T = $T"))
+    return nam_capacity(P, T, m.W, m.mask)
+end
+
+# --- Σ W·law at a = 1 for the slot weights W and their mask (unchecked)
+@inline function nam_capacity(P, T, W, mask::UInt32)
+    L = nam_laws(P, T, mask)
+    return sum(W .* nam_lslot(L)) + (W[NAM_SLOT.pv] + W[NAM_SLOT.ppv] * L.rNo) * L.pv
 end
 
 const _CSAT = Base.fieldindex(Result, :Csat_solid)

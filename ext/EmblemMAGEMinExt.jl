@@ -475,4 +475,77 @@ function Emblem._generate(sp::TableSpec, path, tables, chunk)
     return nothing
 end
 
+
+# Edge scout (scout_edges)
+# ======================================================================================================
+
+# --- Levels of an exotic composition E's edge slices against the line of cs: sb24 probe along both edges
+#     (Emblem.SCOUT_PROBE), linear-interpolation misfit between the nodes 0, levels, 1 (RMS log10 fO2 + mode_weight ×
+#     RMS phase-mode distance, each scaled by the vertex-only misfit, arcsine weights along y); the n levels (with the
+#     fixed ones) of least misfit over the probe's y nodes, by exhaustive search
+function Emblem._scout(cs::CurveSettings, E::SVector, n::Int, fixed::Vector{Float64})
+    pb = Emblem.SCOUT_PROBE
+    ys = sort(unique(vcat(collect(pb.y), fixed)))
+    wy = [0 < y < 1 ? 1 / sqrt(y * (1 - y)) : 0.0 for y in ys]
+    wy ./= sum(wy)
+    probe = Dict(x => _scout_probe(table_solid(x, cs).w, E, ys, pb) for x in (0.0, 1.0))
+    node(lv) = sort!(vcat(1, [findfirst(==(t), ys)::Int for t in lv], length(ys)))
+    m0 = Dict(x => _scout_misfit(probe[x]..., wy, ys, node(Float64[])) for x in (0.0, 1.0))
+    M0 = max(m0[0.0][1] + m0[1.0][1], eps()); F0 = max(m0[0.0][2] + m0[1.0][2], eps())
+    J(lv) = sum(x -> (m = _scout_misfit(probe[x]..., wy, ys, node(lv)); pb.mode_weight * m[1] / M0 + m[2] / F0), (0.0, 1.0))
+    cand = [y for y in pb.y if 0 < y < 1 && !(y in fixed)]
+    best, Jb = Float64[], Inf
+    for c in _combos(cand, n)
+        j = J(vcat(fixed, c))
+        j < Jb && (best = c; Jb = j)
+    end
+    return (levels = best, J = Jb, J_vertex = J(Float64[]), J_fixed = J(fixed))
+end
+
+# --- Phase modes (y node, P-T-R point, phase; fluids out, normalised) and log10 fO2 (y node, point) along the edge from
+#     the line point L to E
+function _scout_probe(L, E, ys, pb)
+    Pv, Tv, Xv = Float64[], Float64[], Vector{Vector{Float64}}()
+    for R in pb.R, P in pb.P, T in pb.T, y in ys
+        push!(Pv, 10P); push!(Tv, T - 273.15)
+        push!(Xv, collect(sb24_bulk(Composition((1 - y) * L + y * E), R)))
+    end
+    o = multi_point_minimization(Pv, Tv, _data(:sb24); X = Xv, Xoxides = collect(SB24_OXIDES), sys_in = "wt",
+                                 name_solvus = true, progressbar = false)
+    names = sort(unique(ph for r in o for ph in r.ph if !(ph in FLUID_PHASES)))
+    ny = length(ys)
+    M  = zeros(ny, length(o) ÷ ny, length(names))
+    for (k, r) in enumerate(o)
+        i, j = mod1(k, ny), (k - 1) ÷ ny + 1
+        for (q, ph) in enumerate(r.ph)
+            ph in FLUID_PHASES || (M[i, j, findfirst(==(ph), names)] += r.ph_frac_wt[q])
+        end
+        s = sum(view(M, i, j, :))
+        s > 0 && (M[i, j, :] ./= s)
+    end
+    return M, reshape([r.fO2 for r in o], ny, :)
+end
+
+# --- Misfit of linear interpolation between the y nodes nd (indices): (RMS mode distance, RMS Δlog10 fO2), weights wy
+function _scout_misfit(M, F, wy, ys, nd)
+    em = ef = 0.0; nf = 0
+    for i in eachindex(ys)
+        k = clamp(searchsortedlast(nd, i), 1, length(nd) - 1)
+        a, b = nd[k], nd[k+1]
+        f = (ys[i] - ys[a]) / (ys[b] - ys[a])
+        for j in axes(M, 2)
+            d = 0.0
+            for q in axes(M, 3)
+                d += abs(M[i, j, q] - ((1 - f) * M[a, j, q] + f * M[b, j, q]))
+            end
+            em += wy[i] * (0.5d)^2
+            e = F[i, j] - ((1 - f) * F[a, j] + f * F[b, j])
+            isfinite(e) && (ef += wy[i] * e^2; nf += 1)
+        end
+    end
+    return sqrt(em / size(M, 2)), nf == 0 ? 0.0 : sqrt(ef / (nf / length(ys)))
+end
+
+_combos(v, n) = n == 0 ? [Float64[]] : [vcat(v[i], c) for i in eachindex(v) for c in _combos(v[i+1:end], n - 1)]
+
 end # module EmblemMAGEMinExt

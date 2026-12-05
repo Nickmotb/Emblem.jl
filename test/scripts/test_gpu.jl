@@ -80,14 +80,18 @@ end
     KernelAbstractions.synchronize(backend)
     res = Array(res)
     s64x = Settings(extras = sx.extras)
+    bfin, bH, bx = Int[], Int[], Int[]                                        # failing points
     for i in findall(==(CONVERGED), st)
         r = res[i]
-        @test isfinite(r.Csat_solid) && isfinite(r.Csat_melt) && all(isfinite, r.extras)
-        @test r.H_solid + r.H_melt + r.H_meltH2 + r.H_fluid ≈ p32[i].H rtol = 1e-3
+        isfinite(r.Csat_solid) && isfinite(r.Csat_melt) && all(isfinite, r.extras) || push!(bfin, i)
+        isapprox(r.H_solid + r.H_melt + r.H_meltH2 + r.H_fluid, p32[i].H; rtol = 1e-3) || push!(bH, i)
         p  = p64[i]; pc = point_constants(1e4p.P, p.T)
         c  = solve_fO2(p, pc, s64x, point_terms(p, pc, s64x, fe, wc), GPUDevice()).result
-        @test all(isapprox(a, b; rtol = 5e-2, atol = 1e-4) for (a, b) in zip(r.extras, c.extras))
+        all(isapprox(a, b; rtol = 5e-2, atol = 1e-4) for (a, b) in zip(r.extras, c.extras)) || push!(bx, i)
     end
+    @test bfin == Int[]
+    @test bH == Int[]                                                         # H budget closed
+    @test bx == Int[]                                                         # extras = Float64 lean profile
 end
 
 # Bulk launches (solve_points with GPUDevice(backend)) against the kernel's code run on the host (host_bulk)

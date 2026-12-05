@@ -3,7 +3,8 @@
 # Run in the EmblemC environment: julia --project=EmblemC EmblemC/build/gen_interfaces.jl
 using EmblemC, Emblem
 using EmblemC: INPUT_NAMES, OUTPUT_NAMES, TIMING_NAMES, DEVICE_NAMES, SETTING_NAMES, NIN, NOUT, NSTATE, NEXTRA, NTIMING,
-               NDEVICE, NSET, CAP_INPUT_NAMES, CAP_OUTPUT_NAMES, NCIN, NCOUT, IW_INPUT_NAMES, IW_OUTPUT_NAMES, NIWIN, NIWOUT
+               NDEVICE, NSET, CAP_INPUT_NAMES, CAP_OUTPUT_NAMES, NCIN, NCOUT, IW_INPUT_NAMES, IW_OUTPUT_NAMES, NIWIN, NIWOUT,
+               NEXO, EXO_NLEN
 
 const ROOT = dirname(@__DIR__)
 
@@ -15,11 +16,12 @@ end
 
 const SCALARS = [("NIN", NIN), ("NOUT", NOUT), ("NSTATE", NSTATE), ("NEXTRA", NEXTRA), ("NTIMING", NTIMING),
                  ("NDEVICE", NDEVICE), ("NSET", NSET), ("NCIN", NCIN), ("NCOUT", NCOUT), ("NIWIN", NIWIN), ("NIWOUT", NIWOUT),
+                 ("NEXO", NEXO), ("EXO_NLEN", EXO_NLEN),
                  ("FRAME_ABS", EmblemC.FRAME_ABS), ("FRAME_DFMQ", EmblemC.FRAME_DFMQ), ("FRAME_DIW", EmblemC.FRAME_DIW),
                  ("DEVICE_AUTO", EmblemC.DEVICE_AUTO), ("DEVICE_CPU", EmblemC.DEVICE_CPU), ("DEVICE_GPU", EmblemC.DEVICE_GPU),
                  ("OK", EmblemC.OK), ("ERR_NOT_READY", EmblemC.ERR_NOT_READY), ("ERR_INIT", EmblemC.ERR_INIT),
                  ("ERR_ARGUMENT", EmblemC.ERR_ARGUMENT), ("ERR_NO_GPU", EmblemC.ERR_NO_GPU),
-                 ("ERR_INTERNAL", EmblemC.ERR_INTERNAL), ("CELL_ERROR", EmblemC.CELL_ERROR),
+                 ("ERR_INTERNAL", EmblemC.ERR_INTERNAL), ("ERR_EXOTIC", EmblemC.ERR_EXOTIC), ("CELL_ERROR", EmblemC.CELL_ERROR),
                  ("REASON_REQUESTED", EmblemC.REASON_REQUESTED), ("REASON_NO_GPU_LIB", EmblemC.REASON_NO_GPU_LIB),
                  ("REASON_NO_DEVICE", EmblemC.REASON_NO_DEVICE), ("REASON_CALIBRATED", EmblemC.REASON_CALIBRATED),
                  ("REASON_GPU_FAILED", EmblemC.REASON_GPU_FAILED)]
@@ -84,6 +86,11 @@ function header()
        no tables needed (callable before emblem_init) */
     int32_t emblem_iw_layout(int32_t *sizes);
     int32_t emblem_iw_cells(int32_t n, const double *in, double *out, int32_t *status);
+    /* Exotic slices (crust, KREEP, ...) the caller uses, before emblem_init: k names (0..NEXO), names[k*EXO_NLEN],
+       EXO_NLEN characters each, blank- or NUL-padded. Each cell's input then has NIN + 2k rows: the base rows, the
+       solid's fractions in the k slices, the melt's (in this order); capacities NCIN + 2k. emblem_init returns
+       EMBLEM_ERR_EXOTIC if a name is not a slice of the loaded table set */
+    int32_t emblem_exotic_setup(int32_t k, const char *names);
     int32_t emblem_last_timing(double *t);
     int32_t emblem_device_info(double *info);
     int32_t emblem_finalize(void);
@@ -130,6 +137,8 @@ const FPROCS = [
     ("emblem_iw_cells", "emblem_iw_cells", "n, inp, out, status",
      ["integer(c_int), value :: n", "real(c_double), intent(in) :: inp(*)", "real(c_double), intent(out) :: out(*)",
       "integer(c_int), intent(out) :: status(*)"], "EMB_ERR_NOT_READY"),
+    ("emblem_exotic_setup_c", "emblem_exotic_setup", "k, names",
+     ["integer(c_int), value :: k", "character(kind=c_char), intent(in) :: names(*)"], "EMB_ERR_NOT_READY"),
     ("emblem_last_timing", "emblem_last_timing", "t", ["real(c_double), intent(out) :: t(*)"], "EMB_ERR_NOT_READY"),
     ("emblem_device_info", "emblem_device_info", "info", ["real(c_double), intent(out) :: info(*)"],
      "EMB_ERR_NOT_READY"),
@@ -190,19 +199,46 @@ function fortran(lib::Bool)
         emblem_init = emblem_init_c(trim(tables_dir)//c_null_char, trim(tag)//c_null_char, device_mode, precision)
       end function
 
+      ! Exotic slices this run uses, before emblem_init: their names (at most EMB_NEXO, each at most EMB_EXO_NLEN
+      ! characters), in the order of the cell's exotic rows: the solid's fractions at rows EMB_NIN+1 .. EMB_NIN+k, the
+      ! melt's at EMB_NIN+k+1 .. EMB_NIN+2k (capacities: after EMB_NCIN). EMB_ERR_ARGUMENT on too many or too long names
+      integer(c_int) function emblem_exotic_setup(names)
+        character(len=*), intent(in) :: names(:)
+        character(kind=c_char) :: buf(EMB_EXO_NLEN*EMB_NEXO)
+        character(len=len(names)) :: nm
+        integer :: j, c
+        emblem_exotic_setup = EMB_ERR_ARGUMENT
+        if (size(names) > EMB_NEXO) return
+        buf = ' '
+        do j = 1, size(names)
+          nm = adjustl(names(j))
+          if (len_trim(nm) > EMB_EXO_NLEN) return
+          do c = 1, len_trim(nm)
+            buf((j-1)*EMB_EXO_NLEN + c) = nm(c:c)
+          end do
+        end do
+        emblem_exotic_setup = emblem_exotic_setup_c(int(size(names), c_int), buf)
+      end function
+
       ! The library's layout matches this module's constants
-      logical function emblem_layout_ok()
-        integer(c_int) :: sz(7)
+      ! (nexo: the exotic slices set up, default 0: the cell stride is EMB_NIN + 2*nexo)
+      logical function emblem_layout_ok(nexo)
+        integer, intent(in), optional :: nexo
+        integer(c_int) :: sz(7), k
+        k = 0;  if (present(nexo)) k = int(nexo, c_int)
         emblem_layout_ok = emblem_layout(sz) == EMB_OK
-        emblem_layout_ok = emblem_layout_ok .and. all(sz == [EMB_NIN, EMB_NOUT, EMB_NSTATE, EMB_NEXTRA, &
+        emblem_layout_ok = emblem_layout_ok .and. all(sz == [EMB_NIN + 2_c_int*k, EMB_NOUT, EMB_NSTATE, EMB_NEXTRA, &
                                                             EMB_NTIMING, EMB_NDEVICE, EMB_NSET])
       end function
 
       ! The library's capacity layout matches this module's constants
-      logical function emblem_cap_layout_ok()
-        integer(c_int) :: sz(2)
+      ! (nexo as emblem_layout_ok: the capacity stride is EMB_NCIN + 2*nexo)
+      logical function emblem_cap_layout_ok(nexo)
+        integer, intent(in), optional :: nexo
+        integer(c_int) :: sz(2), k
+        k = 0;  if (present(nexo)) k = int(nexo, c_int)
         emblem_cap_layout_ok = emblem_cap_layout(sz) == EMB_OK
-        emblem_cap_layout_ok = emblem_cap_layout_ok .and. all(sz == [EMB_NCIN, EMB_NCOUT])
+        emblem_cap_layout_ok = emblem_cap_layout_ok .and. all(sz == [EMB_NCIN + 2_c_int*k, EMB_NCOUT])
       end function
 
       ! The library's IW layout matches this module's constants

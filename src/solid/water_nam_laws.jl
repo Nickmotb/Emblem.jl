@@ -108,7 +108,8 @@ function nam_laws(P, T, m::UInt32 = NAM_ALL)
     dm(p, Pd, Td) = exp((p[1] + p[2] * Pd - Td * (p[3] + p[4] * Pd + p[5] * Td + p[6])) / Td)
     Pq, Tq = clamp(P, 90.0, 135.0), clamp(T, 1000.0, 4000.0)
     rAl, rNo = h(:ppv) ? (1 / dm(F.ppv.al, Pq, Tq), 1 / dm(F.ppv.noal, Pq, Tq)) : (z, z)
-    return (ol = ol, opx = opx, opxAl = opxAl, di = di, jd = jd, cpxAl = cpxAl, grt = grt, coe = coe, pl = 0.0, wa = wa, ri = ri,
+    # plagioclase: constant 100 µg/g (no P-T law yet; the lunar best fit's anorthosite capacity, Wsol_ccrust = 0.01 wt%)
+    return (ol = ol, opx = opx, opxAl = opxAl, di = di, jd = jd, cpxAl = cpxAl, grt = grt, coe = coe, pl = 1e-2, wa = wa, ri = ri,
             hpx = hpx, ak = ri / 21, st = st, apbo = apbo, pv = 3e-3, rAl = rAl, rNo = rNo, mw = 5e-3, cf = 3e-3, capv = 0.0,
             crst = 1e-4)
 end

@@ -12,6 +12,10 @@ program smoke_f
   real(c_double), allocatable :: win(:,:), wref(:,:), wst(:), wout(:,:)
   integer(c_int), allocatable :: status(:), cstat(:), wstat(:)
   integer :: bad, badst, cbad, wbad, u, nbytes, nc, nw
+  real(c_double), allocatable :: ein(:,:), eref(:,:), est(:), estate(:,:), eout(:,:)
+  integer(c_int), allocatable :: estat(:)
+  integer :: ebad, ne, nein
+  character(len=4096) :: exo_dir
 
   call get_command_argument(1, tables); call get_command_argument(2, tag)
   call get_command_argument(3, refdir); call get_command_argument(4, arg)
@@ -91,8 +95,36 @@ program smoke_f
     if (wstat(k) /= nint(wst(k))) wbad = wbad + 1
   end do
   rc = emblem_finalize()
-  write(*, '(a,i0,a,i0,a,i0,a,i0,a,i0,a,i0)') 'fortran: threads ', nt, '  cells ', n, '  mismatched values ', bad, &
-                                         '  statuses ', badst, '  capacity mismatches ', cbad, '  IW mismatches ', wbad
+  ! exotic slices by name on the reference's synthetic set: a name it lacks, then kreepx, crustx (rows by name order)
+  open(newunit=u, file=trim(refdir)//'/exo_dir.txt', status='old'); read(u, '(a)') exo_dir; close(u)
+  if (emblem_exotic_setup(['nosuch']) /= EMB_OK) stop 'exotic setup (nosuch)'
+  if (emblem_init(exo_dir, tag, mode, prec) /= EMB_ERR_EXOTIC) stop 'an unknown exotic slice was accepted'
+  if (emblem_exotic_setup(['kreepx', 'crustx']) /= EMB_OK) stop 'exotic setup'
+  if (emblem_init(exo_dir, tag, mode, prec) /= EMB_OK) stop 'emblem_init with exotic slices'
+  if (.not. emblem_layout_ok(2)) stop 'exotic layout mismatch'
+  nein = EMB_NIN + 4
+  open(newunit=u, file=trim(refdir)//'/exo_in.bin', access='stream', form='unformatted', status='old')
+  inquire(unit=u, size=nbytes)
+  ne = nbytes / (8 * nein)
+  allocate(ein(nein, ne), eref(EMB_NOUT, ne), est(ne), estate(EMB_NSTATE, ne), eout(EMB_NOUT, ne), estat(ne))
+  read(u) ein; close(u)
+  open(newunit=u, file=trim(refdir)//'/exo_out.bin', access='stream', form='unformatted', status='old')
+  read(u) eref; close(u)
+  open(newunit=u, file=trim(refdir)//'/exo_status.bin', access='stream', form='unformatted', status='old')
+  read(u) est; close(u)
+  rc = emblem_reset_state(int(ne, c_int), estate)
+  rc = emblem_solve_cells(int(ne, c_int), ein, estate, 1_c_int, eout, estat)
+  if (rc /= EMB_OK) stop 'exotic solve'
+  eout(EMB_OUT_solve_us, :) = eref(EMB_OUT_solve_us, :)
+  ebad = count(.not. (eout == eref .or. (eout /= eout .and. eref /= eref) .or. &
+                      abs(eout - eref) <= rtol * (abs(eout) + abs(eref)) + 1d-18))
+  do k = 1, ne
+    if (estat(k) /= nint(est(k))) ebad = ebad + 1
+  end do
+  rc = emblem_finalize()
+  write(*, '(a,i0,a,i0,a,i0,a,i0,a,i0,a,i0,a,i0)') 'fortran: threads ', nt, '  cells ', n, '  mismatched values ', bad, &
+                                         '  statuses ', badst, '  capacity mismatches ', cbad, '  IW mismatches ', wbad, &
+                                         '  exotic mismatches ', ebad
   call emblem_stop()
-  if (bad /= 0 .or. badst /= 0 .or. cbad /= 0 .or. wbad /= 0) error stop 1
+  if (bad /= 0 .or. badst /= 0 .or. cbad /= 0 .or. wbad /= 0 .or. ebad /= 0) error stop 1
 end program smoke_f

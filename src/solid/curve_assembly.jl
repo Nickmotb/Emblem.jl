@@ -45,10 +45,16 @@ struct WaterPT{L}
     μ0::Float64                           # μ_H2O of the map at a = 1 [J mol⁻¹]
 end
 
+#     Laws per slot, NAM_SLOTS order, in the laws' own number type (pv and ppv 0: set per record or per call)
+@inline function nam_lslot(L)
+    z = zero(L.ol)
+    return SVector{N_NAM}(promote(L.ol, L.opx, L.opxAl, L.di, L.jd, L.cpxAl, L.grt, L.coe, L.pl, L.wa, L.ri, L.hpx,
+                                  L.ak, L.st, L.apbo, z, z, L.mw, L.cf, L.capv, L.crst)...)
+end
+
 function water_pt(P, T, m::UInt32 = NAM_ALL)
     L = nam_laws(P, T, m)
-    Lslot = SVector{N_NAM,Float64}(L.ol, L.opx, L.opxAl, L.di, L.jd, L.cpxAl, L.grt, L.coe, L.pl, L.wa, L.ri, L.hpx,
-                                   L.ak, L.st, L.apbo, 0.0, 0.0, L.mw, L.cf, L.capv, L.crst)
+    Lslot = SVector{N_NAM,Float64}(nam_lslot(L))
     dh = (m & NAM_DHMS) != 0
     G  = dh ? ntuple(i -> g_ko(KO17[i], P, T), Val(17)) : ntuple(_ -> NaN, Val(17))
     μ0 = dh ? mu_h2o(P, T) + R_GAS * T * ln_ah2o(P, T, AH2O_MAP) : NaN
@@ -150,6 +156,8 @@ function deep_weight(db::Symbol, P, cs::CurveSettings)
     lo, hi = db === :mbe ? cs.Pmbe : cs.Phand
     return clamp((P - lo) / (hi - lo), 0.0, 1.0)
 end
+# --- Of a record: its database's, or the exotic mixture's (the fractions' mix of each part's hand-over)
+@inline deep_weight(rec::SolidRecord, cs::CurveSettings) = has_exotic(rec) ? rec.wd : deep_weight(rec.db, rec.P, cs)
 
 # --- NAM slots a record weighs: its NAM terms and its MSH-type phases (the DHMS term's NAM part)
 @inline function slot_mask(r::NAMRecord)
@@ -172,7 +180,7 @@ const KO_PARTNER_MASK = nam_bit(NAM_SLOT.wa) | nam_bit(NAM_SLOT.ri) | nam_bit(NA
 #     laws where a DHMS can form), the buffered records below it, and extra records (a buffered record at another
 #     Fe³⁺/ΣFe). A law outside it has no weight anywhere, so water_pt(P, T, laws_needed(...)) gives the same results
 function laws_needed(rec::SolidRecord, cs::CurveSettings, extra::NAMRecord...)
-    wd = deep_weight(rec.db, rec.P, cs)
+    wd = deep_weight(rec, cs)
     m  = UInt32(0)
     if wd > 0
         for r in rec.deep
@@ -203,10 +211,13 @@ end
 #     (um: the buffered record at a = 1 and R, unused above the hand-over); or from the record's parts (P, database,
 #     sb24 records deep on nodes Rs)
 top_capacity(rec::SolidRecord, um::NAMRecord, R, cs::CurveSettings, wp::WaterPT = water_pt(rec.P, rec.T)) =
-    top_capacity(rec.P, rec.db, rec.deepR, rec.deep, um, R, cs, wp)
+    top_capacity(rec.P, deep_weight(rec, cs), rec.deepR, rec.deep, um, R, cs, wp)
 
-function top_capacity(P, db::Symbol, Rs, deep, um::NAMRecord, R, cs::CurveSettings, wp::WaterPT)
-    wd = deep_weight(db, P, cs)
+top_capacity(P, db::Symbol, Rs, deep, um::NAMRecord, R, cs::CurveSettings, wp::WaterPT) =
+    top_capacity(P, deep_weight(db, P, cs), Rs, deep, um, R, cs, wp)
+
+# --- Same with the hand-over weight wd given (an exotic mixture's)
+function top_capacity(P, wd::AbstractFloat, Rs, deep, um::NAMRecord, R, cs::CurveSettings, wp::WaterPT)
     Cd = wd > 0 ? deep_capacity(deep_record(Rs, deep, R), wp, 1.0, cs) : 0.0
     C  = wd >= 1 ? Cd : (1 - wd) * max(um_capacity(um, wp, 1.0, cs), 1e-10) + wd * Cd
     return max(C, 1e-10)
@@ -336,7 +347,7 @@ water_curve(rec::SolidRecord, R, cs::CurveSettings) = water_curve!(WaterBuffers(
 
 # --- Same, built in the buffers wb; wp: water_pt at the record's (P, T)
 function water_curve!(wb::WaterBuffers, rec::SolidRecord, R, cs::CurveSettings, wp::WaterPT = water_pt(rec.P, rec.T))
-    wd = deep_weight(rec.db, rec.P, cs)
+    wd = deep_weight(rec, cs)
     wd < 1 && rec.la != cs.la && throw(ArgumentError("record activity nodes differ from the settings"))
     r  = deep_record(rec, R)
     la = copyto!(resize!(wb.la, length(cs.la)), cs.la)

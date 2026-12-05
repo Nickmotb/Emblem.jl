@@ -55,7 +55,7 @@ Emblem.refresh(rec::SolidRecord, ::Point, R, ::_FixedSource) = rec
                     s in (:pv, :ppv) && continue
                     v = getfield(L, s)
                     pair = (s === :ak && Emblem.nam_has(m, NAM_SLOT.ri)) || (s === :ri && Emblem.nam_has(m, NAM_SLOT.ak))   # ak = ri / 21
-                    nbad += Emblem.nam_has(m, k) || pair ? !(v === getfield(full, s)) : !(v == 0 || s in (:mw, :cf, :crst))
+                    nbad += Emblem.nam_has(m, k) || pair ? !(v === getfield(full, s)) : !(v == 0 || s in (:mw, :cf, :crst, :pl))
                 end
                 Emblem.nam_has(m, NAM_SLOT.ppv) && (nbad += !(L.rAl === full.rAl && L.rNo === full.rNo))
             end
@@ -301,4 +301,37 @@ Emblem.refresh(rec::SolidRecord, ::Point, R, ::_FixedSource) = rec
         o   = outputs(pt(), bad)
         @test o.redox_regime == Emblem.REDOX_UNSOLVED && isnan(o.dIW) && o.result.status == Emblem.NOT_SOLVED
     end
+end
+
+@testset "NAM capacity of a fixed mineralogy (water_capacity(P, T, ::NAMModes))" begin
+    W  = water_capacity
+    pl = NAMModes(pl = 1.0)
+    @test nam_laws(0.1, 800.0).pl == 1e-2 && W(0.1, 800.0, pl) == 1e-2 && W(5.0, 250.0, pl) == 1e-2   # constant
+    # Names: slots, MAGEMin aliases (case-insensitive), repeated slots add; the slot vector form agrees
+    m = NAMModes(PL = 0.5, plg = 0.4, Qtz = 0.05, opx = 0.05)
+    @test m.W[NAM_SLOT.pl] == 0.9 && m.W[NAM_SLOT.coe] == 0.05 && Emblem.nam_slot("fper") == NAM_SLOT.mw
+    @test NAMModes(collect(m.W)).W == m.W && m.mask == Emblem.nam_mask(m.W)
+    @test_throws ArgumentError NAMModes(aug = 0.1)                 # cpx-type phase: give di/jd/cpxAl
+    @test_throws ArgumentError NAMModes(pl = 0.9, ol = 0.2)       # mass fractions over 1
+    @test_throws ArgumentError NAMModes(pl = -0.1)
+    @test NAMModes(opx = 0.9, opxAl = 0.9, cpxAl = 0.5).W[NAM_SLOT.opxAl] == 0.9   # Al terms: not mass fractions
+    @test_throws ArgumentError W(-1.0, 800.0, m)
+    @test_throws ArgumentError W(0.1, 0.0, m)
+    @test_throws ArgumentError W(NaN, 800.0, m)
+    # = the solves' Σ W·law at a = 1 (nam_water, Al-free pv/ppv) for weights in every slot, through the P-T range
+    w = [0.03 + 0.01k for k in 1:N_NAM]; w[[NAM_SLOT.opxAl, NAM_SLOT.cpxAl]] .= 0.02; w ./= 1.05sum(w)
+    mw = NAMModes(w); r = NAMRecord(mw.W, zero(mw.W), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    for (P, T) in ((0.0, 300.0), (0.2, 900.0), (3.0, 1500.0), (18.0, 1900.0), (110.0, 2600.0))
+        @test W(P, T, mw) ≈ Emblem.nam_water(r, water_pt(P, T), 1.0, false) rtol = 1e-14
+    end
+    # Only the weighted laws are evaluated, same values; allocation-free, inferred, differentiable
+    @test W(1.0, 1300.0, NAMModes(ol = 0.6, opx = 0.4)) ==
+          0.6nam_laws(1.0, 1300.0).ol + 0.4nam_laws(1.0, 1300.0).opx
+    @inferred W(0.1, 800.0, m)
+    f(P, T, m) = @allocated W(P, T, m)
+    f(0.1, 800.0, m); @test f(0.1, 800.0, m) == 0
+    g = Emblem.ForwardDiff.gradient(x -> W(x[1], x[2], m), [0.1, 1100.0])
+    h = 1e-6
+    @test g[1] ≈ (W(0.1 + h, 1100.0, m) - W(0.1 - h, 1100.0, m)) / 2h rtol = 1e-5
+    @test W.([0.1, 0.2], [800.0, 900.0], m) == [W(0.1, 800.0, m), W(0.2, 900.0, m)]   # broadcasts over P, T
 end

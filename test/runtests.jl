@@ -70,6 +70,7 @@ end
     include("scripts/test_fixed_fO2.jl")
     include("scripts/test_constraints.jl") # open-system constraints (Fix)
     include("scripts/test_tables.jl")
+    include("scripts/test_exotic.jl")      # exotic slices (synthetic, from :coarse): positions, mixing, capacities
     include("scripts/test_bulk.jl")
     include("scripts/test_gpu_bulk.jl")    # host side of GPU bulk (launches: test_gpu.jl)
     include("scripts/test_contract.jl")    # inference, 0 B, JET per entry point, precision and profile
