@@ -88,6 +88,7 @@ function exercise()
     init(DEVICE_CPU, 64) == EmblemC.ERR_EXOTIC || error("an exotic name the set lacks was accepted")
     check(EmblemC.emblem_exotic_setup(Cint(0), Ptr{UInt8}(C_NULL)))
     check(init(DEVICE_AUTO, 64))
+    check(EmblemC.emblem_exotic_oxides(Cint(0), Ptr{Float64}(C_NULL)))
     check(init(DEVICE_CPU, 64)); calls((10, 200))           # serial, threaded
     return nothing
 end

@@ -431,6 +431,29 @@ Base.@ccallable function emblem_exotic_setup(k::Cint, names::Ptr{UInt8})::Cint
     end
 end
 
+# --- Compositions of the caller's exotic slices (after emblem_init): w[NOX*k], column j the slice named j-th in
+#     emblem_exotic_setup, normalised mass fractions (SiO2 MgO FeO CaO Al2O3 Na2O Cr2O3, FeO total); k = the names' count
+Base.@ccallable function emblem_exotic_oxides(k::Cint, w::Ptr{Float64})::Cint
+    _ready() || return ERR_NOT_READY
+    ex = CTX[].ex
+    (k == ex.K && (k == 0 || w != C_NULL)) || return ERR_ARGUMENT
+    try
+        ts = CTX[].src.ts
+        for i in eachindex(ts.exotic)
+            j = ex.slot[i]
+            j > 0 || continue
+            c = Emblem._slice_comp(ts.exotic[i])
+            c = c / sum(c)
+            for o in 1:NOX
+                unsafe_store!(w, c[o], (j - 1) * NOX + o)
+            end
+        end
+        return OK
+    catch
+        return ERR_INTERNAL
+    end
+end
+
 # --- Capacity layout sizes: [NCIN + 2K, NCOUT]
 Base.@ccallable function emblem_cap_layout(sizes::Ptr{Cint})::Cint
     sizes == C_NULL && return ERR_ARGUMENT

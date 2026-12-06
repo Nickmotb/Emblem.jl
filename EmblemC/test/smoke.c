@@ -153,6 +153,9 @@ int main(int argc, char **argv) {
     CHECK(emblem_exotic_setup(2, nm));
     CHECK(emblem_init(exo_dir, "coarse", mode, prec));
     int32_t esz[7]; CHECK(emblem_layout(esz));
+    double ew[2 * EMBLEM_NOX], es0 = 0, es1 = 0; CHECK(emblem_exotic_oxides(2, ew));
+    for (int o = 0; o < EMBLEM_NOX; o++) { es0 += ew[o]; es1 += ew[EMBLEM_NOX + o]; }
+    if (fabs(es0 - 1) > 1e-12 || fabs(es1 - 1) > 1e-12 || ew[2] == ew[EMBLEM_NOX + 2]) { fprintf(stderr, "exotic oxides\n"); return 1; }
     const int ne_in = EMBLEM_NIN + 4;
     if (esz[0] != ne_in) { fprintf(stderr, "exotic layout %d != %d\n", esz[0], ne_in); return 1; }
     long nei, ner, nes;

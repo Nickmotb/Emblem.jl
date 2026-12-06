@@ -20,6 +20,7 @@ module emblem_api
   integer(c_int), parameter :: EMB_NIWOUT            = 2
   integer(c_int), parameter :: EMB_NEXO              = 4
   integer(c_int), parameter :: EMB_EXO_NLEN          = 16
+  integer(c_int), parameter :: EMB_NOX               = 7
   integer(c_int), parameter :: EMB_FRAME_ABS         = 0
   integer(c_int), parameter :: EMB_FRAME_DFMQ        = 1
   integer(c_int), parameter :: EMB_FRAME_DIW         = 2
@@ -240,6 +241,12 @@ contains
     integer(c_int), value :: k
     character(kind=c_char), intent(in) :: names(*)
     emblem_exotic_setup_c = EMB_ERR_NOT_READY
+  end function
+
+  integer(c_int) function emblem_exotic_oxides(k, w)
+    integer(c_int), value :: k
+    real(c_double), intent(out) :: w(*)
+    emblem_exotic_oxides = EMB_ERR_NOT_READY
   end function
 
   integer(c_int) function emblem_last_timing(t)

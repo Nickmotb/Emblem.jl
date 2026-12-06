@@ -254,6 +254,11 @@ core(r) = (getfield(r, i) for i in 3:2+length(EmblemC.CORE_NAMES))
         @test emblem_init(Base.unsafe_convert(Cstring, dir), Base.unsafe_convert(Cstring, "coarse"), Cint(1), Cint(64)) == OK
         ex = EmblemC.CTX[].ex
         @test ex.K == 2 && ex.slot == (2, 1, 0, 0) && ex.nin == NIN + 4 && ex.ncin == EmblemC.NCIN + 4
+        ow = zeros(EmblemC.NOX, 2)                                    # compositions in the caller's order
+        @test EmblemC.emblem_exotic_oxides(Cint(2), pointer(ow)) == OK &&
+              ow[:, 1] == Emblem._slice_comp(EmblemC.CTX[].src.ts.exotic[2]) / sum(Emblem._slice_comp(EmblemC.CTX[].src.ts.exotic[2])) &&
+              ow[:, 2] == Emblem._slice_comp(EmblemC.CTX[].src.ts.exotic[1]) / sum(Emblem._slice_comp(EmblemC.CTX[].src.ts.exotic[1]))
+        @test EmblemC.emblem_exotic_oxides(Cint(1), pointer(ow)) == EmblemC.ERR_ARGUMENT
         @test emblem_layout(pointer(sz)) == OK && sz[1] == NIN + 4
         @test EmblemC.emblem_cap_layout(pointer(sc2)) == OK && sc2[1] == EmblemC.NCIN + 4
         esrc = EmblemC.CTX[].src; ews = workspace(esrc); lsrc = TableSource("coarse"; dir = GEN)

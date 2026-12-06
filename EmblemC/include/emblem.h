@@ -21,6 +21,7 @@ extern "C" {
 #define EMBLEM_NIWOUT            2
 #define EMBLEM_NEXO              4
 #define EMBLEM_EXO_NLEN          16
+#define EMBLEM_NOX               7
 #define EMBLEM_FRAME_ABS         0
 #define EMBLEM_FRAME_DFMQ        1
 #define EMBLEM_FRAME_DIW         2
@@ -183,6 +184,9 @@ int32_t emblem_iw_cells(int32_t n, const double *in, double *out, int32_t *statu
    solid's fractions in the k slices, the melt's (in this order); capacities NCIN + 2k. emblem_init returns
    EMBLEM_ERR_EXOTIC if a name is not a slice of the loaded table set */
 int32_t emblem_exotic_setup(int32_t k, const char *names);
+/* Their compositions, after emblem_init: w[NOX*k] normalised mass fractions (SiO2 MgO FeO CaO Al2O3 Na2O Cr2O3),
+   column j the slice named j-th; k as given to emblem_exotic_setup */
+int32_t emblem_exotic_oxides(int32_t k, double *w);
 int32_t emblem_last_timing(double *t);
 int32_t emblem_device_info(double *info);
 int32_t emblem_finalize(void);

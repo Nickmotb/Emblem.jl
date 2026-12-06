@@ -4,7 +4,7 @@
 using EmblemC, Emblem
 using EmblemC: INPUT_NAMES, OUTPUT_NAMES, TIMING_NAMES, DEVICE_NAMES, SETTING_NAMES, NIN, NOUT, NSTATE, NEXTRA, NTIMING,
                NDEVICE, NSET, CAP_INPUT_NAMES, CAP_OUTPUT_NAMES, NCIN, NCOUT, IW_INPUT_NAMES, IW_OUTPUT_NAMES, NIWIN, NIWOUT,
-               NEXO, EXO_NLEN
+               NEXO, EXO_NLEN, NOX
 
 const ROOT = dirname(@__DIR__)
 
@@ -16,7 +16,7 @@ end
 
 const SCALARS = [("NIN", NIN), ("NOUT", NOUT), ("NSTATE", NSTATE), ("NEXTRA", NEXTRA), ("NTIMING", NTIMING),
                  ("NDEVICE", NDEVICE), ("NSET", NSET), ("NCIN", NCIN), ("NCOUT", NCOUT), ("NIWIN", NIWIN), ("NIWOUT", NIWOUT),
-                 ("NEXO", NEXO), ("EXO_NLEN", EXO_NLEN),
+                 ("NEXO", NEXO), ("EXO_NLEN", EXO_NLEN), ("NOX", NOX),
                  ("FRAME_ABS", EmblemC.FRAME_ABS), ("FRAME_DFMQ", EmblemC.FRAME_DFMQ), ("FRAME_DIW", EmblemC.FRAME_DIW),
                  ("DEVICE_AUTO", EmblemC.DEVICE_AUTO), ("DEVICE_CPU", EmblemC.DEVICE_CPU), ("DEVICE_GPU", EmblemC.DEVICE_GPU),
                  ("OK", EmblemC.OK), ("ERR_NOT_READY", EmblemC.ERR_NOT_READY), ("ERR_INIT", EmblemC.ERR_INIT),
@@ -91,6 +91,9 @@ function header()
        solid's fractions in the k slices, the melt's (in this order); capacities NCIN + 2k. emblem_init returns
        EMBLEM_ERR_EXOTIC if a name is not a slice of the loaded table set */
     int32_t emblem_exotic_setup(int32_t k, const char *names);
+    /* Their compositions, after emblem_init: w[NOX*k] normalised mass fractions (SiO2 MgO FeO CaO Al2O3 Na2O Cr2O3),
+       column j the slice named j-th; k as given to emblem_exotic_setup */
+    int32_t emblem_exotic_oxides(int32_t k, double *w);
     int32_t emblem_last_timing(double *t);
     int32_t emblem_device_info(double *info);
     int32_t emblem_finalize(void);
@@ -139,6 +142,8 @@ const FPROCS = [
       "integer(c_int), intent(out) :: status(*)"], "EMB_ERR_NOT_READY"),
     ("emblem_exotic_setup_c", "emblem_exotic_setup", "k, names",
      ["integer(c_int), value :: k", "character(kind=c_char), intent(in) :: names(*)"], "EMB_ERR_NOT_READY"),
+    ("emblem_exotic_oxides", "emblem_exotic_oxides", "k, w",
+     ["integer(c_int), value :: k", "real(c_double), intent(out) :: w(*)"], "EMB_ERR_NOT_READY"),
     ("emblem_last_timing", "emblem_last_timing", "t", ["real(c_double), intent(out) :: t(*)"], "EMB_ERR_NOT_READY"),
     ("emblem_device_info", "emblem_device_info", "info", ["real(c_double), intent(out) :: info(*)"],
      "EMB_ERR_NOT_READY"),

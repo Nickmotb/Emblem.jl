@@ -18,6 +18,7 @@ const INPUT_NAMES = (:P,        # pressure [GPa]
                      :x_melt)   # basalt fraction of the melt's line part [-], 0..1
 const NEXO     = Emblem.MAX_EXOTIC        # most exotic slices a caller can name
 const EXO_NLEN = 16                       # characters per slice name (emblem_exotic_setup; blank-padded)
+const NOX      = Emblem.N_OXIDES          # oxides of a slice composition (emblem_exotic_oxides: SiO2 MgO FeO CaO Al2O3 Na2O Cr2O3)
 
 # --- Output per cell: the Result fields after status and iters (fractions of the cell mass, Csat in wt%), the
 #     extras below, then the cell's Oex (the input for closed solves, the implied budget for imposed-fO2 solves)

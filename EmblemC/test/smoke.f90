@@ -13,6 +13,7 @@ program smoke_f
   integer(c_int), allocatable :: status(:), cstat(:), wstat(:)
   integer :: bad, badst, cbad, wbad, u, nbytes, nc, nw
   real(c_double), allocatable :: ein(:,:), eref(:,:), est(:), estate(:,:), eout(:,:)
+  real(c_double) :: exw(EMB_NOX, 2)
   integer(c_int), allocatable :: estat(:)
   integer :: ebad, ne, nein
   character(len=4096) :: exo_dir
@@ -102,6 +103,8 @@ program smoke_f
   if (emblem_exotic_setup(['kreepx', 'crustx']) /= EMB_OK) stop 'exotic setup'
   if (emblem_init(exo_dir, tag, mode, prec) /= EMB_OK) stop 'emblem_init with exotic slices'
   if (.not. emblem_layout_ok(2)) stop 'exotic layout mismatch'
+  if (emblem_exotic_oxides(2, exw) /= EMB_OK) stop 'exotic oxides'
+  if (abs(sum(exw(:,1)) - 1) > 1d-12 .or. abs(sum(exw(:,2)) - 1) > 1d-12 .or. exw(3,1) == exw(3,2)) stop 'exotic oxides values'
   nein = EMB_NIN + 4
   open(newunit=u, file=trim(refdir)//'/exo_in.bin', access='stream', form='unformatted', status='old')
   inquire(unit=u, size=nbytes)
