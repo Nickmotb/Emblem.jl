@@ -1,6 +1,7 @@
 # Builds libemblem with PackageCompiler into EmblemC/build/libemblem/{lib (bin on Windows),include,share} (a GPU flavour:
 # build/libemblem-<gpu>/).
 #   julia --project=EmblemC/build EmblemC/build/build_library.jl [--gpu=none|cuda|metal|amdgpu] [--cpu=<target>] [--cc=<compiler>]
+# (C compiler: --cc, JULIA_CC, CC, else the first of cc, gcc, clang that works)
 # Build on each target architecture (Euler for production). --cpu=native for the build machine only. A GPU flavour is
 # best built on a machine with that GPU (the precompile run then exercises the GPU branch).
 using PackageCompiler
@@ -30,23 +31,26 @@ const BACKENDS = Dict("cuda" => ("CUDA", "052768ef-5323-5732-b1bb-66c8b64840ba")
                       "amdgpu" => ("AMDGPU", "21141c5a-9bdb-4563-92ae-f87d6854732e"))
 GPU == "none" || haskey(BACKENDS, GPU) || error("--gpu=$GPU: one of none, $(join(sort(collect(keys(BACKENDS))), ", "))")
 
-# --- C compiler: --cc, else JULIA_CC, else the first of cc, gcc, clang that links a shared library here; on Windows
-#     none found is fine (PackageCompiler's own MinGW)
+# --- C compiler: --cc, else JULIA_CC, else CC, else the first of cc, gcc, clang that compiles and links a shared library
+#     here; on Windows none found is fine (PackageCompiler's own MinGW). The probe includes the system headers
+#     PackageCompiler's julia_init.c uses: a compiler whose own headers are hidden (Euler: the system cc under the module
+#     stack's CPATH, "stddef.h: No such file") fails here, not after the sysimage
 function links(cc)
     Sys.which(first(Base.shell_split(cc))) === nothing && return false
     mktempdir() do d
-        write(joinpath(d, "t.c"), "int emblem_probe(void) { return 0; }\n")
-        success(pipeline(`$(Base.shell_split(cc)) -shared -fPIC $(joinpath(d, "t.c")) -o $(joinpath(d, "t.so"))`;
+        write(joinpath(d, "t.c"), "#include <limits.h>\n#include <stddef.h>\n#include <stdio.h>\n#include <stdlib.h>\n" *
+                                  "#include <string.h>\nint emblem_probe(void) { return (int)strlen(\"\") + (CHAR_BIT - 8); }\n")
+        success(pipeline(`$(Base.shell_split(cc)) -std=gnu11 -shared -fPIC $(joinpath(d, "t.c")) -o $(joinpath(d, "t.so"))`;
                          stdout = devnull, stderr = devnull))
     end
 end
-const CC = something(opt("cc", nothing), get(ENV, "JULIA_CC", nothing), filter(links, ["cc", "gcc", "clang"])...,
-                     Some(nothing))
+const CC = something(opt("cc", nothing), get(ENV, "JULIA_CC", nothing), get(ENV, "CC", nothing),
+                     filter(links, ["cc", "gcc", "clang"])..., Some(nothing))
 if CC === nothing
-    Sys.iswindows() || error("no C compiler links a shared library here; pass --cc=<compiler>")
+    Sys.iswindows() || error("no C compiler compiles and links a shared library here; pass --cc=<compiler>")
     println("C compiler: PackageCompiler's MinGW")
 else
-    links(CC) || error("--cc/JULIA_CC = $CC cannot link a shared library here")
+    links(CC) || error("C compiler $CC (--cc, JULIA_CC or CC) cannot compile and link a shared library here")
     println("C compiler: ", CC)
 end
 
