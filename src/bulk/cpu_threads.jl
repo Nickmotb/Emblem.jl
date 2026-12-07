@@ -171,6 +171,8 @@ function _gpu_points!(out, pts, src::RecordSource, s::Settings, dev::GPUDevice, 
     src isa TableSource || throw(ArgumentError("GPU bulk solves need a TableSource (curves interpolated on the host): " *
                                                "use TableSource(:default) or another generated set (list_tables())"))
     (batch > 0 && ntasks > 0) || throw(ArgumentError("batch and ntasks must be positive"))
+    _bulk_type(pts, fix) <: AbstractFloat || throw(ArgumentError("GPU bulk solves take Float64 or Float32 points and " *
+        "Fix values, got $(_bulk_type(pts, fix)): differentiate (ForwardDiff) on the CPU (CPUDevice)"))
     errs = _BulkErrors()
     isempty(pts) || _gpu_bulk!(out, pts, src, s, dev, state, Int(ntasks), Int(batch), errs, fix)
     _bulk_report(errs, length(pts))
