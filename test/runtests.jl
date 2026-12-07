@@ -2,8 +2,8 @@ using Emblem
 using Test
 using Aqua
 
-# JET: Run static analysis only for Julia versions that released.
-const RUN_JET = isempty(VERSION.prerelease)
+# JET: released Julia 1.13+ only (older JETs report Base internals reached from generic signatures)
+const RUN_JET = isempty(VERSION.prerelease) && VERSION >= v"1.13"
 @static if RUN_JET
     using JET
 end

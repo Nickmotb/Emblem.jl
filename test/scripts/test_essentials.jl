@@ -54,8 +54,10 @@ Osum(r) = r.O_solid + r.O_melt + r.O_meltCO2 + r.O_carbonate + r.O_fluid + r.O_m
         cold(p) = _solve_point(ws, p, src, s, CPUDevice()).result
         seed(p, q) = PointState(_solve_point(ws, p, src, s, CPUDevice(), q))
         foreach(cold, pts); foreach(i -> seed(moved[i], prev[i]), eachindex(pts))
-        @test maximum(p -> (@allocated cold(p)), pts) == 0
-        @test maximum(i -> (@allocated seed(moved[i], prev[i])), eachindex(pts)) == 0
+        # Before Julia 1.13, Pkg.test's forced --check-bounds=yes leaves allocations in the solve (0 B by default)
+        nb = VERSION < v"1.13" && Base.JLOptions().check_bounds == 1
+        @test maximum(p -> (@allocated cold(p)), pts) == 0 skip = nb
+        @test maximum(i -> (@allocated seed(moved[i], prev[i])), eachindex(pts)) == 0 skip = nb
         @static if @isdefined(RUN_JET) && RUN_JET
             JET.@test_opt target_modules = (Emblem,) _solve_point(ws, pts[1], src, s, CPUDevice())
         end
