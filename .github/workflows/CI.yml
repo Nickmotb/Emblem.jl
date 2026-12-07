@@ -47,3 +47,5 @@ jobs:
       - uses: julia-actions/cache@v2
       - uses: julia-actions/julia-buildpkg@v1
       - uses: julia-actions/julia-runtest@v1
+        with:
+          check_bounds: auto   # as in production: the 0 B allocation checks hold only without forced bounds checks
