@@ -12,6 +12,15 @@ const OX       = (SiO2 = 1, MgO = 2, FeO = 3, CaO = 4, Al2O3 = 5, Na2O = 6, Cr2O
 const N_OXIDES = length(OX)
 
 # --- Normalization block
+"""
+    Composition(w::SVector{7})
+    Composition(oxides, values)
+
+Oxide mass fractions of a solid or a melt, in the order SiO₂, MgO, FeO (total iron), CaO, Al₂O₃, Na₂O, Cr₂O₃
+(`Emblem.OX`), normalised to sum 1. `Composition([:SiO2, :MgO, …], values)` takes any subset of these oxides in any
+order; missing ones are 0. Values must be finite, ≥ 0, with a positive sum. `c[Emblem.OX.FeO]` reads one oxide.
+On the em0-em1 line of a table set, `table_solid(x)` builds it.
+"""
 struct Composition{F<:Real}
     w::SVector{N_OXIDES,F}
     function Composition{F}(w::SVector{N_OXIDES,<:Real}) where {F<:Real}
@@ -147,6 +156,15 @@ Adapt.@adapt_structure SolidWaterCurve
 # ======================================================================================================
 
 # --- Point-wise input data
+"""
+    Point(; P, T, phi, Oex, C, H, solid::Composition, melt::Composition)
+
+One parcel to solve: pressure `P` [GPa], temperature `T` [K], melt mass fraction `phi` ∈ [0, 1], and the budgets as
+mass fractions of the point: excess oxygen `Oex` (signed; relative to FeO, elemental C and H₂O), carbon `C` ≥ 0 and
+hydrogen `H` ≥ 0 (as H₂O-equivalent). `solid` and `melt` are the phases' compositions (the melt's matters only for
+`phi > 0`). The number type is promoted from all inputs (Float64, Float32 or ForwardDiff duals); invalid values throw
+an `ArgumentError`.
+"""
 struct Point{F<:Real}
     P::F                    # pressure [GPa]
     T::F                    # temperature [K]
@@ -194,6 +212,26 @@ end
 struct Extra{S} end
 
 # --- Solver default arguments
+"""
+    Settings(; kw...)
+    Settings{F}(; kw...)
+
+Options of the solve, all keywords with defaults; `Settings()` is the reference configuration. The ones a user
+usually changes:
+
+- `species`: active fluid species (mask in the order of `Emblem.SP`); `carbonate = false`: pure C-O-H, graphite at
+  any fO2.
+- `melt_dV` (`Emblem.MeltVolumeModel`) and `melt_H2` (`Emblem.MeltH2Model`): melt oxybarometer volume term and melt
+  H₂ solubility constants.
+- `XCO2_max`, `XH2_max`: melt CO₂ and H₂ mole-fraction ceilings.
+- `fluid_Pmax` [GPa]: above it the fluid is ideal pure water.
+- `T_floor` [K]: lowest temperature solved (colder points are solved at it).
+- `extras`: outputs computed inside the solve and carried in `Result.extras` (see `select_outputs`).
+
+The rest are solver tolerances, iteration limits and the outer bracket (`tol`, `closure_tol`, `maxiter`,
+`outer_step`, `f_tol`, `logfO2_lo`, `logfO2_hi`, `inner_tol`, `phi_tol`, `inner_maxiter`, `phi_lag`, `tr_radius`).
+`F` is the float type of the numeric fields (Float64 by default).
+"""
 Base.@kwdef struct Settings{F<:AbstractFloat,X<:Tuple}
     species::NTuple{N_SPECIES,Bool} = DEFAULT_SPECIES   # active fluid species
     melt_dV::MeltVolumeModel = ZHANG24              # melt oxybarometer volume term
@@ -321,6 +359,13 @@ end
 # --- Type-based selection of the solver profile at compile time (CPU: full solver, GPU: lean solver)
 #     Points needing the ideality escalations are DEFERRED to the CPU on a subsequent pass
 abstract type Device end
+
+"""
+    CPUDevice()
+
+Full solver profile on the CPU, the default of every solve: the coupled (z, ln φ) escalation and the nested fallback
+are compiled in, so no point is deferred. In `solve_points!` it selects the threaded CPU path.
+"""
 struct CPUDevice <: Device end
 
 """
@@ -351,9 +396,44 @@ GPUDevice(backend; devices = nothing, precision::Type{<:AbstractFloat} = Float32
 #     OVER/UNDER_BUDGET: Oex beyond what all hosts hold at the upper/lower fO2 bound, state at that bound;
 #     C_UNDERSATURATED: a saturated a_C fixed (Fix) but melt and fluid hold more carbon than p.C;
 #     INVALID_INPUT: rejected by checked_point, not solved (C boundary))
+"""
+    Status
+
+Outcome of a solve, `Result.status` (a `UInt8` enum; the codes are stable).
+
+| status | meaning |
+|---|---|
+| `NOT_SOLVED` | placeholder, no solve ran |
+| `CONVERGED` | root found, C and H closed (and S = 1 with a fluid) |
+| `BRACKET_FAILED` | the outer bracket could not be closed |
+| `MAXITER_REACHED` | outer iteration limit (`Settings.maxiter`) |
+| `CLOSURE_FAILED` | the inner C-H-fluid closure did not converge at the final fO2 |
+| `DEFERRED` | handed back by the GPU profile; re-solved on the CPU by the bulk drivers |
+| `OVER_BUDGET` | ``O_\\mathrm{ex}`` above what all hosts hold at `logfO2_hi`; state at that bound |
+| `UNDER_BUDGET` | ``O_\\mathrm{ex}`` below what all hosts hold at `logfO2_lo`; state at that bound |
+| `C_UNDERSATURATED` | `Fix(aC = :saturated)`, but melt and fluid hold more carbon than `p.C` |
+| `INVALID_INPUT` | rejected before the solve (C boundary: non-finite or out-of-range inputs) |
+"""
 @enum Status::UInt8 NOT_SOLVED CONVERGED BRACKET_FAILED MAXITER_REACHED CLOSURE_FAILED DEFERRED OVER_BUDGET UNDER_BUDGET C_UNDERSATURATED INVALID_INPUT
 
 # --- Solver output
+"""
+    Emblem.Result{F,E}
+
+The lean result of a solve, filled on every device (isbits; `sol.result` of `solve_point`, the elements of
+`solve_points`):
+
+- `status::Status`, `iters` (outer iterations), `logfO2` (log10 fO2 at the root);
+- excess oxygen by host [g O / g point], summing to `Oex`: `O_solid`, `O_melt`, `O_meltCO2`, `O_carbonate`,
+  `O_fluid`, `O_meltH2` (signed);
+- carbon by host [g C / g point], summing to `C`: `C_graphite`, `C_carbonate`, `C_melt`, `C_fluid`;
+- hydrogen by host [g H₂O-eq. / g point], summing to `H`: `H_solid`, `H_melt`, `H_meltH2`, `H_fluid`;
+- water ceilings at a_H₂O = 1: `Csat_solid` [wt% of the solid, at the solid's Fe³⁺/ΣFe at the root] and `Csat_melt`
+  [wt% of the melt, H₂O + OH];
+- `extras`: the outputs selected in `Settings.extras`, in that order.
+
+`Result{F}(s)` is the NaN placeholder of a failed solve. The full state is `outputs(sol)`.
+"""
 struct Result{F<:Real,E<:Tuple}
     status::Status
     iters::Int32

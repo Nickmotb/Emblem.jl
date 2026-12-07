@@ -5,6 +5,37 @@
 
 struct OuterTag end
 
+# --- Nesting order of the solver's dual tags (OuterTag, InnerTag) against any other: ForwardDiff orders tags by a
+#     counter assigned when each is first compiled, so a caller's tag compiled after the solver's would end up outside
+#     the solver's duals. A solver tag is always built over the number type it differentiates, so its duals wrap any
+#     tag in that type: a caller's (inputs) always, the other solver tag when built over it; else the counter
+const _SolverTag = Union{OuterTag,InnerTag}
+
+# --- Whether the dual type V carries tag type A at any depth
+function _carries_tag(A, V)
+    while V <: ForwardDiff.Dual
+        V.parameters[1] === A && return true
+        V = V.parameters[2]
+    end
+    return false
+end
+
+# --- A ≺ B (B's duals outside A's)
+@generated function _solver_before(::Type{A}, ::Type{B}) where {A,B}
+    _carries_tag(A, B.parameters[2]) && return :(true)
+    _carries_tag(B, A.parameters[2]) && return :(false)
+    A.parameters[1] <: _SolverTag && !(B.parameters[1] <: _SolverTag) && return :(false)
+    B.parameters[1] <: _SolverTag && !(A.parameters[1] <: _SolverTag) && return :(true)
+    return :(ForwardDiff.tagcount($A) < ForwardDiff.tagcount($B))
+end
+
+@inline ForwardDiff.:≺(A::Type{ForwardDiff.Tag{F1,V1}}, B::Type{ForwardDiff.Tag{F2,V2}}) where {F1,V1,F2<:_SolverTag,V2} =
+    _solver_before(A, B)
+@inline ForwardDiff.:≺(A::Type{ForwardDiff.Tag{F1,V1}}, B::Type{ForwardDiff.Tag{F2,V2}}) where {F1<:_SolverTag,V1,F2,V2} =
+    _solver_before(A, B)
+@inline ForwardDiff.:≺(A::Type{ForwardDiff.Tag{F1,V1}}, B::Type{ForwardDiff.Tag{F2,V2}}) where {F1<:_SolverTag,V1,F2<:_SolverTag,V2} =
+    _solver_before(A, B)
+
 
 # Bracketed Newton
 # ======================================================================================================
@@ -217,7 +248,8 @@ function _start(from, si, mi, Oex, pc, lo, hi, atol, xtol, s, hstep, ::Type{T}) 
     ok = from.result.status == CONVERGED
     ok || return _start(nothing, si, mi, Oex, pc, lo, hi, atol, xtol, s, hstep, T)
     f0 = convert(T, from.result.logfO2)
-    return f0, (r = from.inner, warm = true, iters = Int32(0), f = f0, rprev = _blank(T), fprev = convert(T, NaN))
+    return f0, (r = InnerResult{T}(from.inner), warm = true, iters = Int32(0), f = f0, rprev = _blank(T),
+                fprev = convert(T, NaN))
 end
 
 # --- Placeholder inner result (no warm start yet)
@@ -384,7 +416,7 @@ function _solve_saturation(p::Point, pc::PointConstants, s::Settings, tm, newton
     nan   = convert(T, NaN)
     seed  = from !== nothing && from.result.status == CONVERGED
     f0    = seed ? convert(T, from.result.logfO2) : convert(T, pc.logfO2_EMOG)
-    st    = seed ? (r = from.inner, warm = true, iters = Int32(0), f = f0, rprev = _blank(T), fprev = nan) :
+    st    = seed ? (r = InnerResult{T}(from.inner), warm = true, iters = Int32(0), f = f0, rprev = _blank(T), fprev = nan) :
                    (r = _blank(T), warm = false, iters = Int32(0), f = nan, rprev = _blank(T), fprev = nan)
     g     = _SatG(p, pc, s, tm, warm, dev)
     o     = _bnewton(g, st, lo, hi, f0, atol, xtol, s.maxiter, hstep, newton, tol_for(s.f_tol, T))

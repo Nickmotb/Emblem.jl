@@ -186,11 +186,11 @@ end
 function gpu_solve!(s::GPUSolver, ctx::Context, n::Int, inp::Ptr{Float64}, state::Ptr{Float64}, sd::Bool,
                     out::Ptr{Float64}, status::Ptr{Cint})
     ab  = s.ab
-    src = ctx.src; set = ctx.settings
+    src = ctx.src; ex = ctx.ex; set = ctx.settings
     probe = ab.phase < 2 && n >= PROBE_MIN && sd && _warm_share(state, n) >= PROBE_WARM
     t0 = time_ns()
     if probe && ab.phase == 0
-        _bulk!((ws, k) -> _closed!(ws, src, set, inp, state, sd, out, status, k), ctx, n, out, status)
+        _bulk!((ws, k) -> _closed!(ws, src, ex, set, inp, state, sd, out, status, k), ctx, n, out, status)
         ab.tcpu, ab.phase = (time_ns() - t0) / 1e9 / n, 1
         return OK
     end
@@ -199,7 +199,7 @@ function gpu_solve!(s::GPUSolver, ctx::Context, n::Int, inp::Ptr{Float64}, state
     catch err
         err isa InterruptException && rethrow()
         ctx.device, ctx.reason = DEVICE_CPU, REASON_GPU_FAILED
-        _bulk!((ws, k) -> _closed!(ws, src, set, inp, state, sd, out, status, k), ctx, n, out, status)
+        _bulk!((ws, k) -> _closed!(ws, src, ex, set, inp, state, sd, out, status, k), ctx, n, out, status)
         return OK
     end
     if probe

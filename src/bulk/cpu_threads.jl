@@ -14,18 +14,19 @@
 State of one cell between calls (isbits): its last result and what seeds the next solve of the same cell.
 Accepted as `prev` by `solve_point` and as `state` entries by `solve_points!`.
 """
-struct PointState{F<:Real,E<:Tuple}
+struct PointState{F<:Real,E<:Tuple,G<:Real}
     result::Result{F,E}             # last solve
     inner::InnerResult{F}           # inner state at its root (warm start)
-    R::Float64                      # Fe³⁺/ΣFe the water curve was built at [-]
+    R::G                            # Fe³⁺/ΣFe the water curve was built at [-] (Float64; a dual solve's dual type)
 end
 
-PointState(o) = PointState(o.result, o.inner, Float64(o.R))
+PointState(o) = PointState(o.result, o.inner, convert(_rec_type(typeof(o.R)), o.R))
 
 # --- Unsolved placeholder (the next solve of the cell is cold)
 function PointState{F}(s::Settings = Settings()) where {F<:Real}
     n = convert(F, NaN); v = SVector(ntuple(_ -> n, Val(N_SPECIES)))
-    return PointState(Result{F}(s), InnerResult{F}(n, n, n, n, v, v, Int32(0), false, false, false, false, false), NaN)
+    return PointState(Result{F}(s), InnerResult{F}(n, n, n, n, v, v, Int32(0), false, false, false, false, false),
+                      convert(_rec_type(F), NaN))
 end
 
 
@@ -71,7 +72,7 @@ function solve_points!(out::AbstractVector{<:Result}, pts::AbstractVector{<:Poin
         foreach(wait, tasks)
     else
         _bulk_threaded(src) || _live_bulk_warn(src)
-        ws = workspace(src)
+        ws = workspace(src, _bulk_type(pts, fix))
         for i in 1:n
             _bulk_point!(out, state, ws, pts, i, src, s, dev, errs, fix)
         end
@@ -96,6 +97,14 @@ end
 @inline _fix_at(fix::Fix, i) = fix
 @inline _fix_at(fix::AbstractVector, i) = fix[i]
 
+# --- Number type of a bulk call's workspaces: the points' and the imposed values' (Float64 unless differentiated;
+#     points of mixed types: each solve adapts)
+_bulk_type(pts, fix) = promote_type(_pfloat_any(eltype(pts)), _fix_float(fix))
+_pfloat_any(::Type{<:Point{F}}) where {F} = F
+_pfloat_any(::Type) = Float64
+_fix_float(::Fix{G}) where {G} = G
+_fix_float(::AbstractVector{<:Fix{G}}) where {G} = G
+
 # --- The Fix type of a bulk call in float type T (its modes, values in T): one per batch slot on the GPU
 _fix_type(::Type{T}, ::Fix{F,M}) where {T,F,M} = Fix{T,M}
 _fix_type(::Type{T}, ::AbstractVector{Fix{F,M}}) where {T,F,M} = Fix{T,M}
@@ -117,11 +126,13 @@ end
 delta_IW(p::Point, r::Result) = delta_IW(p.P, p.T, r.logfO2)
 
 """
+    delta_IW(p::Point, r::Result) -> (IW, dIW)
     delta_IW!(out, pts, res; ntasks = Threads.nthreads()) -> out
     delta_IW(pts, res; ntasks = Threads.nthreads()) -> Vector{(IW, dIW)}
 
-ΔIW of a bulk solve from its points and results (`solve_points`), one `delta_IW(P, T, logfO2)` per point, on
-`ntasks` tasks for large batches. A point with non-finite P, T or a non-positive T gives NaN.
+ΔIW of one solved point, or of a bulk solve from its points and results (`solve_points`), one
+`delta_IW(P, T, logfO2)` per point, on `ntasks` tasks for large batches. A point with non-finite P, T or a
+non-positive T gives NaN.
 """
 function delta_IW!(out::AbstractVector, pts::AbstractVector{<:Point}, res::AbstractVector{<:Result};
                    ntasks::Integer = Threads.nthreads())
@@ -168,7 +179,7 @@ end
 
 # --- One task: its own workspace, chunks of points from the shared counter until none are left
 function _bulk_worker!(out, state, pts, src, s, dev, next, ch, errs, fix = Fix())
-    ws, n = workspace(src), length(pts)
+    ws, n = workspace(src, _bulk_type(pts, fix)), length(pts)
     while true
         i0 = Threads.atomic_add!(next, ch)              # first index of the chunk (old value)
         i0 > n && return nothing

@@ -117,7 +117,7 @@ end
 # --- Exact minimum of Σ n G over MgO-SiO2 (moles NM, NS) with H2O at fixed μ: at most two solids
 #     Returns the pair (i, j) and its moles (ni, nj).
 function msh_min(NM, NS, G, K)
-    best = Inf; bi = 0; bj = 0; bni = zero(NM); bnj = zero(NM)
+    best = convert(typeof(NM * G[1]), Inf); bi = 0; bj = 0; bni = zero(NM); bnj = zero(NM)
     for i in 1:length(K), j in i+1:length(K)
         mi, si, mj, sj = K[i].m, K[i].s, K[j].m, K[j].s
         det = mi * sj - mj * si
@@ -134,16 +134,17 @@ end
 #     NM, NS only (not on μ). Kept in msh_min's order with its arithmetic (raw moles in Σ n G, clamped ones
 #     returned), so msh_min(ps, G) == msh_min(NM, NS, G, K) bitwise. A, H, D: each pair's Σ n G = A − H μ at fixed
 #     P, T and whether it holds a DHMS (_msh_lines!)
-struct MSHPairs
+struct MSHPairs{F<:Real}
     n::Base.RefValue{Int}
     i::Vector{Int}; j::Vector{Int}
-    ri::Vector{Float64}; rj::Vector{Float64}        # raw moles
-    ci::Vector{Float64}; cj::Vector{Float64}        # clamped at 0
-    A::Vector{Float64}; H::Vector{Float64}; D::Vector{Bool}
+    ri::Vector{F}; rj::Vector{F}                    # raw moles
+    ci::Vector{F}; cj::Vector{F}                    # clamped at 0
+    A::Vector{F}; H::Vector{F}; D::Vector{Bool}
 end
-function MSHPairs(np::Integer = 136)                # 17 phases: 136 pairs
-    z() = zeros(np)
-    return MSHPairs(Ref(0), zeros(Int, np), zeros(Int, np), z(), z(), z(), z(), z(), z(), falses(np))
+MSHPairs(np::Integer = 136) = MSHPairs{Float64}(np)  # 17 phases: 136 pairs
+function MSHPairs{F}(np::Integer = 136) where {F<:Real}
+    z() = zeros(F, np)
+    return MSHPairs{F}(Ref(0), zeros(Int, np), zeros(Int, np), z(), z(), z(), z(), z(), z(), falses(np))
 end
 
 function msh_pairs!(ps::MSHPairs, NM, NS, K)
@@ -162,8 +163,8 @@ function msh_pairs!(ps::MSHPairs, NM, NS, K)
     return ps
 end
 
-function msh_min(ps::MSHPairs, G)
-    best = Inf; bi = 0; bj = 0; bni = 0.0; bnj = 0.0
+function msh_min(ps::MSHPairs{F}, G) where {F}
+    best = convert(promote_type(F, eltype(G)), Inf); bi = 0; bj = 0; bni = zero(F); bnj = zero(F)
     @inbounds for k in 1:ps.n[]
         g = ps.ri[k] * G[ps.i[k]] + ps.rj[k] * G[ps.j[k]]
         g < best && (best = g; bi = ps.i[k]; bj = ps.j[k]; bni = ps.ci[k]; bnj = ps.cj[k])
@@ -173,9 +174,9 @@ end
 
 # --- Lower envelope over μ ∈ [μa, μb] of the pair lines k with sel(k): its breakpoints into pts (μa first, μb last)
 #     and the line active from each into act. As μ rises, lines holding more water (larger H) take over
-function msh_envelope!(pts::Vector{Float64}, act::Vector{Int}, ps::MSHPairs, μa, μb, sel::S) where {S}
+function msh_envelope!(pts::AbstractVector, act::Vector{Int}, ps::MSHPairs, μa, μb, sel::S) where {S}
     empty!(pts); empty!(act)
-    c = 0; gb = Inf
+    c = 0; gb = convert(promote_type(eltype(ps.A), typeof(μa)), Inf)
     @inbounds for k in 1:ps.n[]
         sel(k) || continue
         g = ps.A[k] - ps.H[k] * μa

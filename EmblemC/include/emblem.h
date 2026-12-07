@@ -58,7 +58,7 @@ extern "C" {
 #define EMBLEM_IN_P              0  /* pressure [GPa] */
 #define EMBLEM_IN_T              1  /* temperature [K] */
 #define EMBLEM_IN_phi            2  /* melt mass fraction [-] */
-#define EMBLEM_IN_Oex            3  /* --- Settings the caller may set (emblem_settings, before emblem_init); NaN keeps EMBLEM's default */
+#define EMBLEM_IN_Oex            3  /* excess oxygen [-], signed */
 #define EMBLEM_IN_C              4  /* carbon [-] */
 #define EMBLEM_IN_H              5  /* hydrogen as H2O [-] */
 #define EMBLEM_IN_x_solid        6  /* basalt fraction of the solid's line part [-], 0..1 */

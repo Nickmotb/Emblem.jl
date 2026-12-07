@@ -91,6 +91,15 @@ grid_P(sp::TableSpec, s) = range(sp.sectors[s][1], sp.sectors[s][2], length = sp
 grid_T(sp::TableSpec, s) = range(sp.sectors[s][3], sp.sectors[s][4], length = sp.nT)
 um_P(sp::TableSpec)      = range(sp.um[1], sp.um[2], length = sp.nP)
 um_T(sp::TableSpec)      = range(sp.um[3], sp.um[4], length = sp.nT)
+"""
+    table_solid(x) -> Composition
+    table_solid(x, cs::CurveSettings) -> Composition
+    table_solid(x, src) -> Composition
+
+Composition at fraction `x` ∈ [0, 1] along the em0-em1 line: Earth's `HARZBURGITE`-`BASALT` line, or the line of the
+end-members in `cs` or of a source's settings (a non-Earth table set). Melts are given the same way (`x = 1`: the em1
+melt).
+"""
 table_solid(x)           = Composition(HARZBURGITE + x * (BASALT - HARZBURGITE))            # Earth's line
 table_solid(x, cs::CurveSettings) = ((H, B) = line_endmembers(cs); Composition(H + x * (B - H)))
 
@@ -235,18 +244,23 @@ function pack_deep(r::NAMRecord)
                                    r.nS, r.mMS)
 end
 
-function unpack_deep(v)
-    W  = SVector{N_NAM,Float64}(ntuple(i -> v[i], Val(N_NAM)))
-    Wm = SVector{N_NAM,Float64}(ntuple(i -> v[N_NAM+i], Val(N_NAM)))
+unpack_deep(v::SVector{N,Float32}) where {N} = unpack_deep(SVector{N,Float64}(v))
+function unpack_deep(v::SVector{N,F}) where {N,F}
+    W  = SVector{N_NAM,F}(ntuple(i -> v[i], Val(N_NAM)))
+    Wm = SVector{N_NAM,F}(ntuple(i -> v[N_NAM+i], Val(N_NAM)))
     k  = 2N_NAM
     pv, ppv = W[NAM_SLOT.pv], W[NAM_SLOT.ppv]
-    return NAMRecord(W, Wm, pv > 0 ? v[k+1] / pv : 0.0, ppv > 0 ? v[k+2] / ppv : 0.0, ppv > 0 ? v[k+3] / ppv : 0.0,
-                     v[k+4], v[k+5], v[k+6], v[k+7])
+    z  = zero(F)
+    return NAMRecord{F}(W, Wm, pv > 0 ? v[k+1] / pv : z, ppv > 0 ? v[k+2] / ppv : z, ppv > 0 ? v[k+3] / ppv : z,
+                        v[k+4], v[k+5], v[k+6], v[k+7])
 end
 
 pack_um(r::NAMRecord) = SVector{N_UMREC,Float32}(r.W..., r.hyd)
-unpack_um(v) = NAMRecord(SVector{N_NAM,Float64}(ntuple(i -> v[i], Val(N_NAM))), zero(SVector{N_NAM,Float64}), 0.0,
-                         0.0, 0.0, v[N_NAM+1], 0.0, 0.0, 0.0)
+unpack_um(v::SVector{N,Float32}) where {N} = unpack_um(SVector{N,Float64}(v))
+function unpack_um(v::SVector{N,F}) where {N,F}
+    z = zero(F)
+    return NAMRecord{F}(SVector{N_NAM,F}(ntuple(i -> v[i], Val(N_NAM))), zero(SVector{N_NAM,F}), z, z, z, v[N_NAM+1], z, z, z)
+end
 
 
 # Set management
@@ -265,13 +279,21 @@ ExoEdges() = ExoEdges(Float64[], Int[], Int[], String[])
 # --- Exotic stencil of a solid: weight wl of the line point and weights w of one-node sets i (TableSet.nodes; 0 and
 #     weight 0 unused), at most 4 per slice. on = false: no exotic material (the line's lookup, bitwise)
 const N_STENCIL = 4MAX_EXOTIC
-struct ExoStencil
+struct ExoStencil{F<:Real}
     on::Bool
-    wl::Float64
+    wl::F
     i::NTuple{N_STENCIL,Int}
-    w::NTuple{N_STENCIL,Float64}
+    w::NTuple{N_STENCIL,F}
 end
+ExoStencil(on::Bool, wl::F, i, w::NTuple{N_STENCIL,F}) where {F} = ExoStencil{F}(on, wl, i, w)
 const NOSTENCIL = ExoStencil(false, 1.0, ntuple(_ -> 0, N_STENCIL), ntuple(_ -> 0.0, N_STENCIL))
+
+# --- No exotic material: the line's lookup (bitwise NOEXO / NOSTENCIL in Float64; zeros of a dual type otherwise)
+@inline _noexo(ye::NTuple{MAX_EXOTIC,Float64}) = ye === NOEXO
+@inline _noexo(ye::NTuple{MAX_EXOTIC,Real})    = all(y -> y == 0, ye)
+@inline _zero_exo(::Type{F}) where {F} = ntuple(_ -> zero(F), Val(MAX_EXOTIC))
+_nostencil(::Type{Float64}) = NOSTENCIL
+_nostencil(::Type{F}) where {F} = ExoStencil{F}(false, one(F), NOSTENCIL.i, ntuple(_ -> zero(F), N_STENCIL))
 
 """
     TableSet
@@ -505,7 +527,7 @@ function Base.show(io::IO, ::MIME"text/plain", l::TableList)
 end
 
 """
-    clear_tables(tag = :all; tables = :all, dir = GEN_DIR, io = stdout)
+    clear_tables(tag = :all; tables = :all, exotic = nothing, dir = GEN_DIR, io = stdout)
 
 Delete table sets (or only some of their tables, `tables = :fe`, `:water` or `:carb`) from `dir`; `gen/.gitignore`
 stays.
@@ -1117,8 +1139,9 @@ end
 end
 
 @inline function _vaxis(x, v) # sorted nodes, clamped
-    x <= v[1] && return 1, 0.0
-    x >= v[end] && return length(v) - 1, 1.0
+    F = typeof(zero(x) / oneunit(eltype(v)))
+    x <= v[1] && return 1, zero(F)
+    x >= v[end] && return length(v) - 1, one(F)
     i = searchsortedlast(v, x)
     return i, (x - v[i]) / (v[i+1] - v[i])
 end
@@ -1152,15 +1175,17 @@ Base.@propagate_inbounds _um_col(A, I...) = SVector{N_UMREC,Float64}(ntuple(k ->
 
 # --- Buffered records along the activity nodes at Fe³⁺/ΣFe R (UM grid; linear in P, T, X, Ru).
 #     X only between nodes of the point's own database: the ume/mbe switch stays sharp, as in live mode
-table_um(ts::TableSet, P, T, db::Symbol, pb, R, ye::NTuple{MAX_EXOTIC,Float64} = NOEXO) =
-    table_um!(Vector{NAMRecord}(undef, length(ts.spec.la)), Matrix{Float64}(undef, N_UMREC, length(ts.spec.la)), ts,
-              _um_coords(ts.spec, P, T, db, pb, R), _exo_stencil(ts, pb, ye))
+function table_um(ts::TableSet, P, T, db::Symbol, pb, R, ye::NTuple{MAX_EXOTIC,Real} = NOEXO)
+    F = float_type(P, T, pb, R, ye..., 1.0)
+    return table_um!(Vector{NAMRecord{F}}(undef, length(ts.spec.la)), Matrix{F}(undef, N_UMREC, length(ts.spec.la)), ts,
+                     _um_coords(ts.spec, P, T, db, pb, R), _exo_stencil(ts, pb, ye))
+end
 
 # --- Same, into buf at the cell c (_um_coords), U the accumulator (field, activity node): each corner's columns
 #     read in one pass; every value sums the corners in the order of _um_node. Exotic material (stencil st): the line's
 #     corners weighted by its share, then each one-node set's P, T, Ru corners by its weight (they share the UM grid)
-function table_um!(buf::Vector{NAMRecord}, U::Matrix{Float64}, ts::TableSet, c, st::ExoStencil = NOSTENCIL)
-    fill!(U, 0.0)
+function table_um!(buf::Vector{<:NAMRecord}, U::Matrix{F}, ts::TableSet, c, st::ExoStencil = NOSTENCIL) where {F}
+    fill!(U, zero(F))
     wl = st.wl
     @inbounds for (r, wr) in ((0, 1 - c.tR), (1, c.tR)), (a, wa) in ((0, 1 - c.tX), (1, c.tX)),
                   (b, wb) in ((0, 1 - c.tT), (1, c.tT)), (d, wd) in ((0, 1 - c.tP), (1, c.tP))
@@ -1187,30 +1212,30 @@ function table_um!(buf::Vector{NAMRecord}, U::Matrix{Float64}, ts::TableSet, c, 
     end
     resize!(buf, size(U, 2))
     for ia in eachindex(buf)
-        buf[ia] = unpack_um(SVector{N_UMREC,Float64}(ntuple(k -> U[k, ia], Val(N_UMREC))))
+        buf[ia] = unpack_um(SVector{N_UMREC,F}(ntuple(k -> U[k, ia], Val(N_UMREC))))
     end
     return buf
 end
 
 # --- The buffered record at the top activity node alone (a_H2O = 1)
-table_um_top(ts::TableSet, P, T, db::Symbol, pb, R, ye::NTuple{MAX_EXOTIC,Float64} = NOEXO) =
+table_um_top(ts::TableSet, P, T, db::Symbol, pb, R, ye::NTuple{MAX_EXOTIC,Real} = NOEXO) =
     _um_node(ts, length(ts.spec.la), _um_coords(ts.spec, P, T, db, pb, R), _exo_stencil(ts, pb, ye))
 
 # --- Cell and weights in the UM grid: of (P, T, basalt fraction), and of Fe³⁺/ΣFe on the Ru axis
-const UMPoint = NamedTuple{(:iP, :tP, :iT, :tT, :iX, :tX),Tuple{Int,Float64,Int,Float64,Int,Float64}}
+const UMPoint{F} = NamedTuple{(:iP, :tP, :iT, :tT, :iX, :tX),Tuple{Int,F,Int,F,Int,F}}
 
 function _um_point(sp::TableSpec, P, T, db::Symbol, pb)
     iP, tP = _uaxis(P, sp.um[1], sp.um[2], sp.nP); iT, tT = _uaxis(T, sp.um[3], sp.um[4], sp.nT)
     x0, x1 = _um_xrange(sp, db)
-    iX, tX = x0 == x1 ? (x0, 0.0) : (i = _vaxis(pb, view(sp.X, x0:x1)); (x0 + i[1] - 1, i[2]))
-    return UMPoint((iP, tP, iT, tT, iX, tX))
+    iX, tX = x0 == x1 ? (x0, zero(pb / 1.0)) : (i = _vaxis(pb, view(sp.X, x0:x1)); (x0 + i[1] - 1, i[2]))
+    return UMPoint{float_type(tP, tT, tX)}((iP, tP, iT, tT, iX, tX))
 end
 _um_Ru(sp::TableSpec, R) = (i = _vaxis(clamp(R, 0.0, 1.0), sp.Ru); (iR = i[1], tR = i[2]))
 _um_coords(sp::TableSpec, P, T, db::Symbol, pb, R) = merge(_um_point(sp, P, T, db, pb), _um_Ru(sp, R))
 
 # --- One activity node interpolated at the cell c (exotic stencil st: as table_um!)
 function _um_node(ts::TableSet, ia, c, st::ExoStencil = NOSTENCIL)
-    v = zero(SVector{N_UMREC,Float64})
+    v = zero(SVector{N_UMREC,float_type(c.tR, c.tX, c.tT, c.tP, st.wl)})
     wl = st.wl
     @inbounds for (r, wr) in ((0, 1 - c.tR), (1, c.tR)), (a, wa) in ((0, 1 - c.tX), (1, c.tX)),
                   (b, wb) in ((0, 1 - c.tT), (1, c.tT)), (d, wd) in ((0, 1 - c.tP), (1, c.tP))
@@ -1239,9 +1264,9 @@ const SPAN_TOL = 0.002                  # default largest misfit of a compositio
 
 # --- Weight of the line point in the mixture: 1 without exotic material (the products of the line's corners keep
 #     their bits), 0 when the slices make up the whole solid
-@inline function _line_weight(ye::NTuple{MAX_EXOTIC,Float64})
+@inline function _line_weight(ye::NTuple{MAX_EXOTIC,Real})
     s = sum(ye)
-    return s == 0 ? 1.0 : s >= 1 - EXO_TOL ? 0.0 : 1 - s
+    return s == 0 ? one(s) : s >= 1 - EXO_TOL ? zero(s) : 1 - s
 end
 
 # --- sb24 weight of a mixture at P: the line's database and each one-node set's, by their weights in the stencil
@@ -1260,38 +1285,39 @@ end
 #     (Y = 0), the edge pairs (1 − x)·A(t) + x·B(t) at its levels t (x: share of em1 in the normalised line point),
 #     the vertex (Y = 1); each rung's composition is
 #     (1 − t)·L(x) + t·E_k, so the mix is exact in composition
-function _exo_stencil(ts::TableSet, x, ye::NTuple{MAX_EXOTIC,Float64})
-    ye === NOEXO && return NOSTENCIL
+function _exo_stencil(ts::TableSet, x, ye::NTuple{MAX_EXOTIC,Real})
+    F = float_type(x, ye...)
+    _noexo(ye) && return _nostencil(F)
+    z = zero(F)
     if !any(ntuple(k -> k <= length(ts.edges) && ye[k] > 0 && !isempty(ts.edges[k].t), Val(MAX_EXOTIC)))
-        return ExoStencil(true, _line_weight(ye), ntuple(m -> m <= MAX_EXOTIC && m <= length(ts.exotic) ? m : 0, Val(N_STENCIL)),
-                          ntuple(m -> m <= MAX_EXOTIC && m <= length(ts.exotic) ? ye[m] : 0.0, Val(N_STENCIL)))
+        return ExoStencil{F}(true, _line_weight(ye), ntuple(m -> m <= MAX_EXOTIC && m <= length(ts.exotic) ? m : 0, Val(N_STENCIL)),
+                             ntuple(m -> m <= MAX_EXOTIC && m <= length(ts.exotic) ? ye[m] : z, Val(N_STENCIL)))
     end
     Y  = sum(ye)
-    Yc = Y >= 1 - EXO_TOL ? 1.0 : Y
+    Yc = Y >= 1 - EXO_TOL ? one(Y) : Y
     H, B = line_endmembers(ts.spec.cs)                          # the line point normalises H + x (B − H): its share of
     xm = x * sum(B) / ((1 - x) * sum(H) + x * sum(B))           # the normalised em1, the edges' (exact in composition)
-    parts = ntuple(k -> _exo_part(ts, k, xm, ye, Y, Yc), Val(MAX_EXOTIC))
+    parts = ntuple(k -> _exo_part(ts, k, xm, ye, Y, Yc, z), Val(MAX_EXOTIC))
     i = ntuple(m -> parts[(m - 1) >> 2 + 1][2][(m - 1) & 3 + 1], Val(N_STENCIL))
     w = ntuple(m -> parts[(m - 1) >> 2 + 1][3][(m - 1) & 3 + 1], Val(N_STENCIL))
-    return ExoStencil(true, Yc >= 1 ? 0.0 : sum(p -> p[1], parts), i, w)
+    return ExoStencil{F}(true, Yc >= 1 ? z : sum(p -> p[1], parts), i, w)
 end
 
-# --- Slice k's part: (line weight, 4 node indices, their weights)
-@inline function _exo_part(ts::TableSet, k, x, ye, Y, Yc)
-    z = (0.0, (0, 0, 0, 0), (0.0, 0.0, 0.0, 0.0))
-    (k <= length(ts.edges) && ye[k] > 0) || return z
+# --- Slice k's part: (line weight, 4 node indices, their weights); z: zero of the stencil's number type
+@inline function _exo_part(ts::TableSet, k, x, ye, Y, Yc, z)
+    (k <= length(ts.edges) && ye[k] > 0) || return z, (0, 0, 0, 0), (z, z, z, z)
     α  = ye[k] / Y
     ed = ts.edges[k]
     n  = length(ed.t)
-    n == 0 && return α * (1 - Yc), (k, 0, 0, 0), (α * Yc, 0.0, 0.0, 0.0)
+    n == 0 && return α * (1 - Yc), (k, 0, 0, 0), (α * Yc, z, z, z)
     j  = searchsortedlast(ed.t, Yc)                             # rungs j (0: the line) and j + 1 (n + 1: the vertex)
     lo = j == 0 ? 0.0 : ed.t[j]
     hi = j == n ? 1.0 : ed.t[j+1]
     f  = (Yc - lo) / (hi - lo)
     wb, wt = α * (1 - f), α * f
-    i1, w1, i2, w2 = j == 0 ? (0, 0.0, 0, 0.0) : (ed.a[j], wb * (1 - x), ed.b[j], wb * x)
-    i3, w3, i4, w4 = j == n ? (k, wt, 0, 0.0) : (ed.a[j+1], wt * (1 - x), ed.b[j+1], wt * x)
-    return (j == 0 ? wb : 0.0), (i1, i2, i3, i4), (w1, w2, w3, w4)
+    i1, w1, i2, w2 = j == 0 ? (0, z, 0, z) : (ed.a[j], wb * (1 - x), ed.b[j], wb * x)
+    i3, w3, i4, w4 = j == n ? (k, wt, 0, z) : (ed.a[j+1], wt * (1 - x), ed.b[j+1], wt * x)
+    return (j == 0 ? wb : z), (i1, i2, i3, i4), (w1, w2, w3, w4)
 end
 
 """
@@ -1304,21 +1330,22 @@ fraction `p` of the rest on the line. Least squares on the line's end-members an
 slices, or with no exotic material, the line's own position (bitwise the line's lookup). A composition further than
 `ts.span_tol` from the mixture found (material the set does not hold, a basalt fraction outside [0, 1]) throws.
 """
-function solid_position(c::Composition, ts::TableSet)
+function solid_position(c::Composition{T}, ts::TableSet) where {T}
     cs = ts.spec.cs
-    w  = SVector{N_OXIDES,Float64}(c.w)
-    ye = isempty(ts.exotic) ? NOEXO : _exotic_fractions(w, ts)
+    F  = promote_type(Float64, T)                               # Float64, or a dual composition's type
+    w  = SVector{N_OXIDES,F}(c.w)
+    ye = isempty(ts.exotic) ? _zero_exo(F) : _exotic_fractions(w, ts)
     s  = sum(ye)
     if s == 0                                                   # the line alone
         p, r = basalt_fraction(w, line_endmembers(cs))
         r > ts.span_tol && _span_off(ts, r, p, ye)
-        return _um_db(p, cs), p, NOEXO
+        return _um_db(p, cs), p, _zero_exo(F)
     end
     d = _line_rest(w, ts, ye)                                   # w − Σ y_j E_j
     if s >= 1 - EXO_TOL                                         # no line material: its weight is 0
         r = sqrt(sum(abs2, d))
         r > ts.span_tol && _span_off(ts, r, 0.0, ye ./ s)
-        return (cs.um_db === :auto ? :ume : cs.um_db), 0.0, ye ./ s
+        return (cs.um_db === :auto ? :ume : cs.um_db), zero(F), ye ./ s
     end
     l = max.(d, 0.0)
     H, B = line_endmembers(cs)
@@ -1339,6 +1366,7 @@ end
 
 # --- A composition the set cannot represent (misfit r from its closest mixture: basalt fraction p, fractions ye)
 @noinline function _span_off(ts::TableSet, r, p, ye)
+    r, p, ye = primal(r), primal(p), map(primal, ye)
     sl = ts.spec.exotic
     yt = isempty(sl) ? "" : ", " * join(("$n = $(round(ye[j]; digits = 4))" for (j, n) in enumerate(sl)), ", ")
     throw(ArgumentError(
@@ -1355,7 +1383,7 @@ end
 #     the negative ones (below EXO_TOL) dropped and the rest re-solved (an active set; at most nslices + 1 passes).
 #     H, B normalised as the compositions are (a normalised line point is then exactly on their line: y = 0).
 #     Static matrices only (no allocation); loading checks the columns are independent (_check_slices)
-function _exotic_fractions(w::SVector{N_OXIDES,Float64}, ts::TableSet)
+function _exotic_fractions(w::SVector{N_OXIDES,F}, ts::TableSet) where {F<:Real}
     H0, B0 = line_endmembers(ts.spec.cs)
     H, B = H0 / sum(H0), B0 / sum(B0)
     K  = length(ts.exotic)
@@ -1363,7 +1391,7 @@ function _exotic_fractions(w::SVector{N_OXIDES,Float64}, ts::TableSet)
     C  = (B - H, ntuple(j -> j <= K ? _slice_comp(ts.exotic[j]) - H : z0, Val(MAX_EXOTIC))...)
     d  = w - H
     act = ntuple(j -> j <= K, Val(MAX_EXOTIC))
-    ye  = NOEXO
+    ye  = _zero_exo(F)
     for _ in 0:K
         ye = _exo_take(act, _exo_solve(C, d, act))
         _exo_dropping(act, ye) || break
@@ -1373,17 +1401,18 @@ function _exotic_fractions(w::SVector{N_OXIDES,Float64}, ts::TableSet)
 end
 
 # --- Helpers of the active set (functions of their arguments: closures over the loop's reassigned locals would box)
-@inline _exo_take(act, z)      = ntuple(j -> act[j] ? z[j+1] : 0.0, Val(MAX_EXOTIC))
+@inline _exo_take(act, z)      = ntuple(j -> act[j] ? z[j+1] : zero(eltype(z)), Val(MAX_EXOTIC))
 @inline _exo_dropping(act, ye) = any(ntuple(j -> act[j] & (ye[j] < EXO_TOL), Val(MAX_EXOTIC)))
 @inline _exo_keep(act, ye)     = ntuple(j -> act[j] & (ye[j] >= EXO_TOL), Val(MAX_EXOTIC))
-@inline _exo_final(act, ye)    = ntuple(j -> act[j] ? max(ye[j], 0.0) : 0.0, Val(MAX_EXOTIC))
+@inline _exo_final(act, ye)    = ntuple(j -> act[j] ? max(ye[j], zero(ye[j])) : zero(ye[j]), Val(MAX_EXOTIC))
 
 # --- Normal equations over the line column and the active slice columns (inactive ones: an identity row, zero),
-#     Gaussian elimination with partial pivoting; the work arrays never leave this function (stack, no allocation)
+#     Gaussian elimination with partial pivoting; the work arrays never leave this function (stack, no allocation).
+#     The matrix holds the (Float64) compositions only; the right-hand side takes the solid's number type
 function _exo_solve(C, d, act)
     M  = MAX_EXOTIC + 1
     on = (true, act...)
-    G  = zero(MMatrix{MAX_EXOTIC+1,MAX_EXOTIC+1,Float64}); g = zero(MVector{MAX_EXOTIC+1,Float64})
+    G  = zero(MMatrix{MAX_EXOTIC+1,MAX_EXOTIC+1,Float64}); g = zero(MVector{MAX_EXOTIC+1,eltype(d)})
     @inbounds for a in 1:M
         if on[a]
             g[a] = sum(C[a] .* d)
@@ -1441,10 +1470,10 @@ end
 The point's record interpolated from a table set: linear in P, T (within the sector) and basalt fraction; the
 Fe scan's loads w(R) and metal floor from the point's own solid. Buffered records at `Rsol` (see `um_refresh`).
 """
-solid_record(p::Point, ts::TableSet) = solid_record!(Workspace(ts.spec), p, ts)
+solid_record(p::Point{F}, ts::TableSet) where {F} = solid_record!(Workspace{_rec_type(F)}(ts.spec), p, ts)
 
 # --- Buffered records at another Fe³⁺/ΣFe (table counterpart of the live rerun)
-function um_refresh(rec::SolidRecord, p::Point, R, ts::TableSet)
+function um_refresh(rec::SolidRecord, ::Point, R, ts::TableSet)
     isempty(rec.um) && return rec
     Ru = clamp(R, 0.0, 1.0)
     return _with_um(rec, table_um(ts, rec.P, rec.T, rec.db, rec.p, Ru, rec.y), Ru)

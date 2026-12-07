@@ -51,7 +51,7 @@ mutable struct Context
     src::TableSource
     ex::ExoMap                                # the caller's exotic slices (strides of the input rows)
     settings::SET_T                           # SETTINGS with the caller's values (emblem_settings)
-    ws::Vector{Workspace}                     # one per thread
+    ws::Vector{Workspace{Float64}}            # one per thread
     device::Cint
     reason::Float64
     n_star::Float64                           # calls of at least this many cells go to the GPU (auto: the A/B's call size; Inf: CPU)

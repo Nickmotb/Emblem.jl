@@ -142,6 +142,11 @@ struct InnerResult{F<:Real}
     deferred::Bool                  # lean (GPU) profile could not solve it: re-solve on the CPU
 end
 
+# --- The same result in number type F (a Float64 state seeding a differentiated solve, or the reverse); a warm start
+#     in the trial's type
+InnerResult{F}(r::InnerResult) where {F} = InnerResult{F}(ntuple(k -> getfield(r, k), Val(fieldcount(typeof(r))))...)
+@inline _as_inner(::InnerTrial{F}, r::InnerResult) where {F} = InnerResult{F}(r)
+
 
 # Balances
 # ======================================================================================================

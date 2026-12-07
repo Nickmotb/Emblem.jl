@@ -8,10 +8,11 @@ using EmblemC: INPUT_NAMES, OUTPUT_NAMES, TIMING_NAMES, DEVICE_NAMES, SETTING_NA
 
 const ROOT = dirname(@__DIR__)
 
-# --- Input units, from the comments in layout.jl
+# --- Input units, from the comments in layout.jl: a name and its comment on the same line (a name ending a line, such
+#     as OUTPUT_NAMES' :Oex, must not take the next line's comment)
 function input_notes()
     src = read(joinpath(ROOT, "src", "layout.jl"), String)
-    return Dict(Symbol(m[1]) => strip(m[2]) for m in eachmatch(r":(\w+)\W*?#\s*([^\n]*)", src))
+    return Dict(Symbol(m[1]) => strip(m[2]) for m in eachmatch(r":(\w+)[^\w\n]*?#\s*([^\n]*)", src))
 end
 
 const SCALARS = [("NIN", NIN), ("NOUT", NOUT), ("NSTATE", NSTATE), ("NEXTRA", NEXTRA), ("NTIMING", NTIMING),

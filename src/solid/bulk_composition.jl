@@ -54,12 +54,13 @@ end
 
 # --- Loads at the nodes R into w, and the metal floor (returned): the composition normalised once, then the
 #     operations of excess_O(sb24_bulk(c, R), R) and metal_floor(c) (bit-identical)
-function sb24_loads!(w::AbstractVector, c::Composition, R::AbstractVector)
-    n   = SVector{N_OXIDES,Float64}(c.w) ./ _BULK_MASS
+function sb24_loads!(w::AbstractVector, c::Composition{T}, R::AbstractVector) where {T}
+    F   = promote_type(Float64, T)                      # Float64, or a dual composition's type
+    n   = SVector{N_OXIDES,F}(c.w) ./ _BULK_MASS
     n   = n ./ sum(n)
     nFe = n[OX.FeO]
     m   = setindex(n .* _BULK_MASS, nFe * MAGEMIN_MASS.Fe, OX.FeO)
-    x(r) = (v = SVector{8,Float64}(m..., nFe * (1 + r / 2) * MAGEMIN_MASS.O); v ./ sum(v))
+    x(r) = (v = SVector{8,F}(m..., nFe * (1 + r / 2) * MAGEMIN_MASS.O); v ./ sum(v))
     for k in eachindex(w, R)
         -2 <= R[k] <= 1 || throw(ArgumentError("R = Fe³⁺/ΣFe must lie in [-2, 1], got $(R[k])"))
         w[k] = excess_O(x(R[k]), R[k])
@@ -82,10 +83,10 @@ function rasinh_space(lo, hi, n; R0 = 2e-3)
 end
 
 # --- Least-squares non-decreasing fit (pool adjacent violators), plus a 1e-6 span ramp so ties are strictly ordered
-isotonic(y::AbstractVector) = isotonic!(Vector{Float64}(undef, length(y)), y, Float64[], Int[])
+isotonic(y::AbstractVector) = (F = promote_type(Float64, eltype(y)); isotonic!(Vector{F}(undef, length(y)), y, F[], Int[]))
 
 # --- Non-allocating called. v, w are the pool buffers
-function isotonic!(out::Vector{Float64}, y::AbstractVector, v::Vector{Float64}, w::Vector{Int})
+function isotonic!(out::AbstractVector, y::AbstractVector, v::AbstractVector, w::Vector{Int})
     empty!(v); empty!(w)
     for yi in y
         push!(v, yi); push!(w, 1)
@@ -114,8 +115,21 @@ end
 # ======================================================================================================
 
 # --- Harzburgite and basalt end-members (Stixrude & Lithgow-Bertelloni 2024; mass fractions without water)
+"""
+    HARZBURGITE
+    BASALT
+
+Earth's em0 and em1 end-members (Stixrude & Lithgow-Bertelloni 2024): oxide mass fractions without water, in the
+`Composition` order. `table_solid(x)` is `HARZBURGITE + x·(BASALT − HARZBURGITE)`; a table set with other end-members
+(`CurveSettings`) has its own line.
+"""
 const HARZBURGITE = SVector(0.4347, 0.4597, 0.0835, 0.0090, 0.0100, 0.0001, 0.0030)
-const BASALT      = SVector(0.5097, 0.0988, 0.0718, 0.1268, 0.1698, 0.0225, 0.0007)
+"""
+    BASALT
+
+Earth's em1 end-member; see `HARZBURGITE`.
+"""
+const BASALT     = SVector(0.5097, 0.0988, 0.0718, 0.1268, 0.1698, 0.0225, 0.0007)
 const H2O_EXCESS  = (80.0, 800.0)                     # water excess of the ume/mbe runs [wt% units], harz and basalt
 
 # --- Exotic slice presets (generate_tables(exotic = (:crust, :fan)), add_slices(tag, :crust)): wt% in the OX order
@@ -127,6 +141,14 @@ const H2O_EXCESS  = (80.0, 800.0)                     # water excess of the ume/
 #            Si 235, Mg 50, Fe 80, Ca 70, Al 80, Na 7, Cr 1.2)
 #     ttg:   Archaean TTG, "All sodic (TTG s.l.)" average (N = 1439) of Moyen & Martin (2012, Lithos 148, 312-336,
 #            Table 2), Cr 40.36 ppm as Cr2O3
+"""
+    EXOTIC_PRESETS
+
+Named compositions for exotic slices, `generate_tables(…; exotic = (:crust, :fan))` and `add_slices(tag, :crust)`:
+`crust` (bulk continental crust, Rudnick & Gao 2014), `fan` (lunar ferroan anorthosite, Warren 1990), `kreep`
+(high-K KREEP, Warren 1989), `ttg` (Archaean TTG, Moyen & Martin 2012). Each entry is `(comp, db)`: oxide wt% in the
+`Composition` order (FeO total, normalised on use) and the upper-mantle database of its buffered runs (`:mbe`).
+"""
 const EXOTIC_PRESETS = (crust = (comp = (60.6, 4.66, 6.71, 6.41, 15.9, 3.07, 0.0197),        db = :mbe),
                         fan   = (comp = (43.7, 4.15, 4.48, 17.4, 30.2, 0.27, 0.075),         db = :mbe),
                         kreep = (comp = (50.27, 8.291, 10.29, 9.794, 15.12, 0.944, 0.175),   db = :mbe),
@@ -139,13 +161,14 @@ Least-squares position `p` ∈ [0, 1] of `c` on the line from `H` (p = 0) to `B`
 off it. Default: Earth's harzburgite-basalt line; a table set's line is `line_endmembers(cs)`. A degenerate line
 (`H == B`: an exotic slice's one composition) gives `p = 0`.
 """
-basalt_fraction(c::Composition, HB = (HARZBURGITE, BASALT)) = basalt_fraction(SVector{N_OXIDES,Float64}(c.w), HB)
+basalt_fraction(c::Composition{T}, HB = (HARZBURGITE, BASALT)) where {T} =
+    basalt_fraction(SVector{N_OXIDES,promote_type(Float64, T)}(c.w), HB)
 
 # --- Same for a normalised mass vector w
-function basalt_fraction(w::SVector{N_OXIDES,Float64}, (H, B) = (HARZBURGITE, BASALT))
+function basalt_fraction(w::SVector{N_OXIDES,<:Real}, (H, B) = (HARZBURGITE, BASALT))
     d = B - H
     dd = sum(abs2, d)
-    dd > 0 || return 0.0, sqrt(sum(abs2, w - H))
+    dd > 0 || return zero(eltype(w)), sqrt(sum(abs2, w - H))
     p = clamp(sum((w - H) .* d) / dd, 0.0, 1.0)
     return p, sqrt(sum(abs2, w - (H + p * d)))
 end

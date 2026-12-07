@@ -4,55 +4,75 @@
 # ======================================================================================================
 
 """
-    Workspace(sp::TableSpec)
+    Workspace{F}(sp::TableSpec)
 
 Buffers of one table-mode point (record, Fe curve, water curves), sized from the table set's axes. The record
-and curves built in it point at its buffers and stay valid until the next point solved with it.
+and curves built in it point at its buffers and stay valid until the next point solved with it. `F` is the number
+type of the values: Float64 (`Workspace(sp)`), or a ForwardDiff dual type for differentiated solves.
 """
-struct Workspace
+struct Workspace{F<:Real}
     # Redox: Fe scan and its repaired curve
     R::Vector{Float64}              # scan nodes (the set's R axis)
-    w::Vector{Float64}              # excess O load at the nodes [g O g⁻¹ solid]
-    f::Vector{Float64}              # log10 fO2 at the nodes
-    metal::Vector{Float64}          # native Fe at the nodes [g g⁻¹ solid]
-    fiso::Vector{Float64}           # isotonic repair of f
-    pav::Vector{Float64}            # pool values of the repair
+    w::Vector{F}                    # excess O load at the nodes [g O g⁻¹ solid]
+    f::Vector{F}                    # log10 fO2 at the nodes
+    metal::Vector{F}                # native Fe at the nodes [g g⁻¹ solid]
+    fiso::Vector{F}                 # isotonic repair of f
+    pav::Vector{F}                  # pool values of the repair
     paw::Vector{Int}                # pool widths of the repair
     # Water: sb24 records
     Rw::Vector{Float64}             # their Fe³⁺/ΣFe nodes
-    deep::Vector{NAMRecord}
-    dacc::Matrix{Float64}           # their packed fields while interpolated (field, Rw node)
+    deep::Vector{NAMRecord{F}}
+    dacc::Matrix{F}                 # their packed fields while interpolated (field, Rw node)
     # Water: buffered records (refresh writes into the set not in use)
     la::Vector{Float64}             # activity nodes
-    um1::Vector{NAMRecord}
-    um2::Vector{NAMRecord}
-    none::Vector{NAMRecord}         # empty: no buffered records at this P
+    um1::Vector{NAMRecord{F}}
+    um2::Vector{NAMRecord{F}}
+    none::Vector{NAMRecord{F}}      # empty: no buffered records at this P
     nola::Vector{Float64}           # empty: no activity nodes
-    uacc::Matrix{Float64}           # their packed fields while interpolated (field, activity node)
-    umk::Base.RefValue{Tuple{Float64,Float64,Symbol,Float64}}  # (P, T, db, basalt fraction) of ump
-    ump::Base.RefValue{UMPoint}     # their cell there (a refresh changes Ru only)
+    uacc::Matrix{F}                 # their packed fields while interpolated (field, activity node)
+    umk::Base.RefValue{Tuple{F,F,Symbol,F}}  # (P, T, db, basalt fraction) of ump
+    ump::Base.RefValue{UMPoint{F}}  # their cell there (a refresh changes Ru only)
     # Water: curves (a new pass never overwrites the curve in use)
-    wb1::WaterBuffers
-    wb2::WaterBuffers
+    wb1::WaterBuffers{F}
+    wb2::WaterBuffers{F}
     # Water: laws at one (P, T), kept while the point is the same
-    wpPT::Base.RefValue{NTuple{2,Float64}}  # (P, T) of wp
-    wp::Base.RefValue{WaterPTF}             # water_pt there
-    wpm::Base.RefValue{UInt32}              # NAM slots wp holds (laws_needed)
+    wpPT::Base.RefValue{NTuple{2,F}}    # (P, T) of wp
+    wp::Base.RefValue{WaterPT{F}}       # water_pt there
+    wpm::Base.RefValue{UInt32}          # NAM slots wp holds (laws_needed)
 end
 
-function Workspace(sp::TableSpec)
+Workspace(sp::TableSpec) = Workspace{Float64}(sp)
+function Workspace{F}(sp::TableSpec) where {F<:Real}
     nR, nRw, na = length(sp.R), length(sp.Rw), length(sp.la)
-    v(n) = Vector{Float64}(undef, n)
-    return Workspace(copy(sp.R), v(nR), v(nR), v(nR), v(nR), sizehint!(Float64[], nR), sizehint!(Int[], nR),
-                     copy(sp.Rw), Vector{NAMRecord}(undef, nRw), Matrix{Float64}(undef, N_DEEP, nRw),
-                     copy(sp.la), Vector{NAMRecord}(undef, na), Vector{NAMRecord}(undef, na), NAMRecord[], Float64[],
-                     Matrix{Float64}(undef, N_UMREC, na), Ref((NaN, NaN, :none, NaN)), Ref(UMPoint((1, 0.0, 1, 0.0, 1, 0.0))),
-                     WaterBuffers(na), WaterBuffers(na), Ref((1.0, 1600.0)), Ref(water_pt(1.0, 1600.0)), Ref(NAM_ALL))
+    v(n) = Vector{F}(undef, n)
+    z, n = zero(F), convert(F, NaN)
+    return Workspace{F}(copy(sp.R), v(nR), v(nR), v(nR), v(nR), sizehint!(F[], nR), sizehint!(Int[], nR),
+                        copy(sp.Rw), Vector{NAMRecord{F}}(undef, nRw), Matrix{F}(undef, N_DEEP, nRw),
+                        copy(sp.la), Vector{NAMRecord{F}}(undef, na), Vector{NAMRecord{F}}(undef, na), NAMRecord{F}[],
+                        Float64[], Matrix{F}(undef, N_UMREC, na), Ref((n, n, :none, n)), Ref(UMPoint{F}((1, z, 1, z, 1, z))),
+                        WaterBuffers{F}(na), WaterBuffers{F}(na), Ref((n, n)), Ref(_wp_blank(F)), Ref(UInt32(0)))
 end
 
 # --- Workspace of a source: table mode only
-workspace(src::TableSource) = Workspace(src.ts.spec)
-workspace(::RecordSource)   = nothing
+"""
+    Emblem.workspace(src[, T]) -> Workspace or nothing
+
+A fresh `Workspace` for a `TableSource` (`nothing` for other sources), for points of number type `T` (default
+Float64; a ForwardDiff dual type for differentiated solves). One per task, reused across its points, makes
+`solve_point`, `water_capacity` and the bulk drivers allocation-free in table mode; never share one between tasks.
+"""
+workspace(src::TableSource, ::Type{T} = Float64) where {T<:Real} = Workspace{_rec_type(T)}(src.ts.spec)
+workspace(::RecordSource, ::Type{<:Real} = Float64) = nothing
+
+# --- Number type of the records of a solve with inputs of type T: at least Float64 (Float32 points interpolate in
+#     Float64, as the tables are); a dual type keeps its partials
+_rec_type(::Type{T}) where {T<:Real} = promote_type(Float64, T)
+
+# --- The workspace a solve with values of type T uses: ws when it holds T, else a new one (a differentiated solve
+#     given a Float64 workspace: allocates). Live and custom sources: none
+#     (one method, F === T folded at compile time: a diagonal Workspace{F}/Type{F} method is not reliably picked)
+@inline _ws_for(ws::Workspace{F}, src::TableSource, ::Type{T}) where {F,T} = F === T ? ws : Workspace{T}(src.ts.spec)
+@inline _ws_for(ws, ::RecordSource, ::Type) = ws
 
 
 # Record and curves in the workspace
@@ -63,9 +83,9 @@ const _NAM_NONE = NAMRecord(zero(SVector{N_NAM,Float64}), zero(SVector{N_NAM,Flo
 
 # --- solid_record(p, ts) into ws (same interpolation, same order of operations). Exotic material (solid_position,
 #     _exo_stencil): the line's corners weighted by its share, then each one-node set's P, T corners by its weight
-function solid_record!(ws::Workspace, p::Point, ts::TableSet)
+function solid_record!(ws::Workspace{F}, p::Point, ts::TableSet) where {F}
     sp, cs = ts.spec, ts.spec.cs
-    P, T = Float64(p.P), Float64(p.T)
+    P, T = convert(F, p.P), convert(F, p.T)
     db, pb, ye = solid_position(p.solid, ts)
     st   = _exo_stencil(ts, pb, ye)
     exo  = st.on
@@ -76,7 +96,8 @@ function solid_record!(ws::Workspace, p::Point, ts::TableSet)
     iP, tP = _uaxis(P, sp.sectors[s][1], sp.sectors[s][2], sp.nP)
     iT, tT = _uaxis(T, sp.sectors[s][3], sp.sectors[s][4], sp.nT)
     iX, tX = _vaxis(pb, sp.X)
-    f, m, D = fill!(ws.f, 0.0), fill!(ws.metal, 0.0), fill!(ws.dacc, 0.0); q = 0.0; e = 0.0
+    z = zero(F)
+    f, m, D = fill!(ws.f, z), fill!(ws.metal, z), fill!(ws.dacc, z); q = z; e = z
     carb = !isempty(ts.emog)
     # Each corner's columns read once, contiguously; every value sums the corners in this order
     @inbounds for (a, wa) in ((0, 1 - tX), (1, tX)), (b, wb) in ((0, 1 - tT), (1, tT)), (c, wc) in ((0, 1 - tP), (1, tP))
@@ -119,36 +140,37 @@ function solid_record!(ws::Workspace, p::Point, ts::TableSet)
         end
     end
     for j in eachindex(ws.deep)
-        ws.deep[j] = deep ? unpack_deep(SVector{N_DEEP,Float64}(ntuple(k -> D[k, j], Val(N_DEEP)))) : _NAM_NONE
+        ws.deep[j] = deep ? unpack_deep(SVector{N_DEEP,F}(ntuple(k -> D[k, j], Val(N_DEEP)))) : _NAM_NONE
     end
     wfl  = sb24_loads!(ws.w, p.solid, ws.R)
-    scan = FeScan(ws.R, ws.w, f, m, wfl, q, carb ? e : NaN)
+    scan = FeScan{F}(ws.R, ws.w, f, m, wfl, q, carb ? e : convert(F, NaN))
     um   = wd < 1 ? table_um!(ws.um1, ws.uacc, ts, _um_coords(ws, sp, P, T, db, pb, cs.Rsol), st) : ws.none
-    return SolidRecord(P, T, scan, ws.Rw, ws.deep, db, pb, isempty(um) ? ws.nola : ws.la, um, cs.Rsol, ye,
-                       exo ? wd : NaN)
+    return SolidRecord{F}(P, T, scan, ws.Rw, ws.deep, db, pb, isempty(um) ? ws.nola : ws.la, um, cs.Rsol, ye,
+                          exo ? wd : convert(F, NaN))
 end
 
 # --- Solid water capacity at a_H2O = 1 and Fe³⁺/ΣFe R, reading only what it needs: the two sb24 columns around R
 #     (above the hand-over) and the buffered record's top node at R (below it). Same corners, order and arithmetic as
 #     solid_record! → deep_record / _um_top → top_capacity, so bitwise equal to them (water_capacity)
-function _top_capacity(ws::Workspace, p::Point, R, ts::TableSet)
+function _top_capacity(ws::Workspace{F}, p::Point, R, ts::TableSet) where {F}
     isnan(R) && throw(DomainError(R, "Fe³⁺/ΣFe is NaN"))                # would index past the R axes
     sp, cs = ts.spec, ts.spec.cs
-    P, T = Float64(p.P), Float64(p.T)
+    P, T = convert(F, p.P), convert(F, p.T)
     db, pb, ye = solid_position(p.solid, ts)
     st = _exo_stencil(ts, pb, ye)
     wd = st.on ? _exo_deep_weight(ts, db, st, P) : deep_weight(db, P, cs)
-    r  = wd > 0 ? _deep_at!(ws, ts, P, T, pb, R, st) : _NAM_NONE
-    um = wd < 1 ? _um_node(ts, length(sp.la), _um_coords(ws, sp, P, T, db, pb, R), st) : _NAM_NONE
+    G  = float_type(wd, pb, R, zero(F))                                 # the records' number type
+    r  = wd > 0 ? _deep_at!(ws, ts, P, T, pb, R, st) : NAMRecord{G}(_NAM_NONE)
+    um = wd < 1 ? _um_node(ts, length(sp.la), _um_coords(ws, sp, P, T, db, pb, R), st) : NAMRecord{G}(_NAM_NONE)
     wp = _water_pt(ws, P, T, slot_mask(r) | ko_mask(r, P, T, cs) | slot_mask(um))
-    Cd = wd > 0 ? deep_capacity(r, wp, 1.0, cs) : 0.0
+    Cd = wd > 0 ? deep_capacity(r, wp, 1.0, cs) : zero(G)
     wd >= 1 && return max(Cd, 1e-10)
     return max((1 - wd) * max(um_capacity(um, wp, 1.0, cs), 1e-10) + wd * Cd, 1e-10)
 end
 
 # --- sb24 record at (P, T, basalt fraction pb) and Fe³⁺/ΣFe R: deep_record over solid_record!'s columns, only the one
 #     or two columns around R interpolated (one contiguous pass per corner, corners summed in solid_record!'s order)
-function _deep_at!(ws::Workspace, ts::TableSet, P, T, pb, R, st::ExoStencil = NOSTENCIL)
+function _deep_at!(ws::Workspace{F}, ts::TableSet, P, T, pb, R, st::ExoStencil = NOSTENCIL) where {F}
     sp, Rs = ts.spec, ts.spec.Rw
     exo, wl = st.on, st.wl
     j  = R <= Rs[1] ? 1 : R >= Rs[end] ? length(Rs) : searchsortedlast(Rs, R)
@@ -159,7 +181,7 @@ function _deep_at!(ws::Workspace, ts::TableSet, P, T, pb, R, st::ExoStencil = NO
     iX, tX = _vaxis(pb, sp.X)
     D = ws.dacc
     @inbounds for c in 1:nc, k in axes(D, 1)
-        D[k, c] = 0.0
+        D[k, c] = zero(F)
     end
     @inbounds for (a, wa) in ((0, 1 - tX), (1, tX)), (b, wb) in ((0, 1 - tT), (1, tT)), (c, wc) in ((0, 1 - tP), (1, tP))
         w = wa * wb * wc
@@ -183,8 +205,8 @@ function _deep_at!(ws::Workspace, ts::TableSet, P, T, pb, R, st::ExoStencil = NO
             end
         end
     end
-    col(q) = @inbounds unpack_deep(SVector{N_DEEP,Float64}(ntuple(k -> D[k, q], Val(N_DEEP))))
-    nc == 1 && return col(1)
+    col(q) = @inbounds unpack_deep(SVector{N_DEEP,F}(ntuple(k -> D[k, q], Val(N_DEEP))))
+    nc == 1 && return NAMRecord{float_type(R, zero(F))}(col(1))
     return _mix(col(1), col(2), (R - Rs[j]) / (Rs[j+1] - Rs[j]))
 end
 
@@ -198,9 +220,9 @@ function um_refresh!(ws::Workspace, rec::SolidRecord, R, ts::TableSet)
 end
 
 # --- _um_coords with the point's cell kept while (P, T, db, basalt fraction) is the same
-function _um_coords(ws::Workspace, sp::TableSpec, P, T, db::Symbol, pb, R)
-    k = (Float64(P), Float64(T), db, Float64(pb))
-    ws.umk[] === k || (ws.ump[] = _um_point(sp, P, T, db, pb); ws.umk[] = k)
+function _um_coords(ws::Workspace{F}, sp::TableSpec, P, T, db::Symbol, pb, R) where {F}
+    k = (convert(F, P), convert(F, T), db, convert(F, pb))              # a dual key compares its partials too
+    ws.umk[] === k || (ws.ump[] = _um_point(sp, k[1], k[2], db, k[4]); ws.umk[] = k)
     return merge(ws.ump[], _um_Ru(sp, R))
 end
 
@@ -215,13 +237,13 @@ water_curve!(ws::Workspace, cur, rec::SolidRecord, R, cs::CurveSettings) =
 
 # --- water_pt(P, T) holding at least the NAM slots in need: kept while (P, T) is the same, grown to the union when a
 #     record needs a law not yet evaluated (each law is the same whatever the mask)
-function _water_pt(ws::Workspace, P, T, need::UInt32)
-    k = (Float64(P), Float64(T))
+function _water_pt(ws::Workspace{F}, P, T, need::UInt32) where {F}
+    k = (convert(F, P), convert(F, T))
     if ws.wpPT[] === k
         need & ~ws.wpm[] == 0 && return ws.wp[]
         need |= ws.wpm[]
     end
-    ws.wp[] = water_pt(P, T, need); ws.wpPT[] = k; ws.wpm[] = need
+    ws.wp[] = water_pt(k[1], k[2], need); ws.wpPT[] = k; ws.wpm[] = need
     return ws.wp[]
 end
 

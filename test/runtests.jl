@@ -75,6 +75,7 @@ end
     # include("scripts/test_gpu_bulk.jl")     # host side of GPU bulk (launches: test_gpu.jl)
     # include("scripts/test_contract.jl")     # inference, 0 B, JET per entry point, precision and profile
     # include("scripts/test_fuzz.jl")         # random and extreme inputs
+    # include("scripts/test_ad.jl")           # ForwardDiff through every table-mode entry point vs FD (dual compile: minutes)
     # benchmark/test/runtests.jl              # benchmark helpers: own env (julia --project=benchmark ...)
 
     # Real GPU (local: Metal / CUDA / AMDGPU; never on CI)

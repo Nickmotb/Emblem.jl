@@ -62,11 +62,11 @@ struct GPUBatch{T,F,RT,FX}
     cP::Vector{Float64}
     cT::Vector{Float64}
     db::Vector{Symbol}
-    DR::Matrix{NAMRecord}                   # sb24 records on the spec's Rw nodes (slot × node)
-    ump::Vector{UMPoint}                    # buffered-grid cell of (P, T, basalt fraction) (wd < 1)
+    DR::Matrix{NAMRecord{Float64}}          # sb24 records on the spec's Rw nodes (slot × node)
+    ump::Vector{UMPoint{Float64}}           # buffered-grid cell of (P, T, basalt fraction) (wd < 1)
     wp::Vector{_WPT}                        # water_pt at (P, T), its laws in wpm
     wpm::Vector{UInt32}
-    st::Vector{ExoStencil}                  # exotic stencil of the record (NOSTENCIL: none)
+    st::Vector{ExoStencil{Float64}}         # exotic stencil of the record (NOSTENCIL: none)
     wde::Vector{Float64}                    # its sb24 weight (deep_weight of the record)
     # Cold seed (unsolved placeholder)
     coldr::RT
@@ -85,7 +85,7 @@ function GPUBatch(::Type{T}, ::Type{F}, sT::Settings, sp::TableSpec, B::Integer,
                                fill(FX(z, z, z, z), B), fill(cold.result, B), fill(cold.inner, B), m(T, nfe), m(T, nfe),
                                m(T, nfe), v(T), v(T), v(T), m(T, nwm), m(T, nwm), zeros(Int32, B),
                                fill(cold.result, B), fill(cold.inner, B), fill(convert(T, NaN), B),
-                               v(Float64), v(Float64), fill(:ume, B), fill(_NAM_NONE, B, nrw), v(UMPoint), v(_WPT),
+                               v(Float64), v(Float64), fill(:ume, B), fill(_NAM_NONE, B, nrw), v(UMPoint{Float64}), v(_WPT),
                                zeros(UInt32, B), fill(NOSTENCIL, B), v(Float64), cold.result, cold.inner)
 end
 

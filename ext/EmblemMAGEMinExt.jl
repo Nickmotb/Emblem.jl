@@ -211,7 +211,7 @@ function Emblem._solid_record(p::Point, cs::CurveSettings)
     db, pb = um_database(c, cs)
     wd  = deep_weight(db, p.P, cs)
     uo  = wd < 1 ? _um_outs(p, db, pb, cs.Rsol, cs) : nothing
-    um  = uo === nothing ? NAMRecord[] : _check_anhydrous([_nam_record(o) for o in uo], cs.hydrous, "buffered records")
+    um  = uo === nothing ? NAMRecord{Float64}[] : _check_anhydrous([_nam_record(o) for o in uo], cs.hydrous, "buffered records")
     # Carbonate-graphite buffer: sb24 at Rsol, the driest buffered run below the hand-over
     es  = _carb_emog(out[findfirst(==(cs.Rsol), Rs)], :sb24, p.P, p.T)
     eu  = uo === nothing ? NaN : _carb_emog(uo[1], db, p.P, p.T)

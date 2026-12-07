@@ -103,7 +103,7 @@ function table_solid(x, y, src::TableSource)
     ts = src.ts
     ye = _exotic_tuple(y, ts)
     (all(>=(0), ye) && sum(ye) <= 1 + 1e-12) || throw(ArgumentError("exotic fractions must be ≥ 0 with a sum ≤ 1, got $y"))
-    ye === NOEXO && return table_solid(x, ts.spec.cs)                # no exotic material: the line's own, bitwise
+    _noexo(ye) && return table_solid(x, ts.spec.cs)                  # no exotic material: the line's own, bitwise
     wl = max(1 - sum(ye), 0.0)
     v  = wl * table_solid(x, ts.spec.cs).w
     for j in eachindex(ts.exotic)
@@ -112,19 +112,22 @@ function table_solid(x, y, src::TableSource)
     return Composition(v)
 end
 
-# --- Exotic fractions as the set's MAX_EXOTIC tuple: by name, or positional in the set's order
+# --- Exotic fractions as the set's MAX_EXOTIC tuple (Float64, or the fractions' dual type): by name, or positional
+#     in the set's order
 function _exotic_tuple(y::NamedTuple, ts::TableSet)
     names = ts.spec.exotic
     for k in keys(y)
         string(k) in names || throw(ArgumentError("no exotic slice :$k in the set (slices: $(join(names, ", ")))"))
     end
-    return ntuple(j -> j <= length(names) ? Float64(get(y, Symbol(names[j]), 0.0)) : 0.0, Val(MAX_EXOTIC))
+    F = promote_type(Float64, map(typeof, values(y))...)
+    return ntuple(j -> j <= length(names) ? convert(F, get(y, Symbol(names[j]), 0.0)) : zero(F), Val(MAX_EXOTIC))
 end
 function _exotic_tuple(y::Union{Tuple,AbstractVector}, ts::TableSet)
     K = length(ts.exotic)
     length(y) <= MAX_EXOTIC && all(j -> iszero(y[j]), K+1:length(y)) ||
         throw(ArgumentError("exotic fractions beyond the set's $K slices must be 0"))
-    return ntuple(j -> j <= length(y) ? Float64(y[j]) : 0.0, Val(MAX_EXOTIC))
+    F = promote_type(Float64, (typeof(y[j]) for j in eachindex(y))...)
+    return ntuple(j -> j <= length(y) ? convert(F, y[j]) : zero(F), Val(MAX_EXOTIC))
 end
 
 """
@@ -135,11 +138,21 @@ layout).
 """
 exotic_names(src::TableSource) = copy(src.ts.spec.exotic)
 
-record(p::Point, src::LiveSource)  = solid_record(p, src.cs)
+record(p::Point{F}, src::LiveSource) where {F} = (_live_check(F); solid_record(p, src.cs))
 record(p::Point, src::TableSource) = solid_record(p, src.ts)
 
-refresh(rec::SolidRecord, p::Point, R, src::LiveSource)  = um_refresh(rec, p, R, src.cs)
+refresh(rec::SolidRecord, p::Point, R, src::LiveSource)  = (_live_check(typeof(R)); um_refresh(rec, p, R, src.cs))
 refresh(rec::SolidRecord, p::Point, R, src::TableSource) = um_refresh(rec, p, R, src.ts)
+
+# --- MAGEMin runs at plain numbers: live records have no derivatives (a dual point, or a dual Fe³⁺/ΣFe from a dual
+#     budget or imposed value)
+_live_check(::Type{<:AbstractFloat}) = nothing
+_live_check(::Type{T}) where {T} = throw(ArgumentError("LiveSource: MAGEMin records are not differentiable ($T " *
+    "inputs). Differentiate with a TableSource (records interpolated from a table set)"))
+
+# --- Number type of a solve's records and curves (at least Float64): of the point, the imposed values and a seed
+_solve_type(::Point{F}, ::Fix{G}) where {F,G} = _rec_type(promote_type(F, G))
+_solve_type(p::Point, fix::Fix, prev) = promote_type(_solve_type(p, fix), typeof(prev.R))
 
 """
     solve_point(p::Point, src::RecordSource, s = Settings(), dev = CPUDevice(); fix = Fix())
@@ -201,6 +214,7 @@ end
 
 function _fO2_point(ws, p::Point, src::RecordSource, s::Settings, fix::Fix, dev::Device, R0, warm)
     t0  = time_ns()
+    ws  = _ws_for(ws, src, promote_type(_solve_type(p, fix), typeof(R0)))
     p, low = _T_floor(p, src)
     cs  = settings(src)
     pc  = point_constants(p.P * GPA_TO_BAR, p.T)
@@ -228,7 +242,7 @@ end
 #     excess oxygen it implies (generic: also the GPU kernel's fixed-fO2 path)
 @inline function _at_fO2(p::Point, pc::PointConstants, s::Settings, tm, f, dev::Device, warm = nothing)
     tr  = InnerTrial(p, pc, s, tm, f)
-    r   = warm === nothing ? solve_inner(tr, tm, s, dev) : solve_inner(tr, tm, s, warm, dev)
+    r   = warm === nothing ? solve_inner(tr, tm, s, dev) : solve_inner(tr, tm, s, _as_inner(tr, warm), dev)
     Oex = oxygen_demand(tr, tm, r)
     q   = with_Oex(p, Oex, dev)
     o   = _root_result(q, pc, s, tm, f, r, r.iters, 0, CONVERGED, dev)
@@ -239,6 +253,7 @@ end
 function _solve_point(ws, p::Point, src::RecordSource, s::Settings, dev::Device; fix::Fix = Fix())
     fO2_fixed(fix) && return _solve_at_fO2(ws, p, src, s, fix, dev)
     t0  = time_ns()
+    ws  = _ws_for(ws, src, _solve_type(p, fix))
     p, low = _T_floor(p, src)
     cs  = settings(src)
     pc  = point_constants(p.P * GPA_TO_BAR, p.T)
@@ -253,6 +268,7 @@ function _solve_point(ws, p::Point, src::RecordSource, s::Settings, dev::Device,
     fO2_fixed(fix) && return _solve_at_fO2(ws, p, src, s, fix, dev, prev)
     prev.result.status == CONVERGED || return _solve_point(ws, p, src, s, dev; fix)
     t0  = time_ns()
+    ws  = _ws_for(ws, src, _solve_type(p, fix, prev))
     p, low = _T_floor(p, src)
     cs  = settings(src)
     pc  = point_constants(p.P * GPA_TO_BAR, p.T)
@@ -331,7 +347,7 @@ function _um_top(ws, rec::SolidRecord, p::Point, R, src::RecordSource)
 end
 
 """
-    water_capacity(P, T, x_solid, x_melt, R, src::TableSource[, ws]) -> (solid, melt)
+    water_capacity(P, T, x_solid, x_melt, R, src::TableSource[, ws]; y_solid = (), y_melt = ()) -> (solid, melt)
 
 Water capacities at a_H2O = 1 without a solve, in wt% H2O: of the solid at basalt fraction `x_solid` of the set's line
 and Fe³⁺/ΣFe `R` ∈ [-2, 1], and the solubility (H2O + OH) of the melt at basalt fraction `x_melt`, at `P` [GPa] and `T`
@@ -339,10 +355,10 @@ and Fe³⁺/ΣFe `R` ∈ [-2, 1], and the solubility (H2O + OH) of the melt at b
 P sector the point is taken at it, as in a solve. Outside the grid the edge values are taken (not flagged).
 `ws = Emblem.workspace(src)` reused across calls (one per task) avoids the per-call buffers: no allocation.
 In a set with exotic slices, `y_solid` and `y_melt` give the solid's and melt's fractions in them (by name or in the
-set's order, as `table_solid(x, y, src)`); empty: none.
+set's order, as `table_solid(x, y, src)`); empty: none. Differentiable (ForwardDiff) in every argument.
 """
-function water_capacity(P::Real, T::Real, x_solid::Real, x_melt::Real, R::Real, src::TableSource, ws = workspace(src);
-                        y_solid = (), y_melt = ())
+function water_capacity(P::Real, T::Real, x_solid::Real, x_melt::Real, R::Real, src::TableSource,
+                        ws = workspace(src, float_type(P, T, x_solid, x_melt)); y_solid = (), y_melt = ())
     (0 <= x_solid <= 1 && 0 <= x_melt <= 1) || throw(ArgumentError("basalt fractions must lie in [0, 1]"))
     (isfinite(R) && -2 <= R <= 1) || throw(ArgumentError("R = Fe³⁺/ΣFe must lie in [-2, 1], got $R"))
     cs = settings(src)
@@ -353,7 +369,8 @@ function water_capacity(P::Real, T::Real, x_solid::Real, x_melt::Real, R::Real, 
 end
 
 # --- Same for the point p (its solid and melt compositions) in the workspace ws
-function _water_capacity(ws, p::Point, R, src::TableSource)
+function _water_capacity(ws, p::Point{F}, R, src::TableSource) where {F}
+    ws   = _ws_for(ws, src, _rec_type(F))                               # (a dual R needs no dual workspace)
     q, _ = _T_floor(p, src)
     S    = solubility(MeltWaterTerm(q), zero(q.T))
     return (solid = _top_capacity(ws, q, R, src.ts), melt = S.H2O + S.OH)
