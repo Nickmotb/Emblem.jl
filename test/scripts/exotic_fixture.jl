@@ -48,3 +48,23 @@ function fake_edges!(path, name, levels; from = "manual")
     Emblem._write_edges(path, name, collect(Float64, levels), fill(from, length(levels)), Dict{String,Any}())
     return nothing
 end
+
+# --- synthetic_set (synthetic_set.jl) in dir with a carbonate table without buffer (NaN), two slices, edges on one
+function exotic_source(dir)
+    synthetic_set(dir); path = joinpath(dir, "bulk"); sp, pr = _read_header(path)
+    table_arrays(path, sp, :carb; write = true)[1] .= NaN
+    _write_header(path, sp, merge(pr, Dict(:carb => nodes_sb24(sp))))
+    fake_slice!(path, "crustx", FAN_T, 2, :ume); fake_slice!(path, "kreepx", KREEP_T, 3, :mbe)
+    fake_edges!(path, "crustx", (0.3, 0.7))
+    return TableSource("bulk"; dir)
+end
+
+# --- synthetic_points with exotic solids (and some crustx melt) of src; every sixth point on the line
+function exotic_points(n, src)
+    ys = ((0.0, 0.0), (0.3, 0.0), (0.2, 0.25), (0.0, 1.0), (1.0, 0.0), (0.05, 0.05))
+    return map(enumerate(first(synthetic_points(n)))) do (k, p)
+        y = ys[mod1(k, 6)]
+        Point(P = p.P, T = p.T, phi = p.phi, Oex = p.Oex, C = p.C, H = p.H, solid = table_solid(k / n, y, src),
+              melt = table_solid(1.0, (y[1] / 2, 0.0), src))
+    end
+end

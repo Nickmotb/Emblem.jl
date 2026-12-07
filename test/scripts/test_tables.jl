@@ -222,8 +222,8 @@ using Emblem: table_spec, table_sizes, table_arrays, nodes_sb24, nodes_um, grid_
         @test (c = _read_header(pm)[1].cs; !c.hydrous && !c.dhms)
         _write_header(pm, spm, pr)
         @test !_same_axes(spr, sp)                                        # same axes, other line
-        src = TableSource(:coarse, :moon; dir)
-        @test src.ts.spec.cs.scenario === :moon && length(list_tables(; dir)) == 2 && list_tables(; dir)[1].scenario === :moon
+        moonset() = TableSource(:coarse, :moon; dir).ts.spec.cs.scenario          # maps released on return
+        @test moonset() === :moon && length(list_tables(; dir)) == 2 && list_tables(; dir)[1].scenario === :moon
         d = Emblem.TOML.parsefile(joinpath(pm, "set.toml"))               # line keys before em0/em1: harz, basalt
         d["settings"]["harz"] = pop!(d["settings"], "em0"); d["settings"]["basalt"] = pop!(d["settings"], "em1")
         open(io -> Emblem.TOML.print(io, d), joinpath(pm, "set.toml"), "w")
@@ -232,7 +232,7 @@ using Emblem: table_spec, table_sizes, table_arrays, nodes_sb24, nodes_um, grid_
         open(io -> Emblem.TOML.print(io, d), joinpath(pm, "set.toml"), "w")
         spo = _read_header(pm)[1]
         @test spo.cs.scenario === :earth && spo.cs.em0 == Tuple(HARZBURGITE) && spo.cs.em1 == Tuple(BASALT)
-        src = nothing; GC.gc()
+        GC.gc()
         rm(pm; recursive = true)
     end
 

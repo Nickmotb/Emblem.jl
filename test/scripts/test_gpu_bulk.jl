@@ -6,6 +6,7 @@ using Emblem: GPUDevice, CPUDevice, GPUBatch, _precision, _tag, _full, _to, _sta
               Result, InnerResult, Settings, LiveSource, TableSource, Point, CONVERGED, DEFERRED, CLOSURE_FAILED,
               OVER_BUDGET, NOT_SOLVED, GPA_TO_BAR, select_outputs, Fix, fO2_fixed, _fix_at, _fix_type
 @isdefined(synthetic_set) || include("synthetic_set.jl")
+@isdefined(fake_slice!) || include("exotic_fixture.jl")
 
 struct _FakeBackend end  # stands in for a KA backend (host checks)
 
@@ -131,6 +132,20 @@ _alloc_csat(hb, k, ts) = @allocated _slot_csat(hb, k, ts)
         o32, _ = host_bulk(pts, src, s, Float32)
         @test all(k -> o32[k].status == out[k].status, eachindex(pts))
         @test maximum(abs(o32[k].logfO2 - out[k].logfO2) for k in eachindex(pts) if out[k].status == CONVERGED) < 1e-2
+    end
+
+    # Exotic slices through the stage and the kernel's code: statuses as the CPU, line points bitwise the line alone
+    @testset "Exotic slices" begin
+        dx = mktempdir(); es = exotic_source(dx); none = TableSource("bulk"; dir = dx, exotic = ())
+        ep = exotic_points(120, es); cpu = solve_points(ep, es, s)
+        out, hb = host_bulk(ep, es, s, Float64)
+        @test filter(k -> out[k].status != cpu[k].status, eachindex(ep)) == Int[]
+        ok = [k for k in eachindex(ep) if cpu[k].status == CONVERGED]
+        @test length(ok) >= 100 && maximum(k -> abs(out[k].logfO2 - cpu[k].logfO2), ok) < 0.1   # single R pass
+        ln = 1:6:120; ol, _ = host_bulk(ep[ln], none, s, Float64)
+        @test all(same(out[k], ol[j]) for (j, k) in enumerate(ln))
+        ws = workspace(es); _alloc_stage(hb, ws, ep[3], es, s, nothing); _alloc_csat(hb, 3, es.ts)
+        @test _alloc_stage(hb, ws, ep[3], es, s, nothing) == 0 && _alloc_csat(hb, 3, es.ts) == 0
     end
 
     @testset "Allocations and inference" begin

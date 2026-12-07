@@ -30,7 +30,7 @@ compiles EmblemC alone. A GPU flavour (`--gpu=cuda|metal|amdgpu`) compiles a gen
 flavour where that GPU is present: its precompile run then exercises the GPU branch. A GPU flavour's default CPU
 target is PackageCompiler's with `+aes` in every clone (Random123, in every GPU stack, emits AES intrinsics that
 Julia's named targets cannot compile; AES: x86_64 since 2010, ARMv8 crypto). The kernel itself is compiled at run
-time, in `emblem_init` (CUDA on the RTX 4070 SUPER: ~28 s Float64, ~16 s Float32). Its tests and smoke run from the
+time, in `emblem_init` (CUDA on the RTX 4070 SUPER: ~37 s Float64, ~23 s Float32). Its tests and smoke run from the
 flavour project:
 
 ```sh
@@ -83,13 +83,14 @@ statuses and states are the same on every device: states move freely between dev
 - **Ranks and devices.** The device is the node-local rank (`SLURM_LOCALID`, `OMPI_COMM_WORLD_LOCAL_RANK`,
   `MPI_LOCALRANKID`, `PMI_LOCAL_RANK`) modulo the visible devices. The batch (up to 2^16 cells) is sized so that
   two buffer sets take at most half the device's free memory (`gpu_mem_gb`); ranks share a device.
-- **When the GPU pays.** Only the root solve runs on the device; curve assembly (staging) and the dIW row stay on
-  the rank's CPU threads (~29 of ~41 µs per cell on one thread). On StagYY cells with an RTX 4070 SUPER (consumer
-  card, Float64 at 1/64 rate) the GPU is at most ~1.25× faster in Float64 (1-4 threads, ≥ 12k cells per call),
-  break-even at 3k cells, and slower than 8-16 CPU threads; Float32 up to ~1.6× (benchmark/TimingBenchmark.pdf,
-  section 5). Each GPU process holds ~3.2 GB (Float64; ~1.9 GB Float32) of device memory, mostly the kernel's
-  reserved local memory: count ranks per GPU accordingly. Data-centre GPUs (Float64 at half rate) and large calls
-  per rank (3D, or one rank gathering its node's cells) are where it is meant to pay; AUTO measures it per rank.
+- **When the GPU pays.** Only the root solve runs on the device; curve assembly (staging) stays on the rank's CPU
+  threads (~6 µs per cell on one thread; a whole CPU solve ~11 µs). On StagYY cells with an RTX 4070 SUPER (consumer
+  card, Float64 at 1/64 rate), 49152 cells per call and about a time step between calls, the GPU is ~1.3× the CPU
+  on 1 thread and ~0.4× on 16 in Float64, ~1.8× and ~1.1× in Float32; smaller calls favour the CPU
+  (benchmark/TimingBenchmark.pdf, section 5). Each GPU process holds ~3.1 GB (Float64; ~1.7 GB Float32) of device
+  memory, mostly the kernel's reserved local memory: count ranks per GPU accordingly. Data-centre GPUs (Float64 at
+  half rate) and large calls per rank (3D, or one rank gathering its node's cells) are where it is meant to pay; AUTO
+  measures it per rank.
 
 ## Threads and Slurm
 

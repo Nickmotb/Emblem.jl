@@ -4,14 +4,21 @@
 using Emblem: GPUDevice, _T_floor
 using EmblemC: NCORE, RES_T, DEVICE_AUTO, DEVICE_CPU, DEVICE_GPU, ERR_ARGUMENT, CELL_ERROR, GPU_HOOK, PROBE_MIN
 
-ginit(mode, prec) = emblem_init(Base.unsafe_convert(Cstring, GEN), Base.unsafe_convert(Cstring, "coarse"), Cint(mode),
-                                Cint(prec))
+ginit(mode, prec; dir = GEN) = GC.@preserve dir emblem_init(Base.unsafe_convert(Cstring, dir),
+                                                            Base.unsafe_convert(Cstring, "coarse"), Cint(mode), Cint(prec))
 ginfo() = (d = zeros(EmblemC.NDEVICE); emblem_device_info(pointer(d)); d)
 gtiming() = (t = zeros(EmblemC.NTIMING); emblem_last_timing(pointer(t)); t)
 gsolve!(x, st, sd, out, status) = GC.@preserve x st out status emblem_solve_cells(Cint(size(x, 2)), pointer(x),
                                                                                  pointer(st), Cint(sd), pointer(out), pointer(status))
-blank(n) = (st = zeros(NSTATE, n); emblem_reset_state(Cint(n), pointer(st)); st)
+blank(n) = (st = zeros(NSTATE, n); GC.@preserve st emblem_reset_state(Cint(n), pointer(st)); st)
 rows_equal(a, b) = all(j -> j == EmblemC.OUT_US || isequal(a[j], b[j]), 1:NOUT)          # solve_us: wall time
+
+# --- Cells whose rows or status are not the CPU path's from the same states (leaves the library on the CPU)
+function cpu_mismatches(x, st, out, status)
+    n = size(x, 2); oc = zeros(NOUT, n); sc = zeros(Cint, n)
+    ginit(DEVICE_CPU, 64) == OK && gsolve!(x, st, 1, oc, sc) == OK || return collect(1:n)
+    return filter(k -> !(sc[k] == status[k] && rows_equal(out[:, k], oc[:, k])), 1:n)
+end
 
 @testset "GPU branch ($(typeof(GPU_HOOK[])))" begin
     n  = 3000
@@ -32,7 +39,7 @@ rows_equal(a, b) = all(j -> j == EmblemC.OUT_US || isequal(a[j], b[j]), 1:NOUT) 
         st = blank(n); out = zeros(NOUT, n); status = zeros(Cint, n)
         @test gsolve!(x, st, 1, out, status) == OK
         src = EmblemC.CTX[].src
-        pts = [last(EmblemC._point(pointer(x), k, Emblem.settings(src))) for k in 1:n]
+        pts = [last(EmblemC._point(pointer(x), k, src, EmblemC.CTX[].ex)) for k in 1:n]
         ref = Vector{RES_T}(undef, n); rs = [PointState{Float64}(SETTINGS) for _ in 1:n]
         Emblem._gpu_points!(ref, pts, src, SETTINGS, GPU_HOOK[].dev, rs, Threads.nthreads(), 2^16, Fix())
         same = 0
@@ -108,6 +115,7 @@ rows_equal(a, b) = all(j -> j == EmblemC.OUT_US || isequal(a[j], b[j]), 1:NOUT) 
         @test d[1] == DEVICE_CPU && d[2] == EmblemC.REASON_GPU_FAILED && gtiming()[8] == DEVICE_CPU
         @test count(status .== Cint(CONVERGED)) >= 0.9n
         GPU_HOOK[] = s
+        @test cpu_mismatches(x, blank(n), out, status) == Int[]                          # the CPU path's rows
     end
 
     # A cold step (not compared), then seeded steps: the first on the CPU, the next on the GPU, then decided
@@ -115,19 +123,54 @@ rows_equal(a, b) = all(j -> j == EmblemC.OUT_US || isequal(a[j], b[j]), 1:NOUT) 
         for (mode, prec) in ((DEVICE_AUTO, 64), (DEVICE_AUTO, 32), (DEVICE_GPU, 64))
             @test ginit(mode, prec) == OK
             d = ginfo(); @test d[1] == DEVICE_GPU && d[5] == (mode == DEVICE_GPU ? 0 : PROBE_MIN)
-            st = blank(n); out = zeros(NOUT, n); status = zeros(Cint, n)
+            st = blank(n); s0 = Matrix{Float64}[]; outs = Matrix{Float64}[]; stats = Vector{Cint}[]
             devs = map((x, x2, x)) do xx
-                gsolve!(xx, st, 1, out, status); gtiming()[8]
+                push!(s0, copy(st)); push!(outs, zeros(NOUT, n)); push!(stats, zeros(Cint, n))
+                gsolve!(xx, st, 1, outs[end], stats[end]); gtiming()[8]
             end
             d = ginfo()
             @test devs == (DEVICE_GPU, DEVICE_CPU, DEVICE_GPU)                           # cold, CPU probe, GPU probe
+            @test all(s -> count(s .== Cint(CONVERGED)) >= 0.9n, stats)
             @test GPU_HOOK[].ab.phase == 2 && GPU_HOOK[].ab.n == n && d[6] > 0 && d[7] > 0
             if mode == DEVICE_AUTO
                 @test d[1] == (d[7] > d[6] ? DEVICE_GPU : DEVICE_CPU) && d[5] == (d[7] > d[6] ? n : Inf)
             else
                 @test d[1] == DEVICE_GPU && d[5] == 0
             end
+            @test cpu_mismatches(x2, s0[2], outs[2], stats[2]) == Int[]                  # the CPU probe: the CPU path's rows
         end
+    end
+
+    # Exotic slices (the stencil is read on the host): rows = Emblem's GPU bulk path, statuses as the CPU path
+    @testset "Exotic slices by name" begin
+        dir = mktempdir(); cp(joinpath(GEN, "coarse"), joinpath(dir, "coarse")); path = joinpath(dir, "coarse")
+        fake_slice!(path, "crustx", FAN_T, 2, :ume); fake_slice!(path, "kreepx", KREEP_T, 3, :mbe)
+        fake_edges!(path, "crustx", (0.3, 0.7))
+        emblem_finalize()
+        b = join(rpad.(("kreepx", "crustx"), EmblemC.EXO_NLEN))
+        @test GC.@preserve(b, EmblemC.emblem_exotic_setup(Cint(2), pointer(b))) == OK
+        m = 1200; xe = zeros(NIN + 4, m); xe[1:NIN, :] .= cells(m; seed = 7)
+        ys = ((0.0, 0.0), (0.3, 0.0), (0.2, 0.25), (0.0, 1.0), (1.0, 0.0), (0.05, 0.05))   # (kreepx, crustx)
+        for k in 1:m
+            y = ys[mod1(k, length(ys))]; xe[NIN+1:NIN+2, k] .= y; xe[NIN+4, k] = y[2] / 2   # melt: some crustx
+        end
+        for prec in (64, 32)
+            @test ginit(DEVICE_GPU, prec; dir) == OK
+            st = blank(m); out = zeros(NOUT, m); status = zeros(Cint, m)
+            @test gsolve!(xe, st, 1, out, status) == OK && gtiming()[8] == DEVICE_GPU
+            src = EmblemC.CTX[].src; ex = EmblemC.CTX[].ex
+            pts = GC.@preserve xe [last(EmblemC._point(pointer(xe), k, src, ex)) for k in 1:m]
+            ref = Vector{RES_T}(undef, m); rs = [PointState{Float64}(SETTINGS) for _ in 1:m]
+            Emblem._gpu_points!(ref, pts, src, SETTINGS, GPU_HOOK[].dev, rs, Threads.nthreads(), 2^16, Fix())
+            @test filter(k -> !(status[k] == Cint(ref[k].status) && isequal(collect(core(ref[k])), out[1:NCORE, k])), 1:m) == Int[]
+            @test ginit(DEVICE_CPU, 64; dir) == OK
+            oc = zeros(NOUT, m); sc = zeros(Cint, m); @test gsolve!(xe, blank(m), 1, oc, sc) == OK
+            ok = findall((sc .== Cint(CONVERGED)) .& (status .== Cint(CONVERGED)))
+            @test count(sc .== status) >= m - 3 && length(ok) >= 0.9m
+            @test maximum(k -> abs(out[1, k] - oc[1, k]), ok) < 0.1                      # one water-curve pass on the GPU
+        end
+        emblem_finalize()
+        @test EmblemC.emblem_exotic_setup(Cint(0), Ptr{UInt8}(C_NULL)) == OK
     end
 
     @testset "Per-call allocations do not grow with n" begin

@@ -322,14 +322,18 @@ fields(r) = ntuple(i -> getfield(r, i), fieldcount(typeof(r)) - 1)       # a Res
         @test err isa ErrorException && occursin("add_edges(\"coarse\", :kreepx, [0.5])", err.msg)
         @test_throws ArgumentError add_edges("coarse", :kreepx; dir = d2)                   # resume the stored level first
         _write_header(h, sh, ph)
-        b = Emblem._bytes(joinpath(Emblem._edge_dir(p2, "crustx"), "e0_0.3")) + Emblem._bytes(joinpath(Emblem._edge_dir(p2, "crustx"), "e1_0.3"))
-        @test b > 0 && occursin("(2 slices): $(Emblem._human(b)) freed", sprint(io -> remove_edges("coarse", :crustx, 0.3; dir = d2, io)))
-        @test TableSource("coarse"; dir = d2).ts.edges[1].t == [0.7] && !isdir(joinpath(Emblem._edge_dir(p2, "crustx"), "e0_0.3"))
-        remove_edges("coarse", :crustx; dir = d2, io = devnull)
-        @test !isdir(Emblem._edge_dir(p2, "crustx")) && isempty(TableSource("coarse"; dir = d2).ts.edges[1].t)
+        d3 = mktempdir(); p3 = joinpath(d3, "coarse"); cp(p2, p3)      # removals on a copy not loaded (Windows: mapped files)
+        levels() = copy(TableSource("coarse"; dir = d3).ts.edges[1].t) # maps released on return
+        b = Emblem._bytes(joinpath(Emblem._edge_dir(p3, "crustx"), "e0_0.3")) + Emblem._bytes(joinpath(Emblem._edge_dir(p3, "crustx"), "e1_0.3"))
+        @test b > 0 && occursin("(2 slices): $(Emblem._human(b)) freed", sprint(io -> remove_edges("coarse", :crustx, 0.3; dir = d3, io)))
+        @test levels() == [0.7] && !isdir(joinpath(Emblem._edge_dir(p3, "crustx"), "e0_0.3"))
+        remove_edges("coarse", :crustx; dir = d3, io = devnull)
+        @test !isdir(Emblem._edge_dir(p3, "crustx")) && isempty(levels())
     end
 
+    dm = mktempdir(); cp(path, joinpath(dm, "coarse"))                 # a copy not loaded, as above
     @testset "Slice management: add_slices, remove_slice, refusals" begin
+        local dir, path = dm, joinpath(dm, "coarse")
         @test_throws ArgumentError add_slices("nosuch", :fan; dir, confirm = false)
         @test_throws ArgumentError add_slices("coarse"; dir, confirm = false)                       # nothing named
         @test_throws ArgumentError add_slices("coarse", :fan; fan = FAN_T, dir, confirm = false)    # named twice

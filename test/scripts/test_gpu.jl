@@ -4,6 +4,7 @@ using Emblem: solve_fO2, resolve_deferred, solve_inner, oxygen_demand, point_ter
               Settings, SolidFeCurve, SolidWaterCurve, Composition, Point, SVector, GPUDevice, CONVERGED, DEFERRED,
               GPA_TO_BAR, TableSource, PointState, solve_points, select_outputs
 @isdefined(synthetic_set) || include("synthetic_set.jl")
+@isdefined(fake_slice!) || include("exotic_fixture.jl")
 
 # KernelAbstractions backend and device array of the detected package (loaded by runtests.jl)
 const GPU_KA, GPU_ARRAY = GPU_BACKEND === :Metal ? (Metal.MetalBackend(), Metal.MtlArray) :
@@ -131,6 +132,25 @@ end
     # Float64 only where the backend has it
     KernelAbstractions.supports_float64(GPU_KA) ||
         @test_throws ArgumentError solve_points(pts, src, s, GPUDevice(GPU_KA; precision = Float64))
+end
+
+# Exotic slices: the stencil is read on the host, the kernel sees only curves: = the kernel's code run on the host
+@testset "GPU bulk: $GPU_BACKEND, exotic slices" begin
+    src = exotic_source(mktempdir()); s = Settings(); pts = exotic_points(120, src)
+    for T in (Float64, Float32)
+        T === Float64 && !KernelAbstractions.supports_float64(GPU_KA) && continue
+        h, _ = host_bulk(pts, src, s, T)
+        g = solve_points(pts, src, s, GPUDevice(GPU_KA; precision = T); batch = 50)
+        @test filter(k -> g[k].status != h[k].status, eachindex(pts)) == Int[]
+        ok = [k for k in eachindex(pts) if g[k].status == CONVERGED]
+        @test length(ok) >= 100
+        @test maximum(k -> abs(g[k].logfO2 - h[k].logfO2), ok) < (T === Float64 ? 1e-10 : 1e-2)
+        @test maximum(k -> abs(g[k].Csat_solid / h[k].Csat_solid - 1), ok) < (T === Float64 ? 1e-9 : 1e-3)
+    end
+    # Dual points or Fix values are refused (AD is CPU only)
+    f(T) = solve_points([Point(P = p.P + zero(T), T = p.T + T, phi = p.phi + zero(T), Oex = p.Oex + zero(T), C = p.C + zero(T),
+                               H = p.H + zero(T), solid = p.solid, melt = p.melt) for p in pts[1:2]], src, s, GPUDevice(GPU_KA))[1].logfO2
+    @test_throws ArgumentError Emblem.ForwardDiff.derivative(f, 0.0)
 end
 
 # Imposed intensives (Fix): one kernel per set of modes, = the kernel's code run on the host (host_bulk)

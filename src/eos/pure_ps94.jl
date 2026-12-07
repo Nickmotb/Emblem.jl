@@ -79,10 +79,13 @@ end
     return P, dP, d2
 end
 
+# --- Relative tolerance on P of the density roots: 1e-12, in Float32 32 eps (above the rounding noise of P(ρ))
+@inline _ps94_tol(::Type{F}) where {F} = max(convert(F, 1e-12), 32eps(F))
+
 # --- The one root above the critical T: Halley from min(ideal-gas density, 0.1) (gas-like at low P, liquid-like at
 #     high P), safeguarded by the bracket (0, 10³) as _ps94_root; same tolerance. No convergence: NaN
 function _ps94_root1(c, RT, P::F) where {F}
-    tol = max(convert(F, 1e-12), 4eps(F))
+    tol = _ps94_tol(F)
     ρ, lb, ub = min(P / RT, convert(F, 0.1)), zero(F), convert(F, 1e3)
     for _ in 1:200
         Pg, dP, d2 = _ps94_P3(ρ, c, RT)
@@ -98,7 +101,7 @@ end
 # --- Root density [mol cm⁻³] at P [Pa] from ρ0: Newton safeguarded by the bracket (0, 10³), where P(0) = 0 < P and
 #     P(10³) > P keep a root inside. Mechanically unstable root (dP/dρ ≤ 0) or no convergence: NaN
 function _ps94_root(c, RT, P::F, ρ0) where {F}
-    tol = max(convert(F, 1e-12), 4eps(F))
+    tol = _ps94_tol(F)
     ρ, lb, ub = ρ0, zero(F), convert(F, 1e3)
     for _ in 1:200
         Pg, dP = _ps94_P(ρ, c, RT)

@@ -23,6 +23,15 @@ using Emblem: ps94, PS94_H2O, PS94_CO2, fh2o_ps94, pure_shift, PURE_PCAP, point_
         @test bc == NTuple{2,Float64}[]
     end
 
+    # The root tolerance stays above the rounding noise of P(ρ): converged and right to Float32 resolution
+    @testset "Float32" begin
+        for C in (PS94_H2O, PS94_CO2)
+            d = [Float64(ps94(C, Float32(P), Float32(T)).lnφ) - ps94(C, P, T).lnφ for P in exp10.(range(2, 5.4; length = 120)),
+                 T in range(700.0, 4000.0; length = 100)]
+            @test count(!isfinite, d) <= 12 && maximum(abs, filter(isfinite, d)) < 2e-4     # 0.1 % of the states
+        end
+    end
+
     @testset "Ideal gas at 1 bar (gas root found at low pressure)" begin
         bw, bc = Float64[], Float64[]                                         # failing T: H2O, CO2
         for T in (500.0, 873.0, 1273.0, 1673.0, 2000.0)
