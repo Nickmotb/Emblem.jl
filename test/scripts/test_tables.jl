@@ -115,6 +115,23 @@ using Emblem: table_spec, table_sizes, table_arrays, nodes_sb24, nodes_um, grid_
             @test_throws ArgumentError water_capacity(3.0, 1500.0, 0.2, 0.5, 2.0, src)
             @test_throws ArgumentError water_capacity(-1.0, 1500.0, 0.2, 0.5, 0.0, src)
             @inferred water_capacity(3.0, 1500.0, 0.2, 0.5, 0.0, src)
+            # Water activity a: a = 1 is the lean read bitwise; a < 1 on the solve's water curve (its top = the lean read),
+            # monotone in a; the melt at ln a
+            @test_throws ArgumentError water_capacity(3.0, 1500.0, 0.2, 0.5, 0.0, src; a = 0.0)
+            @test_throws ArgumentError water_capacity(3.0, 1500.0, 0.2, 0.5, 0.0, src; a = 1.5)
+            @inferred water_capacity(3.0, 1500.0, 0.2, 0.5, 0.0, src; a = 0.1)
+            na = 0
+            for Pp in (0.3, 3.0, 5.5, 9.7, 15.0, 60.0), x in (0.0, 0.4, 1.0), R in (-0.5, sp.cs.Rsol, 0.2)
+                w1 = water_capacity(Pp, 1700.0, x, x, R, src)
+                na += !(isequal(water_capacity(Pp, 1700.0, x, x, R, src; a = 1).solid, w1.solid) &&
+                        isapprox(water_capacity(Pp, 1700.0, x, x, R, src; a = 1 - 1e-12).solid, w1.solid; rtol = 1e-9) &&
+                        w1.solid >= water_capacity(Pp, 1700.0, x, x, R, src; a = 0.1).solid >=
+                                    water_capacity(Pp, 1700.0, x, x, R, src; a = 0.01).solid)
+            end
+            @test na == 0
+            q = Point(P = 3.0, T = 1700.0, phi = 0.0, Oex = 0.0, C = 0.0, H = 0.0, solid = table_solid(0.2), melt = table_solid(0.5))
+            S = Emblem.solubility(Emblem.MeltWaterTerm(q), log(0.1))
+            @test water_capacity(3.0, 1700.0, 0.2, 0.5, 0.0, src; a = 0.1).melt == S.H2O + S.OH
             ws = Emblem.workspace(src); pw = Point(P = 3.0, T = 1500.0, phi = 0.0, Oex = 0.0, C = 0.0, H = 0.0,
                                                    solid = table_solid(0.2), melt = table_solid(0.5))
             cap(ws, pw, src) = Emblem._water_capacity(ws, pw, 0.0, src).solid

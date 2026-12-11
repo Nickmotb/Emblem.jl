@@ -1,6 +1,6 @@
 # GPU bulk solves, host side (no KernelAbstractions: runs in CI). The kernel's code is run on the host
 # (_slot_solve via host_bulk); the launches themselves are checked in test_gpu.jl on a real backend.
-using Emblem: GPUDevice, CPUDevice, GPUBatch, _precision, _tag, _full, _to, _stage!, _R_guess, _record,
+using Emblem: GPUDevice, CPUDevice, GPUBatch, _precision, _full, _to, _stage!, _R_guess, _record,
               _fe_curve, _refresh, _curves, workspace, point_constants, point_terms, solve_fO2, _csat_at_root,
               top_capacity, _um_top, water_pt, _slot_csat, _slot_solve, _cpu_redo, solve_point, solve_points, PointState,
               Result, InnerResult, Settings, LiveSource, TableSource, Point, CONVERGED, DEFERRED, CLOSURE_FAILED,
@@ -25,9 +25,9 @@ _alloc_csat(hb, k, ts) = @allocated _slot_csat(hb, k, ts)
 
     @testset "Device type" begin
         d0 = GPUDevice()
-        @test isbits(d0) && d0.backend === nothing && _precision(d0) === Float32 && _tag(d0) === d0 && !_full(d0)
+        @test isbits(d0) && d0.backend === nothing && _precision(d0) === Float32 && !_full(d0)
         d = GPUDevice(_FakeBackend(); devices = (1, 2), precision = Float64)
-        @test isbits(d) && _precision(d) === Float64 && d.devices == (1, 2) && _tag(d) === GPUDevice() && !_full(d)
+        @test isbits(d) && _precision(d) === Float64 && d.devices == (1, 2) && !_full(d)
     end
 
     @testset "Host checks" begin

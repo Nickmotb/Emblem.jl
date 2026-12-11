@@ -33,7 +33,7 @@ using Emblem: zd09, deng20_dV_integral, melt_iron_dV_integral, DENG20_FE12_FIT, 
             mi = MeltIronTerm(p, pc, s)
             @test mi isa MeltIronTerm{F}
             @test oxygen(mi, F(-8)) isa F
-            curve = SolidFeCurve{F,Vector{F}}(F[-0.002, 0, 0.002], F[-12, -8, -4], F[0.01, 0, 0], F(-0.003))
+            curve = SolidFeCurve(F[-0.002, 0, 0.002], F[-12, -8, -4], F[0.01, 0, 0], F(-0.003))
             si = SolidIronTerm(p, pc, s, curve)
             @test si isa SolidIronTerm{F}
             @test oxygen(si, F(-8)) isa F && oxygen(si, F(0)) isa F

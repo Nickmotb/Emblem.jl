@@ -54,7 +54,7 @@ end
                   solid = c32(p.solid), melt = c32(p.melt)) for p in p64]
     A    = GPU_ARRAY
     V    = typeof(A(F[0]))
-    fe32 = SolidFeCurve{F,V}(A(F.(fe.w)), A(F.(fe.f)), A(F.(fe.metal)), F(fe.w_floor))
+    fe32 = SolidFeCurve(A(F.(fe.w)), A(F.(fe.f)), A(F.(fe.metal)), F(fe.w_floor))
     wc32 = SolidWaterCurve{F,V}(A(F.(wc.la)), A(F.(wc.lC)))
     backend = GPU_KA
     f   = KernelAbstractions.zeros(backend, F, N)

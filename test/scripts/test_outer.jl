@@ -94,7 +94,7 @@ using Emblem: solve_fO2, _solve_fO2, oxygen_demand, oxygen_partition, oxygen, Re
                     solid = Composition(SVector{7,F}(harz.w)), melt = Composition(SVector{7,F}(basalt.w)))
         s32 = Settings{F}()
         pc32 = point_constants(F(3e4), F(1600))
-        tm32 = point_terms(p32, pc32, s32, SolidFeCurve{F,Vector{F}}(F.(fe.w), F.(fe.f), F.(fe.metal), F(fe.w_floor)),
+        tm32 = point_terms(p32, pc32, s32, SolidFeCurve(F.(fe.w), F.(fe.f), F.(fe.metal), F(fe.w_floor)),
                            SolidWaterCurve{F,Vector{F}}(F.(wc.la), F.(wc.lC)))
         o32 = solve_fO2(p32, pc32, s32, tm32)
         @test o32.result isa Result{Float32} && o32.result.status == CONVERGED

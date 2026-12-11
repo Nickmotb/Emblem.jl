@@ -3,15 +3,16 @@
 # ======================================================================================================
 # ======================================================================================================
 
+# --- Parental type of a source
 abstract type RecordSource end
 
 """
     LiveSource(cs = CurveSettings())
 
-Records from live MAGEMin calls at the point (loads MAGEMin_C on first use).
+Thermodynamic data for the solid is evaluated live through a MAGEMin call.
 """
 struct LiveSource <: RecordSource
-    cs::CurveSettings               # curve settings (also used at assembly)
+    cs::CurveSettings
 end
 LiveSource() = LiveSource(CurveSettings())
 
@@ -20,35 +21,21 @@ LiveSource() = LiveSource(CurveSettings())
     TableSource(tag; dir = GEN_DIR, exotic = :all, edges = true, span_tol = 0.002)
     TableSource(res, scenario; dir = GEN_DIR, exotic = :all, edges = true, span_tol = 0.002)
 
-Records interpolated from a loaded table set; assembly uses the settings the set was generated with (its
-harzburgite-basalt line included: compositions are placed on it by basalt fraction). A set is named by its folder
-`tag`, or by resolution and scenario: `TableSource(:default)` is Earth's, `TableSource(:default, :moon)` loads
-`moon_default` (see `generate_tables`).
-
-Compositional dimensions: the line (basalt fraction x) and the exotic slices loaded, `exotic = :all` (default), `()`
-(the line only: no slice is read) or names (`[:crust]`, in the set's order); a slice not loaded takes no memory and
-is no dimension (fractions in it are refused). A slice's edge slices (`add_edges`) are read with it unless
-`edges = false` (the line-to-slice mixing is then linear). A table set takes mixtures of its end-members only: a composition
-further than `span_tol` (mass-fraction norm) from the line and loaded slices throws (in `solve_points`: that point
-is unsolved); give (x, y) through `table_solid`, add the slice (`add_slices`), or use `LiveSource` for arbitrary
-oxides. `show(src)` prints the line, the slices and the active dimensions.
-
-Domain: the set's P-T sectors (default 1e-4–7 GPa at 500–2000 K, 7–25 and 25–135 GPa at 700–4000 K; the buffered
-records up to 10 GPa at 500–2000 K). Outside it the records are taken at the grid's edge and the point is still
-solved; `outputs(p, sol).out_of_grid` (or the extra `:out_of_grid`) flags it. Such points fail more often.
+Uses a tabulated thermodynamic database for the solid. Such data can be generated through `generate_tables` and `generate_set`.
 """
 struct TableSource <: RecordSource
-    ts::TableSet                    # loaded table set
+    ts::TableSet
 end
-TableSource(tag::Union{Symbol,AbstractString}; dir = GEN_DIR, exotic = :all, edges::Bool = true, span_tol = SPAN_TOL) =
+# --- Constructors
+TableSource(tag::Union{Symbol,AbstractString}; dir = GEN_DIR, exotic = (), edges::Bool = true, span_tol = SPAN_TOL) =
     TableSource(load_tables(tag; dir, exotic, edges, span_tol))
-TableSource(res::Union{Symbol,AbstractString}, scenario::Union{Symbol,AbstractString}; dir = GEN_DIR, exotic = :all,
+TableSource(res::Union{Symbol,AbstractString}, scenario::Union{Symbol,AbstractString}; dir = GEN_DIR, exotic = (),
             edges::Bool = true, span_tol = SPAN_TOL) = TableSource(load_tables(set_tag(res, scenario); dir, exotic, edges, span_tol))
 
 settings(src::LiveSource)  = src.cs
 settings(src::TableSource) = src.ts.spec.cs
 
-# --- Shown: the line, the loaded slices, the set's other slices, the active dimensions, axes and mapped memory
+# --- Table source printing (short / full)
 function Base.show(io::IO, src::TableSource)
     K = length(src.ts.exotic)
     print(io, "TableSource(\"", _set_name(src.ts), "\": line", K == 0 ? "" : " + $(join(src.ts.spec.exotic, ", "))", ")")
@@ -85,11 +72,12 @@ function Base.show(io::IO, ::MIME"text/plain", src::TableSource)
     print(io, "  memory      ", _human(_mapped_bytes(ts)), " mapped")
 end
 
+# --- Printing helpers
 _set_name(ts::TableSet) = isempty(ts.dir) ? "in memory" : basename(ts.dir)
 _mapped_bytes(ts::TableSet) = sum(sizeof, (ts.f, ts.metal, ts.qfm, ts.deep, ts.um, ts.emog)) +
                               sum(_mapped_bytes, ts.nodes; init = 0)
 
-# --- Composition at basalt fraction x on a source's line (a non-Earth table set: its own end-members)
+# --- Composition at basalt fraction x on a source's line
 table_solid(x, src::RecordSource) = table_solid(x, settings(src))
 
 """
@@ -103,7 +91,7 @@ function table_solid(x, y, src::TableSource)
     ts = src.ts
     ye = _exotic_tuple(y, ts)
     (all(>=(0), ye) && sum(ye) <= 1 + 1e-12) || throw(ArgumentError("exotic fractions must be ≥ 0 with a sum ≤ 1, got $y"))
-    _noexo(ye) && return table_solid(x, ts.spec.cs)                  # no exotic material: the line's own, bitwise
+    _noexo(ye) && return table_solid(x, ts.spec.cs)
     wl = max(1 - sum(ye), 0.0)
     v  = wl * table_solid(x, ts.spec.cs).w
     for j in eachindex(ts.exotic)
@@ -347,33 +335,42 @@ function _um_top(ws, rec::SolidRecord, p::Point, R, src::RecordSource)
 end
 
 """
-    water_capacity(P, T, x_solid, x_melt, R, src::TableSource[, ws]; y_solid = (), y_melt = ()) -> (solid, melt)
+    water_capacity(P, T, x_solid, x_melt, R, src::TableSource[, ws]; a = 1, y_solid = (), y_melt = ()) -> (solid, melt)
 
-Water capacities at a_H2O = 1 without a solve, in wt% H2O: of the solid at basalt fraction `x_solid` of the set's line
-and Fe³⁺/ΣFe `R` ∈ [-2, 1], and the solubility (H2O + OH) of the melt at basalt fraction `x_melt`, at `P` [GPa] and `T`
-[K]. The same assembly as a solve's `Csat_solid` (at its Fe³⁺/ΣFe) and `Csat_melt`; below the set's lowest T of the
-P sector the point is taken at it, as in a solve. Outside the grid the edge values are taken (not flagged).
-`ws = Emblem.workspace(src)` reused across calls (one per task) avoids the per-call buffers: no allocation.
+Water capacities at water activity `a` ∈ (0, 1] (default 1) without a solve, in wt% H2O: of the solid at basalt
+fraction `x_solid` of the set's line and Fe³⁺/ΣFe `R` ∈ [-2, 1], and the solubility (H2O + OH) of the melt at basalt
+fraction `x_melt`, at `P` [GPa] and `T` [K]. The same assembly as a solve's `Csat_solid` (at its Fe³⁺/ΣFe) and
+`Csat_melt`; at a < 1 the solid's value is read on the water curve a solve builds at `R` (power law between the set's
+activity nodes, last slope continued below the lowest). Below the set's lowest T of the P sector the point is taken at
+it, as in a solve. Outside the grid the edge values are taken (not flagged).
+`ws = Emblem.workspace(src)` reused across calls (one per task) avoids the per-call buffers: no allocation at a = 1.
 In a set with exotic slices, `y_solid` and `y_melt` give the solid's and melt's fractions in them (by name or in the
 set's order, as `table_solid(x, y, src)`); empty: none. Differentiable (ForwardDiff) in every argument.
 """
 function water_capacity(P::Real, T::Real, x_solid::Real, x_melt::Real, R::Real, src::TableSource,
-                        ws = workspace(src, float_type(P, T, x_solid, x_melt)); y_solid = (), y_melt = ())
+                        ws = workspace(src, float_type(P, T, x_solid, x_melt)); a::Real = 1, y_solid = (), y_melt = ())
     (0 <= x_solid <= 1 && 0 <= x_melt <= 1) || throw(ArgumentError("basalt fractions must lie in [0, 1]"))
     (isfinite(R) && -2 <= R <= 1) || throw(ArgumentError("R = Fe³⁺/ΣFe must lie in [-2, 1], got $R"))
+    0 < a <= 1 || throw(ArgumentError("water activity a must lie in (0, 1], got $a"))
     cs = settings(src)
     sol = isempty(y_solid) ? table_solid(x_solid, cs) : table_solid(x_solid, y_solid, src)
     mel = isempty(y_melt) ? table_solid(x_melt, cs) : table_solid(x_melt, y_melt, src)
     p  = Point(P = P, T = T, phi = 0, Oex = 0, C = 0, H = 0, solid = sol, melt = mel)
-    return _water_capacity(ws, p, R, src)
+    return _water_capacity(ws, p, R, src, log(one(float_type(P, T, x_solid, x_melt)) * a))   # plain a: points' precision
 end
 
-# --- Same for the point p (its solid and melt compositions) in the workspace ws
-function _water_capacity(ws, p::Point{F}, R, src::TableSource) where {F}
+# --- Same for the point p (its solid and melt compositions) in the workspace ws, at ln a_H2O = la. At a plain a = 1:
+#     the lean top read (records' top node); otherwise (a < 1, or a dual a) the full water curve at R
+function _water_capacity(ws, p::Point{F}, R, src::TableSource, la = zero(F)) where {F}
     ws   = _ws_for(ws, src, _rec_type(F))                               # (a dual R needs no dual workspace)
     q, _ = _T_floor(p, src)
-    S    = solubility(MeltWaterTerm(q), zero(q.T))
-    return (solid = _top_capacity(ws, q, R, src.ts), melt = S.H2O + S.OH)
+    S    = solubility(MeltWaterTerm(q), la)
+    la isa AbstractFloat && iszero(la) && return (solid = _top_capacity(ws, q, R, src.ts), melt = S.H2O + S.OH)
+    cs   = settings(src)
+    rec  = _record(ws, q, src)
+    R == cs.Rsol || (rec = _refresh(ws, rec, q, R, src))
+    wc   = _water_curve(ws, nothing, rec, R, cs)
+    return (solid = capacity(SolidWaterTerm(wc, one(F)), la), melt = S.H2O + S.OH)
 end
 
 # --- Names a caller may give a NAM slot (case-insensitive): the slot names, then the MAGEMin phase names that map to one
