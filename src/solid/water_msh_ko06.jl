@@ -85,13 +85,14 @@ struct AH2OFit{N,F}
     Pmax::F
 end
 
-# --- Fit through the K&O activities plus extra rows (P, T[°C], a); held flat outside 5-Pmax GPa, 500-1600 °C
-function ah2o_fit(extra = (); Pmax = 35.0)
+# --- Smoothing fit through the K&O activities plus extra rows (P, T[°C], a): (K + nλI) w + T c = ln a, λ = 0
+#     interpolates; held flat outside 5-Pmax GPa, 500-1600 °C
+function ah2o_fit(extra = (); Pmax = 35.0, λ = 0.0)
     Q = (KO_AH2O..., extra...)
     n = length(Q)
     x = [q[1] / 5 for q in Q]; y = [q[2] / 200 for q in Q]
     φ(r) = r > 0 ? r^2 * log(r) : 0.0
-    A = [[φ(hypot(x[i] - x[j], y[i] - y[j])) for i in 1:n, j in 1:n] [ones(n) x y]; [ones(n) x y]' zeros(3, 3)]
+    A = [[φ(hypot(x[i] - x[j], y[i] - y[j])) + (i == j) * n * λ for i in 1:n, j in 1:n] [ones(n) x y]; [ones(n) x y]' zeros(3, 3)]
     c = dense_solve(A, [[log(q[3]) for q in Q]; zeros(3)])
     return _ah2o_pack(Val(n), x, y, c, Float64(Pmax))
 end

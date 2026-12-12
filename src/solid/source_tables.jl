@@ -328,12 +328,12 @@ TableSet(dir, spec, f, metal, qfm, deep, um, emog, exotic, span_tol) =
     TableSet(dir, spec, f, metal, qfm, deep, um, emog, exotic, span_tol, [ExoEdges() for _ in exotic], copy(exotic))
 
 """
-    load_tables(tag; dir = GEN_DIR, exotic = :all, edges = true, span_tol = SPAN_TOL) -> TableSet
+    load_tables(tag; dir = GEN_DIR, exotic = (), edges = true, span_tol = SPAN_TOL) -> TableSet
 
-Load a complete table set from `dir/tag` with the exotic slices `exotic` (`:all`, `()` for none, or names; see
+Load a complete table set from `dir/tag` with the exotic slices `exotic` (`()` for none, `:all`, or names; see
 `TableSource`), their edge slices unless `edges = false`, and the composition misfit tolerance `span_tol`.
 """
-function load_tables(tag; dir::AbstractString = GEN_DIR, exotic = :all, edges::Bool = true, span_tol::Real = SPAN_TOL)
+function load_tables(tag; dir::AbstractString = GEN_DIR, exotic = (), edges::Bool = true, span_tol::Real = SPAN_TOL)
     (isfinite(span_tol) && span_tol >= 0) || throw(ArgumentError("span_tol must be finite and ≥ 0, got $span_tol"))
     path = joinpath(dir, string(tag))
     isfile(joinpath(path, "set.toml")) || error("no table set \"$tag\" in $dir (see list_tables(), generate_tables())")

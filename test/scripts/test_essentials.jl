@@ -89,7 +89,7 @@ Osum(r) = r.O_solid + r.O_melt + r.O_meltCO2 + r.O_carbonate + r.O_fluid + r.O_m
         end
         add_carb!(path)
         fake_slice!(path, "crustx", FAN_T, 2, :ume); fake_slice!(path, "kreepx", KREEP_T, 3, :mbe)
-        se, none = TableSource("bulk"; dir = dx), TableSource("bulk"; dir = dx, exotic = ())
+        se, none = TableSource("bulk"; dir = dx, exotic = :all), TableSource("bulk"; dir = dx)
         sc = TableSource(load_tables("crustx"; dir = joinpath(path, "exotic")))   # the slice alone
         te = se.ts; cs = Emblem.settings(se); ws, wl, wc = workspace(se), workspace(none), workspace(sc)
         pt(c, P, T; m = table_solid(1.0)) = Point(P = P, T = T, phi = 0.02, Oex = 1e-4, C = 5e-4, H = 2e-3, solid = c, melt = m)

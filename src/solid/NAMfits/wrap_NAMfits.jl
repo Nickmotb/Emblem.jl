@@ -113,14 +113,15 @@ function ko_phH(A::AH2OFit; p0 = [3.35, 4.0])
 end
 
 # --- a_H2O map extended with the activities that set Nishi et al. (2014) Fig 2 dehydration lines
-function msh_setup(; Pmax = 60.0, n = 3)
+#     λ: spline smoothing; 0.03 removes the wiggles between K&O's conflicting activities (scored on the K&O and Nishi runs)
+function msh_setup(; Pmax = 60.0, n = 3, λ = 0.03)
     D, pv, st = KO16[4], KO16[14], KO16[16]
     aD(h, P, T) = exp(-((236g_ko(pv, P, T) + 80g_ko(st, P, T) - 200g_ko(D, P, T)) / 226 + mu_h2o(P, T)) / (R_GAS * T))
     aH(h, P, T) = exp((g_ko(h, P, T) - g_ko(pv, P, T) - mu_h2o(P, T)) / (R_GAS * T))
     pts = ((30.0, 1187.0, aD), (40.0, 1105.0, aD), (48.6, 1035.0, aD), (40.0, 997.0, aH), (50.0, 1030.0, aH), (57.9, 1056.0, aH))
-    A = ah2o_fit(); h = ko_phH(A)
+    A = ah2o_fit(; λ); h = ko_phH(A)
     for _ in 1:n
-        A = ah2o_fit(Tuple((q[1], q[2], q[3](h, q[1], q[2] + T_ZERO_C)) for q in pts); Pmax = Pmax)
+        A = ah2o_fit(Tuple((q[1], q[2], q[3](h, q[1], q[2] + T_ZERO_C)) for q in pts); Pmax = Pmax, λ)
         h = ko_phH(A)
     end
     return A, (KO16..., h)

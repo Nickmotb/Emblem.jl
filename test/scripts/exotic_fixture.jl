@@ -56,7 +56,7 @@ function exotic_source(dir)
     _write_header(path, sp, merge(pr, Dict(:carb => nodes_sb24(sp))))
     fake_slice!(path, "crustx", FAN_T, 2, :ume); fake_slice!(path, "kreepx", KREEP_T, 3, :mbe)
     fake_edges!(path, "crustx", (0.3, 0.7))
-    return TableSource("bulk"; dir)
+    return TableSource("bulk"; dir, exotic = :all)
 end
 
 # --- synthetic_points with exotic solids (and some crustx melt) of src; every sixth point on the line

@@ -19,7 +19,7 @@ fields(r) = ntuple(i -> getfield(r, i), fieldcount(typeof(r)) - 1)       # a Res
     path = joinpath(dir, "coarse")
     fake_slice!(path, "crustx", FAN_T, 2, :ume)                       # x = 0.5 column (ume records)
     fake_slice!(path, "kreepx", KREEP_T, 3, :mbe)                     # x = 1 column (mbe records)
-    src  = TableSource("coarse"; dir); line = TableSource(:coarse)
+    src  = TableSource("coarse"; dir, exotic = :all); line = TableSource(:coarse)
     ts   = src.ts; cs = Emblem.settings(src)
     sc   = TableSource(load_tables("crustx"; dir = joinpath(path, "exotic")))   # the slice alone
     ws, wl, wc = workspace(src), workspace(line), workspace(sc)
@@ -63,7 +63,7 @@ fields(r) = ntuple(i -> getfield(r, i), fieldcount(typeof(r)) - 1)       # a Res
         for (n, v) in pairs(f)                                                                 # told apart (load
             fake_slice!(joinpath(d4, "coarse"), string(n), collect(v[1]), 2, :mbe)            # checks), mixtures
         end                                                                                    # recovered
-        s4 = TableSource("coarse"; dir = d4); y4 = (0.1, 0.2, 0.15, 0.25)
+        s4 = TableSource("coarse"; dir = d4, exotic = :all); y4 = (0.1, 0.2, 0.15, 0.25)
         @test exotic_names(s4) == ["crust", "fan", "kreep", "ttg"] &&
               all(abs.(solid_position(table_solid(0.4, y4, s4), s4.ts)[3] .- y4) .< 1e-10)
         g = Emblem._exotic_fields((k = (comp = :fan, h2o_excess = 5.0, db = :ume), m = FAN_T))
@@ -238,8 +238,8 @@ fields(r) = ntuple(i -> getfield(r, i), fieldcount(typeof(r)) - 1)       # a Res
     @testset "Edge slices: stencil exact in composition, records its mix, levels managed" begin
         d2 = mktempdir(); p2 = joinpath(d2, "coarse"); cp(path, p2)
         fake_edges!(p2, "crustx", (0.3, 0.7)); fake_edges!(p2, "kreepx", (0.5,); from = "auto")
-        se = TableSource("coarse"; dir = d2); te = se.ts; we = workspace(se)
-        sv = TableSource("coarse"; dir = d2, edges = false); wv = workspace(sv)
+        se = TableSource("coarse"; dir = d2, exotic = :all); te = se.ts; we = workspace(se)
+        sv = TableSource("coarse"; dir = d2, exotic = :all, edges = false); wv = workspace(sv)
         db(i) = te.nodes[i].spec.cs.um_db
         @test te.edges[1].t == [0.3, 0.7] && te.edges[2].t == [0.5] && length(te.nodes) == 8 && isempty(sv.ts.edges[1].t)
         @test db.(te.edges[1].a) == [:ume, :ume] && db.(te.edges[1].b) == [:mbe, :ume] && db.(te.edges[2].b) == [:mbe]
@@ -318,12 +318,12 @@ fields(r) = ntuple(i -> getfield(r, i), fieldcount(typeof(r)) - 1)       # a Res
         @test !isdir(joinpath(Emblem._edge_dir(p2, "crustx"), "e0_0.9")) && Emblem._read_edges(p2, "crustx").t == [0.3, 0.7]
         h = joinpath(Emblem._edge_dir(p2, "kreepx"), "e1_0.5"); sh, ph = _read_header(h)
         _write_header(h, sh, merge(ph, Dict(:fe => 0)))
-        err = try TableSource("coarse"; dir = d2); nothing catch e; e end
+        err = try TableSource("coarse"; dir = d2, exotic = :all); nothing catch e; e end
         @test err isa ErrorException && occursin("add_edges(\"coarse\", :kreepx, [0.5])", err.msg)
         @test_throws ArgumentError add_edges("coarse", :kreepx; dir = d2)                   # resume the stored level first
         _write_header(h, sh, ph)
         d3 = mktempdir(); p3 = joinpath(d3, "coarse"); cp(p2, p3)      # removals on a copy not loaded (Windows: mapped files)
-        levels() = copy(TableSource("coarse"; dir = d3).ts.edges[1].t) # maps released on return
+        levels() = copy(TableSource("coarse"; dir = d3, exotic = :all).ts.edges[1].t) # maps released on return
         b = Emblem._bytes(joinpath(Emblem._edge_dir(p3, "crustx"), "e0_0.3")) + Emblem._bytes(joinpath(Emblem._edge_dir(p3, "crustx"), "e1_0.3"))
         @test b > 0 && occursin("(2 slices): $(Emblem._human(b)) freed", sprint(io -> remove_edges("coarse", :crustx, 0.3; dir = d3, io)))
         @test levels() == [0.7] && !isdir(joinpath(Emblem._edge_dir(p3, "crustx"), "e0_0.3"))
@@ -345,12 +345,12 @@ fields(r) = ntuple(i -> getfield(r, i), fieldcount(typeof(r)) - 1)       # a Res
         end === nothing
         @test !isdir(joinpath(path, "exotic", "fan")) && filesize(joinpath(path, "set.toml")) == sz
         @test occursin(r"removed exotic slice \"kreepx\" from set \"coarse\": .+ freed", sprint(io -> remove_slice("coarse", :kreepx; dir, io)))
-        s1 = TableSource("coarse"; dir)
+        s1 = TableSource("coarse"; dir, exotic = :all)
         @test exotic_names(s1) == ["crustx"] && !isdir(joinpath(path, "exotic", "kreepx"))
         @test_throws ArgumentError table_solid(0.5, (0.0, 0.1), s1)
         sp, pr = _read_header(path)                                   # a listed slice that is missing: load error
         _write_header(path, _with_exotic(sp, ["crustx", "ghost"]), pr)
-        @test_throws Exception TableSource("coarse"; dir)
+        @test_throws Exception TableSource("coarse"; dir, exotic = :all)
         _write_header(path, _with_exotic(sp, ["crustx"]), pr)
         @test_throws ArgumentError generate_tables(res = :coarse, dir = dir, confirm = false, exotic = (Bad = FAN_T,))
         @test_throws ArgumentError generate_tables(res = :coarse, dir = dir, confirm = false, exotic = (a = FAN_T, b = FAN_T,

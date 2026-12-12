@@ -18,8 +18,8 @@ LiveSource() = LiveSource(CurveSettings())
 
 """
     TableSource(ts::TableSet)
-    TableSource(tag; dir = GEN_DIR, exotic = :all, edges = true, span_tol = 0.002)
-    TableSource(res, scenario; dir = GEN_DIR, exotic = :all, edges = true, span_tol = 0.002)
+    TableSource(tag; dir = GEN_DIR, exotic = (), edges = true, span_tol = 0.002)
+    TableSource(res, scenario; dir = GEN_DIR, exotic = (), edges = true, span_tol = 0.002)
 
 Uses a tabulated thermodynamic database for the solid. Such data can be generated through `generate_tables` and `generate_set`.
 """
