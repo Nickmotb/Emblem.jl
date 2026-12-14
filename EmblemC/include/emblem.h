@@ -9,9 +9,9 @@ extern "C" {
 #endif
 
 #define EMBLEM_NIN               8
-#define EMBLEM_NOUT              46
-#define EMBLEM_NSTATE            67
-#define EMBLEM_NEXTRA            28
+#define EMBLEM_NOUT              47
+#define EMBLEM_NSTATE            68
+#define EMBLEM_NEXTRA            29
 #define EMBLEM_NTIMING           9
 #define EMBLEM_NDEVICE           8
 #define EMBLEM_NSET              3
@@ -109,8 +109,9 @@ extern "C" {
 #define EMBLEM_OUT_FeR_bulk       41
 #define EMBLEM_OUT_XCO2_melt      42
 #define EMBLEM_OUT_XH2_melt       43
-#define EMBLEM_OUT_solve_us       44
-#define EMBLEM_OUT_Oex            45
+#define EMBLEM_OUT_Cw_solid       44
+#define EMBLEM_OUT_solve_us       45
+#define EMBLEM_OUT_Oex            46
 
 /* TIMING rows */
 #define EMBLEM_TIMING_wall_s         0

@@ -8,9 +8,9 @@ module emblem_api
 
   logical, parameter :: EMB_LIB_PRESENT = .false.
   integer(c_int), parameter :: EMB_NIN               = 8
-  integer(c_int), parameter :: EMB_NOUT              = 46
-  integer(c_int), parameter :: EMB_NSTATE            = 67
-  integer(c_int), parameter :: EMB_NEXTRA            = 28
+  integer(c_int), parameter :: EMB_NOUT              = 47
+  integer(c_int), parameter :: EMB_NSTATE            = 68
+  integer(c_int), parameter :: EMB_NEXTRA            = 29
   integer(c_int), parameter :: EMB_NTIMING           = 9
   integer(c_int), parameter :: EMB_NDEVICE           = 8
   integer(c_int), parameter :: EMB_NSET              = 3
@@ -105,8 +105,9 @@ module emblem_api
   integer(c_int), parameter :: EMB_OUT_FeR_bulk      = 42
   integer(c_int), parameter :: EMB_OUT_XCO2_melt     = 43
   integer(c_int), parameter :: EMB_OUT_XH2_melt      = 44
-  integer(c_int), parameter :: EMB_OUT_solve_us      = 45
-  integer(c_int), parameter :: EMB_OUT_Oex           = 46
+  integer(c_int), parameter :: EMB_OUT_Cw_solid      = 45
+  integer(c_int), parameter :: EMB_OUT_solve_us      = 46
+  integer(c_int), parameter :: EMB_OUT_Oex           = 47
   ! TIMING rows
   integer(c_int), parameter :: EMB_TIMING_wall_s     = 1
   integer(c_int), parameter :: EMB_TIMING_busy_max_s = 2

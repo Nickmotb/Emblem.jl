@@ -31,6 +31,7 @@ const EXTRA_NAMES = (:FeR_solid, :FeR_melt, :metal_wt, :dFMQ, :n_fluid,
                      :aH2O, :fH2, :S_H2O_melt, :S_OH_melt,
                      :has_fluid, :graphite, :carbonate, :redox_regime, :carbon_regime, :out_of_grid,
                      :FeM_solid, :FeR_bulk, :XCO2_melt, :XH2_melt,
+                     :Cw_solid,   # solid water capacity at the solved a_H2O [wt%], with S_H2O_melt + S_OH_melt the D for Katz
                      :solve_us)   # wall time spent on the cell [µs]: its predicted cost at the next step
 const OUTPUT_NAMES = (CORE_NAMES..., EXTRA_NAMES..., :Oex)
 
