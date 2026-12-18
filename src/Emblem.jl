@@ -16,6 +16,7 @@ include("types.jl")
 # === Physics
 include("eos/wrap_eos.jl")
 include("thermo/wrap_thermo.jl")
+include("solid/NAMfits/levenberg_marquardt.jl")     # fits run at precompile: melt carbon (terms), NAM and DHMS (solid)
 include("terms/wrap_terms.jl")
 
 # === Solver
@@ -38,5 +39,8 @@ export solve_point, solve_at_fO2, solve_points, solve_points!, water_capacity, N
 
 # === Precompile workload (last: everything above defined)
 include("precompile.jl")
+
+# === Per-thread state of the joined melt, sized to this session's threads
+__init__() = _jm_init!()
 
 end # module Emblem

@@ -21,16 +21,20 @@ _check_point_fix(p::Point, s::Settings, fix::Fix) =
     fH2_fixed(fix) && p.P > s.fluid_Pmax &&
         throw(ArgumentError("Fix: fH2 cannot be imposed above fluid_Pmax = $(s.fluid_Pmax) GPa (ideal pure water)"))
 
-# --- The terms, unchecked (kernel code: no throw)
+# --- The terms, unchecked (kernel code: no throw). A new point: the joined melt's per-thread state starts afresh, so a
+#     point's answer never depends on the points solved before it. melt: carbon and water of the melt together
+#     (melt_joined.jl); water_melt: the water law alone (the melt's water capacity)
 @inline function _point_terms(p::Point, pc::PointConstants, s::Settings, fe_curve::SolidFeCurve,
                               water_curve::SolidWaterCurve, fix::Fix)
+    jm_reset!()
+    mw = MeltWaterTerm(p, pc, s)
     return (iron_melt   = MeltIronTerm(p, pc, s),
             iron_solid  = SolidIronTerm(p, pc, s, fe_curve),
-            C_melt      = MeltCarbonTerm(p, pc, s),
+            melt        = JoinedMeltTerm(p, pc, s, mw),
             C_solid     = SolidCarbonTerm(p, pc, s, fe_curve),
             water       = WaterActivity(p, pc, s),
             H2_melt     = MeltH2Term(p, pc, s),
-            water_melt  = MeltWaterTerm(p, pc, s),
+            water_melt  = mw,
             water_solid = SolidWaterTerm(p, pc, s, water_curve),
             fix         = fix)
 end
@@ -90,8 +94,9 @@ function InnerTrial(p::Point, pc::PointConstants, s::Settings, tm, f)
     NC   = convert(F, p.C) / convert(F, ATOMIC_MASS.C)
     NH   = 2convert(F, p.H) / convert(F, SPECIES_MASS.H2O)
     fixC, fixH, fixn = aC_fixed(fix), fH2_fixed(fix), n_fixed(fix)
-    hasC = (NC > 0 && !carbon_negligible(p, s, tm.iron_solid, tm.iron_melt, F)) || fixC
-    hasH = (NH > 0 && !hydrogen_negligible(p, s, tm.iron_solid, tm.iron_melt, F)) || fixH
+    Fp   = float_type(p.P, p.Oex, pc.lnK[1])                         # the point's own type: a budget's weight does not depend on f
+    hasC = (NC > 0 && !carbon_negligible(p, s, tm.iron_solid, tm.iron_melt, Fp)) || fixC
+    hasH = (NH > 0 && !hydrogen_negligible(p, s, tm.iron_solid, tm.iron_melt, Fp)) || fixH
     deep = p.P > s.fluid_Pmax
     a    = SVector{N_SPECIES,F}(ntuple(i -> pc.lnK[i] + convert(F, NU_O2[i]) * ln10 * fF - lnP, Val(N_SPECIES)))
     on   = ntuple(i -> s.species[i] && (hasC || NU_C[i] == 0) && (hasH || NU_H2[i] == 0), Val(N_SPECIES))
@@ -147,6 +152,13 @@ end
 InnerResult{F}(r::InnerResult) where {F} = InnerResult{F}(ntuple(k -> getfield(r, k), Val(fieldcount(typeof(r))))...)
 @inline _as_inner(::InnerTrial{F}, r::InnerResult) where {F} = InnerResult{F}(r)
 
+# --- Placeholder inner result (no state yet)
+function _blank(::Type{T}) where {T}
+    z = zero(T)
+    return InnerResult{T}(z, z, z, z, zero(SVector{N_SPECIES,T}), zero(SVector{N_SPECIES,T}), Int32(0),
+                          false, false, false, false, false)
+end
+
 
 # Balances
 # ======================================================================================================
@@ -159,8 +171,21 @@ InnerResult{F}(r::InnerResult) where {F} = InnerResult{F}(ntuple(k -> getfield(r
         exp(tr.a[i] + convert(F, NU_C[i]) * x + convert(F, NU_H2[i]) * y - lnφ[i]) + z0 : z0, Val(N_SPECIES)))
 end
 
-# --- Mass balance residual for hydrogen and carbon
-@inline function _balances(tr::InnerTrial{F}, tm, x, y, n, lnφ) where {F}
+# --- The melt at (x, f, la): (C, C as CO2 or carbonate, H, H as molecules); no carbon or no water in the point: none of it.
+#     In the number type of the solve (the joined melt works in Float64 inside)
+@inline function _melt(tr::InnerTrial, tm, x, f, la)
+    m = melt_amounts(tm.melt, tr.hasC ? x : oftype(x, -300), f, tr.hasH ? la : oftype(la, -300))
+    return map(v -> convert(typeof(x + f + la), v), m)
+end
+
+# --- The same at the inner result
+@inline function _melt(tr::InnerTrial, tm, r::InnerResult)
+    la = !tr.hasH || tr.deep ? min(r.y, zero(r.y)) : ln_aw(tm.water, r.y, tr.f)
+    return _melt(tr, tm, r.x, tr.f, la)
+end
+
+# --- Carbon and hydrogen held by all hosts at (x, y, n, ln φ) [mol / g point], the fluid's S and fractions, the melt
+@inline function _held(tr::InnerTrial{F}, tm, x, y, n, lnφ) where {F}
     Z   = zero(promote_type(F, typeof(x), typeof(y), typeof(n), eltype(lnφ)))
     X   = species(tr, x, y, lnφ)
     S   = sum(X)
@@ -169,10 +194,20 @@ end
     hf  = n * sum(2 .* SVector{N_SPECIES,F}(NU_H2) .* X)                  # fluid hydrogen [mol H]
     la  = tr.deep ? (primal(y) > 0 ? zero(y) : y) + Z : ln_aw(tm.water, y, f) + Z   # cap: slope from below
     hH2 = tr.deep ? Z : hydrogen(tm.H2_melt, y) + Z
-    DC  = carbon(tm.C_melt, x, f) + carbon(tm.C_solid, x, f) + cf
-    DH  = hH2 + hydrogen(tm.water_melt, la) + hydrogen(tm.water_solid, la) + hf
-    FC  = tr.hasC ? log(DC / tr.NC) + Z : x + Z                           # identity row without carbon
-    FH  = tr.hasH ? log(DH / tr.NH) + Z : y + Z                           # identity row without hydrogen
+    m   = _melt(tr, tm, x, f, la)
+    DC  = m[1] + carbon(tm.C_solid, x, f) + cf
+    DH  = hH2 + m[3] + hydrogen(tm.water_solid, la) + hf
+    return DC, DH, S, X, m
+end
+
+# --- Closure rows of carbon and hydrogen from what the hosts hold (identity row without the element)
+@inline _closures(tr::InnerTrial, x, y, DC, DH) =
+    (tr.hasC ? log(DC / tr.NC) : x + zero(DC), tr.hasH ? log(DH / tr.NH) : y + zero(DH))
+
+# --- Mass balance residual for hydrogen and carbon
+@inline function _balances(tr::InnerTrial, tm, x, y, n, lnφ)
+    DC, DH, S, X, _ = _held(tr, tm, x, y, n, lnφ)
+    FC, FH = _closures(tr, x, y, DC, DH)
     return FC, FH, S, X
 end
 
@@ -254,15 +289,19 @@ end
 
 struct InnerTag end
 
+# --- z carrying its own unit derivatives, and the Jacobian held by the values fd computed from it (N unknowns)
+@inline function _seed(z::SVector{N,T}) where {N,T}
+    Tg = typeof(ForwardDiff.Tag(InnerTag(), T))
+    return SVector(ntuple(i -> ForwardDiff.Dual{Tg}(z[i], ntuple(j -> i == j ? one(T) : zero(T), Val(N))), Val(N)))
+end
+
+@inline _jac(fd::SVector{M}, ::Val{N}) where {M,N} =
+    SMatrix{M,N}(ntuple(k -> ForwardDiff.partials(fd[(k-1)%M+1], (k-1)÷M+1), Val(M * N)))
+
 # --- Value and Jacobian of g at z from one dual pass (allocation-free)
 @inline function _valjac(g::G, z::SVector{N,T}) where {G,N,T}
-    Tg = typeof(ForwardDiff.Tag(InnerTag(), T))
-    zd = SVector(ntuple(i -> ForwardDiff.Dual{Tg}(z[i], ntuple(j -> i == j ? one(T) : zero(T), Val(N))), Val(N)))
-    fd = g(zd)
-    M  = length(typeof(fd))
-    v  = SVector(ntuple(i -> ForwardDiff.value(fd[i]), Val(M)))
-    J  = SMatrix{M,N}(ntuple(k -> ForwardDiff.partials(fd[(k-1)%M+1], (k-1)÷M+1), Val(M * N)))
-    return v, J
+    fd = g(_seed(z))
+    return map(ForwardDiff.value, fd), _jac(fd, Val(N))
 end
 
 @inline _norm(v) = sqrt(sum(abs2, v))
@@ -336,9 +375,9 @@ end
     st   = zt .- z
     m    = sum(abs2, F) / 2
     pred = m - sum(abs2, F .+ J * st) / 2
-    Ft   = R(zt)
+    Ft, Jt = _valjac(R, zt)                                    # value and Jacobian together: an accepted trial is the next iterate
     act  = m - sum(abs2, Ft) / 2
-    return zt, st, pred, act
+    return zt, st, pred, act, Ft, Jt
 end
 
 # --- Radius after an accepted step
@@ -354,7 +393,7 @@ end
 # Loops
 # ======================================================================================================
 
-const _RUNNING, _CONVERGED, _ESCALATE, _FAILED = Int8(0), Int8(1), Int8(2), Int8(3)
+const _RUNNING, _CONVERGED, _ESCALATE, _FAILED, _VANISHED = Int8(0), Int8(1), Int8(2), Int8(3), Int8(4)
 
 # --- Trust-region Newton in z at lagged φ --> acceptance means lnφ refresh
 function _lagged(tr::InnerTrial, tm, z::SVector{3,T}, lnφ, lo, hi, fluid::Bool, s::Settings, tol, ptol,
@@ -378,12 +417,11 @@ function _lagged(tr::InnerTrial, tm, z::SVector{3,T}, lnφ, lo, hi, fluid::Bool,
         fluid && z[3] <= lo[3] && F[3] < 0 && break           # S < 1 at n ≈ 0: no fluid root (warm starts)
         Fn = maximum(abs, F)
         if Fn <= tol
-            dφ <= ptol && (state = _CONVERGED; break)
-            moved = false                                     # z settled at this φ: refresh φ only
+            dφ <= ptol && (state = _CONVERGED; break)         # else z settled at this φ: refresh φ only
         else
-            zt, st, pred, act = _tr_trial(R, F, J, z, lo, hi, Δ)
+            zt, st, pred, act, Ft, Jt = _tr_trial(R, F, J, z, lo, hi, Δ)
             if pred > 0 && act > pred / 10_000
-                z, Δ, moved = zt, _tr_radius(Δ, st, pred, act, 2s.tr_radius), true
+                z, F, J, Δ = zt, Ft, Jt, _tr_radius(Δ, st, pred, act, 2s.tr_radius)
             else
                 Δ = _norm(st) / 4
                 # radius collapsed: stalled at the working precision (Float32 residual floor) or failed
@@ -414,8 +452,6 @@ function _lagged(tr::InnerTrial, tm, z::SVector{3,T}, lnφ, lo, hi, fluid::Bool,
             Gp, rp = G, r
             lnφ   = new
             R = _Res3(tr, tm, lnφ, fluid, hpin)
-            F, J = _valjac(R, z)
-        elseif moved
             F, J = _valjac(R, z)
         end
     end
@@ -505,10 +541,9 @@ function _coupled(tr::InnerTrial, tm, z::SVector{3,T}, lnφ, lo, hi, s::Settings
             state = _CONVERGED
             break
         end
-        wt, st, pred, act = _tr_trial(R, F, J, w, lw, hw, Δ)
+        wt, st, pred, act, Ft, Jt = _tr_trial(R, F, J, w, lw, hw, Δ)
         if pred > 0 && act > pred / 10_000
-            w, Δ = wt, _tr_radius(Δ, st, pred, act, 2s.tr_radius)
-            F, J = _valjac(R, w)
+            w, F, J, Δ = wt, Ft, Jt, _tr_radius(Δ, st, pred, act, 2s.tr_radius)
         else
             Δ = _norm(st) / 4
             Δ > eps(T) || (state = _FAILED; break)
@@ -524,19 +559,20 @@ end
 
 const FALLBACK_PHI_PASSES = 30
 
-# --- Illinois on an increasing g over [a, b]; the end nearer the root when there is no sign change
+# --- Illinois on an increasing g over [a, b]; the end nearer the root when there is no sign change. A NaN of g (the melt
+#     past its call budget) ends the search where it is: the closures then do not hold, the fallback fails
 function _illinois(g::G, a::T, b::T, tol; maxit = 200) where {G,T}
     ga = g(a)
-    ga >= 0 && return a
+    (isnan(ga) || ga >= 0) && return a
     gb = g(b)
-    gb <= 0 && return b
+    (isnan(gb) || gb <= 0) && return b
     side = 0
     c = (a + b) / 2
     for _ in 1:maxit
         c = (a * gb - b * ga) / (gb - ga)
         (isfinite(c) && a < c < b) || (c = (a + b) / 2)
         gc = g(c)
-        abs(gc) <= tol && return c
+        (isnan(gc) || abs(gc) <= tol) && return c
         if gc > 0
             b, gb = c, gc
             side == -1 && (ga /= 2)
@@ -657,20 +693,45 @@ As `solve_inner(tr, tm, s)`, started from `warm`, the result of a previous trial
 The no-fluid test runs first (cheap); a fluid starts from the warm (x, y, u, ln φ), cold if that fails.
 """
 function solve_inner(tr::InnerTrial{F}, tm, s::Settings, warm::InnerResult{F}, dev::Device = CPUDevice()) where {F}
+    r = _warm(tr, tm, s, warm, dev)                                     # no fallback: a failed warm start
+    return r.converged ? r : _cold(tr, tm, s, r.iters, dev)             # is retried cold (no recursion)
+end
+
+# --- Warm start from a previous result, no fallback
+@inline function _warm(tr::InnerTrial{F}, tm, s::Settings, warm::InnerResult{F}, dev::Device) where {F}
     xw = tr.hasC ? clamp(warm.x, tr.lo[1], tr.hi[1]) : zero(F)
     yw = tr.hasH ? clamp(warm.y, tr.lo[2], tr.hi[2]) : zero(F)
     wf = n_fixed(tr) || (warm.n > 0 && !warm.hfloor)
     zw = SVector(xw, yw, n_fixed(tr) ? tr.lnn : wf ? clamp(warm.u, tr.lo[3], tr.hi[3]) : tr.hi[3] - 1)
-    r  = _solve(tr, tm, s, xw, yw, warm.lnφ, zw, wf, 0, dev, true, wf && warm.escalated)   # no fallback: a failed warm start
-    return r.converged ? r : _cold(tr, tm, s, r.iters, dev)             # is retried cold (no recursion)
+    return _solve(tr, tm, s, xw, yw, warm.lnφ, zw, wf, 0, dev, true, wf && warm.escalated)
 end
 
 # --- Cold start: x one below the cap, y at the H2O-H2 reference
-@inline function _cold(tr::InnerTrial{F}, tm, s::Settings, it0, dev::Device) where {F}
-    x0 = tr.hasC ? tr.hi[1] - 1 : zero(F)
-    y0 = tr.hasH ? (tr.deep ? -one(F) : min(tr.yref, tr.ycap - 1)) : zero(F)
-    z0 = SVector(x0, y0, tr.hi[3] - 1)
-    return _solve(tr, tm, s, x0, y0, zero(SVector{N_SPECIES,F}), z0, false, it0, dev, false)
+@inline _cold_start(tr::InnerTrial{F}) where {F} =
+    (tr.hasC ? tr.hi[1] - 1 : zero(F), tr.hasH ? (tr.deep ? -one(F) : min(tr.yref, tr.ycap - 1)) : zero(F))
+
+# --- The trial from the cold start (nofb: a failure is reported, no rescue)
+@inline function _cold(tr::InnerTrial{F}, tm, s::Settings, it0, dev::Device, nofb::Bool = false) where {F}
+    x0, y0 = _cold_start(tr)
+    return _solve(tr, tm, s, x0, y0, zero(SVector{N_SPECIES,F}), SVector(x0, y0, tr.hi[3] - 1), false, it0, dev, nofb)
+end
+
+# --- Start of x where the melt holds far more carbon than the budget (the joined melt near a_H2O = 1, where F_C is flat
+#     in x and the trust region crawls): x stepped down until F_C < 1, Newton where the exact slope allows, doubling steps where flat
+@inline function _carbon_start(tr::InnerTrial{F}, tm, x0, y0, lnφ) where {F}
+    (tr.hasC && !aC_fixed(tr)) || return x0
+    nz = zero(F); g(x) = _balances(tr, tm, x, y0, nz, lnφ)[1]
+    x = x0; fx = g(x)
+    fx > 1 || return x0
+    st = one(F)
+    for _ in 1:40
+        sl = ForwardDiff.derivative(g, x)
+        dx = clamp(sl > 0 ? -fx / sl : -st, -max(st, F(2)), -F(1e-3))
+        x  = max(x + dx, tr.lo[1]); fx = g(x)
+        fx < 1 && return x
+        st = min(2st, F(64))
+    end
+    return x
 end
 
 # --- Joint (x, y, u) loop from z0 at lnφ, escalated if φ stalls (full profile; lean: keeps iterating the lagged loop).
@@ -692,35 +753,43 @@ end
     return (z = d.z, lnφ = d.lnφ, it = i0 + r.it + c.it + d.it, state = d.state, esc = true)
 end
 
-# --- Pre-step from (x0, y0) with incipient φ from φ0; a fluid from zw at φ0 if wf (warm), else cold
-function _solve(tr::InnerTrial{F}, tm, s::Settings, x0, y0, φ0, zw, wf::Bool, it0, dev::Device, nofb::Bool,
-                we::Bool = false) where {F}
-    tol  = tol_for(s.inner_tol, F)
-    ptol = tol_for(s.phi_tol, F)
+# --- What the pre-step hands on. done: r is the trial's result. Else a fluid is expected: its start z at lnφ
+#     (steep: the pre-step needed brackets)
+@inline _pre_done(r::InnerResult{F}) where {F} =
+    (done = true, r = r, z = zero(SVector{3,F}), lnφ = r.lnφ, it = Int(r.iters), steep = false)
+@inline _pre_fluid(z::SVector{3,F}, lnφ, it, steep::Bool) where {F} =
+    (done = false, r = _blank(F), z = z, lnφ = lnφ, it = it, steep = steep)
+
+# --- Pre-step from (x0, y0) with incipient φ from φ0: the state without fluid, (x, y) at n = 0, closed to tol
+function _prestep(tr::InnerTrial{F}, tm, s::Settings, x0, y0, φ0, it0, tol, ptol, dev::Device, nofb::Bool) where {F}
     lnφ  = zero(SVector{N_SPECIES,F})
-    tr.hasC || tr.hasH || return _finish(tr, tm, SVector{3,F}(0, 0, -Inf), lnφ, false, it0, _CONVERGED, false, false, false)
+    tr.hasC || tr.hasH ||
+        return _pre_done(_finish(tr, tm, SVector{3,F}(0, 0, -Inf), lnφ, false, it0, _CONVERGED, false, false, false))
 
     y0 = tr.hasH ? clamp(y0, tr.lo[2], tr.ycap) : zero(F)
     x0 = aC_fixed(tr) ? tr.lnaC : x0
     nz = zero(F)
+    x0 = _carbon_start(tr, tm, x0, y0, lnφ)
 
-    # Hydrogen against its budget at n = 0 (no x dependence there): excess at a_H2O = 1, or the floor (closed H only)
+    # Hydrogen against its budget at n = 0 (closed H only): excess at a_H2O = 1, or the floor. Excess at x0: with the joined
+    # melt the melt's water depends on x too, so the pre-step checks it again where it stops; none where the solid alone
+    # holds the budget (no melt call). Floor: the solid alone decides (the other hosts hold nothing at fH2 ~ e^-140)
     oy     = tr.hasH && !fH2_fixed(tr)
-    forced = oy && _balances(tr, tm, x0, tr.ycap, nz, lnφ)[2] < 0
-    hfloor = oy && _balances(tr, tm, x0, tr.lo[2], nz, lnφ)[2] > 0
+    forced = oy && hydrogen(tm.water_solid, nz) < tr.NH && _balances(tr, tm, x0, tr.ycap, nz, lnφ)[2] < 0
+    hfloor = oy && hydrogen(tm.water_solid, tr.deep ? tr.lo[2] : ln_aw(tm.water, tr.lo[2], tr.f)) > tr.NH
     if hfloor                                                  # solid water holds more than the budget even here:
-        # the root lies below the floor, where every other H host holds less still (nothing at fH2 ~ e^-140). y pinned,
+        # the root lies below the floor, where every other H host holds less still. y pinned,
         # the solid takes the budget (volatile_partition), x closes carbon
         lo = SVector(tr.lo[1], tr.lo[2], nz)
         r  = _lagged(tr, tm, SVector(x0, tr.lo[2], nz), lnφ, lo, lo .+ SVector(tr.hi[1] - tr.lo[1], 0, 0),
                      false, s, tol, ptol, true, true)
         q  = _phi_fixed(tr, r.z, φ0, s, ptol, dev)
-        return _finish(tr, tm, r.z, q.lnφ, false, it0 + r.it, r.state, false, false, true)
+        return _pre_done(_finish(tr, tm, r.z, q.lnφ, false, it0 + r.it, r.state, false, false, true))
     end
 
     # No-fluid pre-step: (x, y) at n = 0, y below the water-saturation cap (not with an imposed fluid amount; always
     # with the fluid suppressed, where hydrogen in excess cannot close)
-    it    = it0
+    it    = Int(it0)
     steep = false                                              # pre-step needed brackets (steep hydrogen terms)
     if (!forced || fluid_off(tr)) && !n_fixed(tr)
         lo = SVector(tr.lo[1], tr.lo[2], nz)
@@ -728,21 +797,41 @@ function _solve(tr::InnerTrial{F}, tm, s::Settings, x0, y0, φ0, zw, wf::Bool, i
         r  = _lagged(tr, tm, SVector(x0, y0, nz), lnφ, lo, hi, false, s, tol, ptol)   # φ-free at n = 0
         it += r.it
         z  = r.z
-        if r.state != _CONVERGED                               # Newton missed a steep stretch: bracket instead
+        # stopped at the water cap with hydrogen in excess at its own x: a fluid (forced), the verdict above at x0
+        capH = r.state != _CONVERGED && oy && !fluid_off(tr) && _balances(tr, tm, z[1], tr.ycap, nz, lnφ)[2] < 0
+        if r.state != _CONVERGED && !capH                      # Newton missed a steep stretch: bracket instead
             b = _prestep_bracket(tr, tm, lnφ, tol)
-            b.ok || return _fail(tr, tm, s, tol, ptol, it, dev, nofb)
+            b.ok || return _pre_done(_fail(tr, tm, s, tol, ptol, it, dev, nofb))
             z, steep = b.z, true
         end
-        # φ of the incipient fluid, only for S ≤ 1 (any S with the fluid suppressed); unresolved φ matters only near S = 1.
-        # S ≤ 1 at an unresolved φ is no verdict (dense fluids, ZD09 far out): the fluid is tried before failing (full
-        # profile; lean: deferred to the CPU as before, no extra GPU iterations)
-        q  = _phi_fixed(tr, z, φ0, s, ptol, dev)
-        if fluid_off(tr) || sum(species(tr, z[1], z[2], q.lnφ)) <= 1
-            q.ok && return _finish(tr, tm, z, q.lnφ, false, it, _CONVERGED, false, false, false)
-            (fluid_off(tr) || !_full(dev)) && return _fail(tr, tm, s, tol, ptol, it, dev, nofb)
+        if capH
+            forced = true
+            x0     = z[1]
+        else
+            # φ of the incipient fluid, only for S ≤ 1 (any S with the fluid suppressed); unresolved φ matters only near
+            # S = 1. S ≤ 1 at an unresolved φ is no verdict (dense fluids, ZD09 far out): the fluid is tried before failing
+            # (full profile; lean: deferred to the CPU as before, no extra GPU iterations)
+            q  = _phi_fixed(tr, z, φ0, s, ptol, dev)
+            if fluid_off(tr) || sum(species(tr, z[1], z[2], q.lnφ)) <= 1
+                q.ok && return _pre_done(_finish(tr, tm, z, q.lnφ, false, it, _CONVERGED, false, false, false))
+                (fluid_off(tr) || !_full(dev)) && return _pre_done(_fail(tr, tm, s, tol, ptol, it, dev, nofb))
+            end
+            x0, y0, lnφ = z[1], z[2], q.lnφ
         end
-        x0, y0, lnφ = z[1], z[2], q.lnφ
     end
+    y0 = tr.hasH ? (forced ? (tr.deep ? zero(F) : tr.yref) : y0) : y0
+    return _pre_fluid(SVector(x0, y0, tr.hi[3] - 1), lnφ, it, steep)
+end
+
+# --- One trial: the pre-step from (x0, y0) with incipient φ from φ0, then the fluid it expects, from zw at φ0 if wf
+#     (warm), else cold
+function _solve(tr::InnerTrial{F}, tm, s::Settings, x0, y0, φ0, zw, wf::Bool, it0, dev::Device, nofb::Bool,
+                we::Bool = false) where {F}
+    tol  = tol_for(s.inner_tol, F)
+    ptol = tol_for(s.phi_tol, F)
+    p    = _prestep(tr, tm, s, x0, y0, φ0, it0, tol, ptol, dev, nofb)
+    p.done && return p.r
+    it   = p.it
 
     # Fluid: joint (x, y, u), warm start first
     if wf
@@ -750,20 +839,70 @@ function _solve(tr::InnerTrial{F}, tm, s::Settings, x0, y0, φ0, zw, wf::Bool, i
         it += r.it
         r.state == _CONVERGED && return _finish(tr, tm, r.z, r.lnφ, true, it, _CONVERGED, r.esc, false, false)
     end
-    y0 = tr.hasH ? (forced ? (tr.deep ? zero(F) : tr.yref) : y0) : y0
     # From a bracketed pre-step, coupled first (CPU): lagged steps leave the steep stretch the root sits on
-    r  = _fluid(tr, tm, s, SVector(x0, y0, tr.hi[3] - 1), lnφ, tol, ptol, dev, steep)
+    r  = _fluid(tr, tm, s, p.z, p.lnφ, tol, ptol, dev, p.steep)
     it += r.it
     r.state == _CONVERGED && return _finish(tr, tm, r.z, r.lnφ, true, it, _CONVERGED, r.esc, false, false)
     return _fail(tr, tm, s, tol, ptol, it, dev, nofb)
 end
 
-# --- Main path failed: report it (warm start, retried cold), else fallback or deferral by profile
+# --- Main path failed: report it (warm start, retried cold). A melt holding carbon and water together (the joined melt;
+#     closed C and H, full profile): the continuation in the carbon budget, and no fallback: a trial it cannot close is
+#     reported failed and the outer solve backs off from it (near the merging the joined melt can leave a trial without a
+#     root; the nested fallback only spent the point's melt calls there). Otherwise the nested fallback; lean profile: deferral
 @inline function _fail(tr::InnerTrial{F}, tm, s::Settings, tol, ptol, it, dev::Device, nofb::Bool) where {F}
-    nofb || return _from_fallback(tr, tm, s, tol, ptol, it, dev)
+    if !nofb
+        joined = _full(dev) && tr.hasC && tr.hasH && !aC_fixed(tr) && !n_fixed(tr) && !iszero(tm.melt.n_ox)
+        joined || return _from_fallback(tr, tm, s, tol, ptol, it, dev)
+        r = _continuation(tr, tm, s, dev)
+        r === nothing || return r
+    end
     nan = convert(F, NaN)
     return _assemble(tr, SVector(nan, nan, nan), SVector{N_SPECIES,F}(ntuple(_ -> nan, Val(N_SPECIES))), false, it,
                      _FAILED, false, false, false, false)
+end
+
+# --- The trial with its carbon budget scaled by λ
+@inline _scaled_C(tr::InnerTrial{F,M}, λ) where {F,M} =
+    InnerTrial{F,M}(ntuple(i -> fieldname(InnerTrial{F,M}, i) === :NC ? tr.NC * convert(F, λ) : getfield(tr, i),
+                           Val(fieldcount(InnerTrial{F,M})))...)
+
+# --- Continuation in the carbon budget: the trial at 0.1 % of it (little carbonate: nearly the separate laws, easy), then
+#     the budget raised in steps to 100 %, each started warm from the last solution, a failed step halved (Newton throughout).
+#     Where the steps stall, the solution has a turning point in the budget (with the joined melt near the merging: carbon
+#     takes the melt's water, the fluid thins out and the solution folds back); the answer lies past it: _jump
+function _continuation(tr::InnerTrial{F}, tm, s::Settings, dev::Device) where {F}
+    (tr.hasC && !aC_fixed(tr) && !n_fixed(tr)) || return nothing
+    r = _cold(_scaled_C(tr, 1e-3), tm, s, 0, dev, true)
+    r.converged || return nothing
+    λ = 1e-3; h = log(10.0)                                    # steps in ln λ
+    for _ in 1:40
+        λn = min(λ * exp(h), 1.0)
+        rn = _warm(_scaled_C(tr, λn), tm, s, r, dev)
+        if rn.converged
+            r, λ = rn, λn
+            λ >= 1 && return rn
+            h = min(1.5h, log(10.0))
+        else
+            h /= 2
+            h < 0.05 && return _jump(tr, tm, s, r, dev)
+        end
+    end
+    return nothing
+end
+
+# --- Past a turning point: the whole budget at once, Newton from the last solution shifted to more carbon and less hydrogen
+#     (past the fold the melt holds more of both: a_C up, fH2 down), the starts in turn
+const _JUMP_STARTS = ((0.0, 0.0), (0.5, -0.1), (0.5, -0.2), (1.0, -0.2))
+
+function _jump(tr::InnerTrial{F}, tm, s::Settings, r::InnerResult{F}, dev::Device) where {F}
+    for (dx, dy) in _JUMP_STARTS
+        w = InnerResult{F}(r.x + convert(F, dx), r.y + convert(F, dy), r.u, r.n, r.X, r.lnφ, r.iters, r.converged,
+                           r.escalated, r.fallback, r.hfloor, r.deferred)
+        q = _warm(tr, tm, s, w, dev)
+        q.converged && return q
+    end
+    return nothing
 end
 
 # --- Nested fallback (full profile), or deferred to the CPU (lean profile, nothing compiled)
@@ -810,7 +949,7 @@ end
 @inline function _solid_carbon(tr::InnerTrial{F}, tm, r::InnerResult) where {F}
     f = tr.f
     if aC_fixed(tr)
-        R  = tr.NC - carbon(tm.C_melt, r.x, f) - r.n * sum(SVector{N_SPECIES,F}(NU_C) .* r.X)   # F: Float32 stays Float32
+        R  = tr.NC - _melt(tr, tm, r)[1] - r.n * sum(SVector{N_SPECIES,F}(NU_C) .* r.X)   # F: Float32 stays Float32
         w  = carbon_ramp(tm.C_solid, r.x, f)
         Cs = primal(R) >= 0 ? min(R, tr.NC * w) : R * w
         return (solid = Cs, carbonate = carbonate_share(tm.C_solid, f) * Cs)
@@ -818,19 +957,26 @@ end
     return (solid = carbon(tm.C_solid, r.x, f), carbonate = carbonate(tm.C_solid, r.x, f))
 end
 
-# --- Excess oxygen held by every term at the inner solution [g O / g point], in Result order
-function oxygen_partition(tr::InnerTrial{F}, tm, r::InnerResult) where {F}
+# --- Excess oxygen held by every term [g O / g point], in Result order, at (x, y, n) with the fluid fractions X, the
+#     melt m and the solid carbonate's oxygen Ocb
+@inline function _oxygen_hosts(tr::InnerTrial{F}, tm, x, y, n, X, m, Ocb) where {F}
     f  = tr.f
-    Z  = zero(promote_type(F, typeof(r.x)))
-    ex = SVector{N_SPECIES,F}(ntuple(i -> 2NU_O2[i] - NU_H2[i], Val(N_SPECIES)))   # excess O per species
-    Ocb = !tr.hasC ? Z : aC_fixed(tr) ? 2convert(F, ATOMIC_MASS.O) * _solid_carbon(tr, tm, r).carbonate + Z :
-                                        oxygen(tm.C_solid, r.x, f) + Z
+    Z  = zero(promote_type(F, typeof(x), typeof(y), typeof(n), eltype(X)))
+    ex = SVector{N_SPECIES,F}(NU_EXO)
     return (O_solid     = oxygen(tm.iron_solid, f) + Z,
             O_melt      = oxygen(tm.iron_melt, f) + Z,
-            O_meltCO2   = tr.hasC ? oxygen(tm.C_melt, r.x, f) + Z : Z,
-            O_carbonate = Ocb,
-            O_fluid     = convert(F, ATOMIC_MASS.O) * r.n * sum(ex .* r.X) + Z,
-            O_meltH2    = tr.hasH && !tr.deep ? oxygen(tm.H2_melt, r.y) + Z : Z)
+            O_meltCO2   = tr.hasC ? convert(F, ATOMIC_MASS.O) * (m[1] + m[2]) + Z : Z,   # 2 O per CO2 or carbonate, 1 per CO
+            O_carbonate = Ocb + Z,
+            O_fluid     = convert(F, ATOMIC_MASS.O) * n * sum(ex .* X) + Z,
+            O_meltH2    = tr.hasH && !tr.deep ? oxygen(tm.H2_melt, y) + Z : Z)
+end
+
+# --- The same at the inner solution (m: the melt there, if already at hand)
+function oxygen_partition(tr::InnerTrial{F}, tm, r::InnerResult, m = _melt(tr, tm, r)) where {F}
+    Z   = zero(promote_type(F, typeof(r.x)))
+    Ocb = !tr.hasC ? Z : aC_fixed(tr) ? 2convert(F, ATOMIC_MASS.O) * _solid_carbon(tr, tm, r).carbonate + Z :
+                                        oxygen(tm.C_solid, r.x, tr.f) + Z
+    return _oxygen_hosts(tr, tm, r.x, r.y, r.n, r.X, m, Ocb)
 end
 
 # --- Total excess oxygen held at the inner solution: the oxygen demand D_O [g O / g point]
@@ -840,8 +986,9 @@ end
 # Carbon and hydrogen
 # ======================================================================================================
 
-# --- Carbon [g C / g point] and hydrogen [g H2O-eq / g point] held by every host at the inner solution
-function volatile_partition(tr::InnerTrial{F}, tm, r::InnerResult) where {F}
+# --- Carbon [g C / g point] and hydrogen [g H2O-eq / g point] held by every host at the inner solution (m: the melt
+#     there, if already at hand)
+function volatile_partition(tr::InnerTrial{F}, tm, r::InnerResult, m = _melt(tr, tm, r)) where {F}
     f   = tr.f
     Z   = zero(promote_type(F, typeof(r.x)))
     mC  = convert(F, ATOMIC_MASS.C)
@@ -850,14 +997,14 @@ function volatile_partition(tr::InnerTrial{F}, tm, r::InnerResult) where {F}
     Cs  = tr.hasC ? sc.solid + Z : tr.NC + Z                          # negligible carbon: O-free, as graphite
     Ccb = tr.hasC ? sc.carbonate + Z : Z
     la  = !tr.hasH ? Z : tr.deep ? (primal(r.y) > 0 ? zero(r.y) : r.y) + Z : ln_aw(tm.water, r.y, f) + Z
-    Hm  = tr.hasH ? mH * hydrogen(tm.water_melt, la) + Z : Z
+    Hm  = tr.hasH ? mH * m[3] + Z : Z
     Hm2 = tr.hasH && !tr.deep ? mH * hydrogen(tm.H2_melt, r.y) + Z : Z
     Hf  = mH * r.n * sum(2 .* SVector{N_SPECIES,F}(NU_H2) .* r.X) + Z
     # Negligible H, and the hydrogen floor: the solid holds the budget (what the other hosts leave of it)
     Hs  = !tr.hasH ? mH * tr.NH + Z : r.hfloor ? mH * tr.NH - Hm - Hm2 - Hf : mH * hydrogen(tm.water_solid, la) + Z
     return (C_graphite  = mC * (Cs - Ccb),
             C_carbonate = mC * Ccb,
-            C_melt      = tr.hasC ? mC * carbon(tm.C_melt, r.x, f) + Z : Z,
+            C_melt      = tr.hasC ? mC * m[1] + Z : Z,
             C_fluid     = mC * r.n * sum(SVector{N_SPECIES,F}(NU_C) .* r.X) + Z,
             H_solid     = Hs,
             H_melt      = Hm,

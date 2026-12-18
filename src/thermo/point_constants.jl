@@ -24,12 +24,6 @@ function logfO2_EMOG(Pbar, T)
     return -ΔG / (2convert(F, R_GAS) * T * convert(F, LN10))
 end
 
-# --- (P-T)-only terms of the melt-graphite buffer (Stagno & Frost 2010)
-function logB_melt(Pbar, T)
-    F = float_type(Pbar, T)
-    return convert(F, -5.44) + 21380 / T - convert(F, 0.078) * (Pbar - 1) / T
-end
-
 # --- ln φ of pure water (ZD09; point_constants adds Δ_H2O, PS94); 0 (ideal) where the EoS has no root
 function lnphi_H2O_pure(Pbar, T)
     F  = float_type(Pbar, T)
@@ -44,6 +38,8 @@ function point_constants(Pbar, T)
     d  = _pure_shift(Pbar, T)
     lz = d.lnφ_H2O_zd09
     lp = d.held ? lnphi_H2O_pure(Pbar, T) : (isfinite(lz) ? lz : zero(lz))
-    return PointConstants(lnK_formation(Pbar, T), logfO2_EMOG(Pbar, T), logB_melt(Pbar, T),
-                          lp + d.dlnφ[SP.H2O], d.dlnφ, d.dV)
+    lnK = lnK_formation(Pbar, T)
+    fE  = logfO2_EMOG(Pbar, T)
+    return PointConstants(lnK, fE, lnK[SP.CO2] + lnK_melt(Pbar, T, MELT_C.CO2), lnB_carbonate_liquid(Pbar, T, fE, MELT_C.ΔHf),
+                          lnK[SP.CO] + lnK_melt(Pbar, T, MELT_C.CO), lp + d.dlnφ[SP.H2O], d.dlnφ, d.dV)
 end

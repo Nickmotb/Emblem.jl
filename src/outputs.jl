@@ -61,10 +61,12 @@ struct Outputs{F<:Real,E<:Tuple}
     # Water
     aH2O::F                         # water activity [-]
     Cw_solid::F                     # solid water content [wt% H2O of the solid]
-    S_H2O_melt::F                   # melt molecular H2O [wt%]
-    S_OH_melt::F                    # melt OH, as H2O [wt%]
+    S_H2O_melt::F                   # melt molecular H2O [wt% of the whole melt, silicate + water]
+    S_OH_melt::F                    # melt OH, as H2O [wt% of the whole melt]
     # Melt volatiles (0 without melt)
     XCO2_melt::F                    # melt CO2 mole fraction [-]
+    XCO_melt::F                     # melt CO mole fraction [-]
+    C_meltCO::F                     # share of the melt's carbon dissolved as CO [-] (the rest is CO2)
     XH2_melt::F                     # melt H2 mole fraction [-] (0 above fluid_Pmax)
     # Flags
     graphite::Bool                  # graphite / diamond present
@@ -282,12 +284,31 @@ _out(::Extra{:V_fluid}, c) = c.r.n > 0 ? c.r.n * (zd09(c.r.X, c.tr.Pbar, c.tr.T)
 end
 _out(::Extra{:aH2O}, c)       = exp(_la(c))
 _out(::Extra{:Cw_solid}, c)   = c.tr.hasH ? capacity(c.tm.water_solid, _la(c)) : zero(_ftype(c))
-_out(::Extra{:S_H2O_melt}, c) = c.tr.hasH ? solubility(c.tm.water_melt, _la(c)).H2O : zero(_ftype(c))
-_out(::Extra{:S_OH_melt}, c)  = c.tr.hasH ? solubility(c.tm.water_melt, _la(c)).OH : zero(_ftype(c))
+_out(::Extra{:S_H2O_melt}, c) = _melt_water_wt(c).H2O
+_out(::Extra{:S_OH_melt}, c)  = _melt_water_wt(c).OH
 
-# --- Melt volatiles at the root (the terms the closure used: inner_closure.jl, volatile_partition)
-_out(::Extra{:XCO2_melt}, c) = c.tr.hasC && c.p.phi > 0 ? convert(_ftype(c), XCO2(c.tm.C_melt, c.r.x, c.tr.f)) :
-                                                         zero(_ftype(c))
+# --- Water dissolved in the melt at the root [wt% H2O], molecular and as OH: the joined melt's where there is melt (with its
+#     carbon, as H_melt), else the water law's at that a_H2O
+@inline function _melt_water_wt(c)
+    F = _ftype(c)
+    c.tr.hasH || return (H2O = zero(F), OH = zero(F))
+    c.p.phi > 0 || return map(v -> convert(F, v), solubility(c.tm.water_melt, _la(c)))
+    m = _melt(c.tr, c.tm, c.r)
+    g = m[3] / 2 * convert(F, SPECIES_MASS.H2O) / c.p.phi; W = 100g / (1 + g); h = m[4] / m[3]
+    return (H2O = convert(F, W * h), OH = convert(F, W * (1 - h)))
+end
+
+# --- Melt volatiles at the root (the terms the closure used: inner_closure.jl, volatile_partition). CO2: carbonate and
+#     molecules; mole fractions over the oxides and the dissolved carbon
+@inline function _melt_carbon_out(c)
+    F  = _ftype(c)
+    m  = _melt(c.tr, c.tm, c.r)
+    r2 = m[2] / c.tm.melt.n_ox; r1 = (m[1] - m[2]) / c.tm.melt.n_ox
+    return (XCO2 = convert(F, r2 / (1 + r2 + r1)), XCO = convert(F, r1 / (1 + r2 + r1)), CO = convert(F, (m[1] - m[2]) / m[1]))
+end
+_out(::Extra{:XCO2_melt}, c) = c.tr.hasC && c.p.phi > 0 ? _melt_carbon_out(c).XCO2 : zero(_ftype(c))
+_out(::Extra{:XCO_melt}, c)  = c.tr.hasC && c.p.phi > 0 ? _melt_carbon_out(c).XCO : zero(_ftype(c))
+_out(::Extra{:C_meltCO}, c)  = c.tr.hasC && c.p.phi > 0 ? _melt_carbon_out(c).CO : zero(_ftype(c))
 _out(::Extra{:XH2_melt}, c)  = c.tr.hasH && !c.tr.deep && c.p.phi > 0 ?
                                convert(_ftype(c), XH2(c.tm.H2_melt, c.r.y)) : zero(_ftype(c))
 

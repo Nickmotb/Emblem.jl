@@ -99,12 +99,15 @@ const DEFAULT_SPECIES = ntuple(i -> i != SP.O2, N_SPECIES)   # O2 off: X_O2 ≤ 
 const NU_C  = SVector(1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 2.0)                # Standard chemical potentials can be dissected into the sum
 const NU_H2 = SVector(2.0, 1.0, 0.0, 1.0, 0.0, 0.0, 3.0)                # of their elemental constituents. These are used to compute
 const NU_O2 = SVector(0.0, 0.5, 1.0, 0.0, 0.5, 1.0, 0.0)                # lnK values.
+const NU_EXO = 2 .* NU_O2 .- NU_H2                                      # excess O per molecule (H as H2O and C alone hold none)
 
 # --- Pre-computable (P, T)-only constants for a given point
 struct PointConstants{F<:Real}
     lnK::SVector{N_SPECIES,F}     # Pointwise formation constant lnK at given P-T per species
     logfO2_EMOG::F                # log10 fO2 of the EMOG(D) buffer
-    logB_melt::F                  # (P, T) part of log10 melt CO2 at graphite saturation (Stagno & Frost 2010 form; eq. 14)
+    lnB_CO2::F                    # ln(K f) of CO2 in the melt at a_C = fO2 = 1: gas + incorporation (thermo/melt_solubility.jl)
+    lnB_liq::F                    # ln of f_CO2 over the carbonate liquid's, at a_C = fO2 = 1
+    lnB_CO::F                     # ln(K f) of CO in the melt at a_C = fO2 = 1
     lnphi_H2O::F                  # ln φ of pure water (reference of the water activity; PS94 to 10 GPa)
     dlnφ::SVector{N_SPECIES,F}    # pure-species references on ZD09's ln φ (pure_shift: PS94 H2O and CO2)
     dV::SVector{N_SPECIES,F}      # and on its molar volume [cm³ mol⁻¹], × x_i
@@ -156,7 +159,8 @@ Adapt.@adapt_structure SolidWaterCurve
 """
     Point(; P, T, phi, Oex, C, H, solid::Composition, melt::Composition)
 
-Contained structure for a pointwise solve. Budgets are defined as mass fractions of the point.
+Contained structure for a pointwise solve. Budgets are defined as mass fractions of the point, whose mass is that
+of its rock (solid + silicate melt, volatiles not counted); so is the melt fraction `phi`.
 Excess oxygen `Oex` (signed; relative to FeO, elemental C and H₂O), carbon `C` and
 hydrogen `H` (as H₂O-equivalent). "Solid" and "melt" are composition fields for their
 respective phase.
@@ -164,7 +168,7 @@ respective phase.
 struct Point{F<:Real}
     P::F                    # pressure [GPa]
     T::F                    # temperature [K]
-    phi::F                  # melt mass fraction [-], 0..1
+    phi::F                  # melt mass fraction [-], 0..1: silicate only, without its dissolved volatiles
     Oex::F                  # excess-oxygen budget, mass fraction of the point [-], may be < 0
     C::F                    # carbon budget, mass fraction [-]
     H::F                    # hydrogen budget as H2O-equivalent mass fraction [-]
@@ -219,7 +223,7 @@ Base.@kwdef struct Settings{F<:AbstractFloat,X<:Tuple}
     species::NTuple{N_SPECIES,Bool} = DEFAULT_SPECIES   # active fluid species
     melt_dV::MeltVolumeModel        = ZHANG24           # melt oxybarometer volume term
     melt_H2::MeltH2Model            = H2_BASALT         # melt H2 solubility constants
-    XCO2_max::F                     = 0.5               # melt CO2 mole-fraction ceiling (clamped to [1e-6, 0.95])
+    XCO2_max::F                     = 0.5               # melt carbon (CO2 + CO) mole-fraction ceiling (clamped to [1e-6, 0.95])
     C_ramp::F                       = 0.01              # solid-carbon ramp width below saturation [log10 aC]
     carbonate_width::F              = 0.05              # graphite ⇄ carbonate switch width around EMOG(D) [log10 fO2]
     XH2_max::F                      = 0.3               # melt H2 mole-fraction ceiling
@@ -393,7 +397,7 @@ struct Result{F<:Real,E<:Tuple}
     logfO2::F               # equilibrium log10 fO2
     O_solid::F              # solid iron (Fe³⁺ / Fe⁰)
     O_melt::F               # melt iron
-    O_meltCO2::F            # CO2 dissolved in the melt
+    O_meltCO2::F            # carbon dissolved in the melt (CO2 + CO)
     O_carbonate::F          # solid carbonate
     O_fluid::F              # C-O-H fluid, signed
     O_meltH2::F             # H2 dissolved in the melt
@@ -401,7 +405,7 @@ struct Result{F<:Real,E<:Tuple}
     # Carbon by host [g C / g point], sums to the C budget
     C_graphite::F           # graphite / diamond
     C_carbonate::F          # solid carbonate
-    C_melt::F               # CO2 dissolved in the melt
+    C_melt::F               # dissolved in the melt (CO2 + CO)
     C_fluid::F              # C-O-H fluid
 
     # Hydrogen by host [g H2O-equivalent / g point], sums to the H budget
@@ -412,7 +416,7 @@ struct Result{F<:Real,E<:Tuple}
 
     # Water ceilings at a_H2O = 1 (solid: assemblage at the solid's Fe³⁺/ΣFe at the root, from solve_point(s))
     Csat_solid::F           # solid water capacity [wt% H2O of the solid]
-    Csat_melt::F            # melt water solubility, H2O + OH [wt% H2O of the melt]
+    Csat_melt::F            # melt water solubility, H2O + OH [wt% H2O of the whole melt, silicate + water]
     
     # Consumer-selected outputs (Settings.extras order; Bool/enum as numbers)
     extras::E

@@ -1,5 +1,5 @@
-# CI essentials: the paths StagYY and the C library use, on synthetic tables (no MAGEMin, no gen/ sets). The full
-# scripts (test/scripts/test_*.jl) run locally.
+# CI essentials: the paths StagYY and the C library use, on synthetic tables (no MAGEMin, no gen/ sets). The laws and
+# the term-mode solve (test_laws.jl, test_solver.jl) run locally.
 using Emblem, Test
 using Emblem: TableSource, Settings, CPUDevice, CONVERGED, OVER_BUDGET, UNDER_BUDGET, Status, PointState, workspace,
               _solve_point, solve_points, solve_points!, solve_point, solve_at_fO2, outputs, report, Fix, Point,

@@ -12,7 +12,7 @@ _gpu_bulk!(args...) = error("GPU bulk solves need KernelAbstractions: load the b
 # ======================================================================================================
 
 _to(::Type{T}, p::Point) where {T}          = Point{T}(p.P, p.T, p.phi, p.Oex, p.C, p.H, p.solid, p.melt)
-_to(::Type{T}, c::PointConstants) where {T} = PointConstants{T}(c.lnK, c.logfO2_EMOG, c.logB_melt, c.lnphi_H2O, c.dlnφ, c.dV)
+_to(::Type{T}, c::PointConstants) where {T} = PointConstants{T}(ntuple(k -> getfield(c, k), Val(fieldcount(typeof(c))))...)
 _to(::Type{T}, s::Settings) where {T}       = Settings{T,typeof(s.extras)}(ntuple(k -> getfield(s, k), Val(fieldcount(typeof(s))))...)
 _to(::Type{T}, r::Result{F,NTuple{N,F}}) where {T,F,N} =
     Result{T,NTuple{N,T}}(ntuple(k -> getfield(r, k), Val(fieldcount(typeof(r))))...)

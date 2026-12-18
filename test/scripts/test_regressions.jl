@@ -2,7 +2,7 @@ using ForwardDiff
 using Emblem: point_terms, point_constants, InnerTrial, solve_inner, solve_fO2, Settings, SolidFeCurve, SolidWaterCurve,
               Composition, Point, SVector, GPUDevice, table_solid, OVER_BUDGET, UNDER_BUDGET, CONVERGED
 
-# Points that failed before their fixes (kept in CI while test_inner / test_outer run locally only)
+# Points that failed before their fixes
 @testset "Regressions" begin
 
     basalt = Composition(SVector(0.5097, 0.0988, 0.0718, 0.1268, 0.1698, 0.0225, 0.0007))

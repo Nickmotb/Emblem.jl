@@ -3,6 +3,7 @@
 ## Budgets and the reference state
 
 - A point: P, T, melt fraction ``\phi``, solid and melt compositions, budgets ``O_\mathrm{ex}``, ``C``, ``H``.
+- Masses per gram of rock (solid + silicate melt): ``\phi`` and the budgets leave the volatiles out of the rock's mass.
 - Reference state: Fe as FeO, C elemental, H as H₂O; ``O_\mathrm{ex}`` is signed.
 - Hosts of each budget (table: O, C, H against solid, melt, fluid).
 
@@ -19,7 +20,8 @@
 
 - Table: host, budget held, potentials it depends on, law and source.
 - Melt iron (Hirschmann 2022, Deng et al. 2020).
-- Melt CO₂ (Stagno & Frost 2010) and the carbon saturation cap, EMOG(D).
+- Melt CO₂ (reaction with the melt's non-bridging oxygens, to carbonate liquid) and CO, fitted in-house on EMBLEM's
+  fugacities; the carbon saturation cap, EMOG(D).
 - Melt H₂ (Hirschmann et al. 2012) and melt water (Sun & Yao 2026).
 - Fluid holdings of C, H and excess O.
 
@@ -51,5 +53,8 @@
 
 ## References
 
-- Deng et al. (2020); Hirschmann (2022); Hirschmann et al. (2012); Holland & Powell (1998); Pitzer & Sterner (1994);
-  Riel et al. (2022); Stagno & Frost (2010); Sun & Yao (2026); Zhang & Duan (2009).
+- Dasgupta & Hirschmann (2010); Deng et al. (2020); Hirschmann (2022); Hirschmann et al. (2012); Holland & Powell (1998);
+  Pitzer & Sterner (1994); Riel et al. (2022); Sun & Yao (2026); Zhang & Duan (2009).
+- Melt carbon data: Armstrong et al. (2015); Brey & Green (1976); Chi et al. (2014); Dasgupta et al. (2013); Dixon et al.
+  (1995); Duncan et al. (2017); Li et al. (2015, 2016, 2017); Moussallam et al. (2015); Pan et al. (1991); Stagno & Frost
+  (2010); Stanley et al. (2014); Thibault & Holloway (1994); Wetzel et al. (2013); Yoshioka et al. (2019).

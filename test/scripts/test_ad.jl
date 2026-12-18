@@ -33,9 +33,9 @@ end
     mk(v) = Point(P = v[1], T = v[2], phi = v[3], Oex = v[4], C = v[5], H = v[6], solid = table_solid(v[7], src),
                   melt = table_solid(v[8], src))
     out(sol) = (r = sol.result; [r.logfO2, r.Csat_solid, r.Csat_melt, r.H_solid, r.O_solid])
-    # Off the laws' calibration-box edges (e.g. opx, stishovite clamp T at 1500 K): AD gives the one-sided slope there,
-    # central differences the mean of both sides
-    xs = [[3.0, 1550.0, 0.05, 1e-4, 1e-4, 5e-3, 0.2, 0.9], [15.0, 1900.0, 0.02, -2e-4, 3e-4, 2e-3, 0.6, 0.8],
+    # Off the laws' calibration-box edges (e.g. opx, stishovite clamp T at 1500 K) and corners (the carbonated solidus at
+    # 3 GPa): AD gives the one-sided slope there, central differences the mean of both sides
+    xs = [[3.1, 1550.0, 0.05, 1e-4, 1e-4, 5e-3, 0.2, 0.9], [15.0, 1900.0, 0.02, -2e-4, 3e-4, 2e-3, 0.6, 0.8],
           [60.0, 2600.0, 0.01, 5e-4, 1e-4, 1e-3, 0.4, 0.9]]
     dirs(x) = [x .* [1, 0, 0, 0, 0, 0, 0, 0], x .* [0, 1e-3, 0, 0, 0, 0, 0, 0], x .* [0, 0, 1, 1, 1, 1, 0, 0],
                [0, 0, 0, 0, 0, 0, 0.1, 0.05], x .* [0.5, 2e-4, -0.3, 0.7, -0.2, 0.4, 0.1, -0.05]]

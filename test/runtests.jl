@@ -51,30 +51,9 @@ end
     include("scripts/test_essentials.jl")   # tables, bulk, imposed fO2, exotic slices, robustness
 
     # Local only (julia --project=test test/scripts/test_<name>.jl, or uncomment)
-    # include("scripts/test_constants.jl")
-    # include("scripts/test_zd09.jl")
-    # include("scripts/test_thermo.jl")
-    # include("scripts/test_iron.jl")
-    # include("scripts/test_carbon.jl")
-    # include("scripts/test_hydrogen.jl")
-    # include("scripts/test_inner.jl")      # ~35 s
-    # include("scripts/test_outer.jl")      # ~47 s
-    # include("scripts/test_types.jl")
-    # include("scripts/test_devices.jl")
-    # include("scripts/test_precision.jl")
-    # include("scripts/test_fluid_pure.jl")   # PS94 pure H2O/CO2 and the hybrid fluid
-    # include("scripts/test_melt_water.jl")   # melt water: Sun & Yao / Burnham / Gerya et al. by pressure
-    # include("scripts/test_carb_buffer.jl")  # the solid's carbonate-graphite buffer (MAGEMin parts: local only)
-    # include("scripts/test_solid.jl")
-    # include("scripts/test_outputs.jl")
-    # include("scripts/test_fixed_fO2.jl")
-    # include("scripts/test_constraints.jl")  # open-system constraints (Fix)
-    # include("scripts/test_tables.jl")
-    # include("scripts/test_exotic.jl")       # exotic slices from gen/coarse (not on CI)
-    # include("scripts/test_bulk.jl")
+    # include("scripts/test_laws.jl")         # each law against a reference or an identity
+    # include("scripts/test_solver.jl")       # planted roots, limit cases, allocations, outputs
     # include("scripts/test_gpu_bulk.jl")     # host side of GPU bulk (launches: test_gpu.jl)
-    # include("scripts/test_contract.jl")     # inference, 0 B, JET per entry point, precision and profile
-    # include("scripts/test_fuzz.jl")         # random and extreme inputs
     # include("scripts/test_ad.jl")           # ForwardDiff through every table-mode entry point vs FD (dual compile: minutes)
     # benchmark/test/runtests.jl              # benchmark helpers: own env (julia --project=benchmark ...)
 

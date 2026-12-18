@@ -10,7 +10,7 @@
 #     the base rows only). A composition is (1 − Σy)·line(x) + Σ y_k·slice_k; each y ≥ 0, Σy ≤ 1 (else INVALID_INPUT)
 const INPUT_NAMES = (:P,        # pressure [GPa]
                      :T,        # temperature [K]
-                     :phi,      # melt mass fraction [-]
+                     :phi,      # melt mass fraction [-]: silicate melt / rock, dissolved volatiles not counted
                      :Oex,      # excess oxygen [-], signed
                      :C,        # carbon [-]
                      :H,        # hydrogen as H2O [-]

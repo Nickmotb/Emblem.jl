@@ -1,5 +1,6 @@
 # Outer solver: Retrieve the log10 fO2 to satisfy the demand in oxygen by all sink/source terms.
-#   Bracketed Newton(default)–Illinois(fallback) solve with inner warm start.
+#   Joint Newton with the inner unknowns first (joint.jl); what it leaves, and open systems, differentiated inputs and the
+#   lean profile: bracketed Newton(default)–Illinois(fallback) solve with inner warm start.
 # ======================================================================================================
 # ======================================================================================================
 
@@ -203,9 +204,12 @@ end
 @inline _keep_value(z::SVector{N,D}, zs::SVector{N,D}) where {N,D} =
     SVector(ntuple(i -> D(ForwardDiff.value(z[i]), ForwardDiff.partials(zs[i])), Val(N)))
 
+# --- Excess oxygen the iron of the solid or of the melt can take up [g O / g point]
+@inline _iron_capacity(si, mi) = max(si.stoich + si.floor, mi.cap)
+
 # --- Outer tolerances and bracket: O residual (relative, with a floor), root position, bounds, longest step
 function _outer_tols(p::Point, s::Settings, si, mi, ::Type{T}) where {T}
-    cap  = max(si.stoich + si.floor, mi.cap)
+    cap  = _iron_capacity(si, mi)
     atol = _tmax(tol_for(s.tol, T) * _tmax(_tmax(abs(convert(T, p.Oex)), cap / 10^6), floatmin(T)),
                  tol_for(s.tol_floor, T) * (p.C + p.H + cap))
     return atol, tol_for(1e-14, T, 4), convert(T, s.logfO2_lo), convert(T, s.logfO2_hi), convert(T, s.outer_step)
@@ -236,9 +240,18 @@ function iron_root(p::Point, pc::PointConstants, s::Settings, si, mi)
     return first(_start(nothing, si, mi, convert(T, p.Oex), pc, lo, hi, atol, xtol, s, hstep, T))
 end
 
+# --- Where the search for the iron-only root starts: the lower of what the solid alone and the melt alone would need to
+#     hold the budget (the root lies below both); EMOG where neither says
+@inline function _iron_guess(si, mi, Oex, fE)
+    fs = logfO2(si, Oex)
+    f  = zero(Oex) < Oex < mi.cap ? min(fs, logfO2(mi, Oex)) : fs
+    return isfinite(f) ? f : oftype(f, fE)
+end
+
 # --- Start of the outer solve: cold from the iron-only root, or warm from a previous converged solve
 function _start(::Nothing, si, mi, Oex, pc, lo, hi, atol, xtol, s, hstep, ::Type{T}) where {T}
-    ri = _bnewton(_IronG(si, mi, Oex), nothing, lo, hi, convert(T, pc.logfO2_EMOG), atol, xtol, s.maxiter, hstep, true)
+    x0 = convert(T, _iron_guess(si, mi, Oex, pc.logfO2_EMOG))
+    ri = _bnewton(_IronG(si, mi, Oex), nothing, lo, hi, x0, atol, xtol, s.maxiter, hstep, true)
     nan = convert(T, NaN)
     return ri.converged ? ri.x : convert(T, pc.logfO2_EMOG),
            (r = _blank(T), warm = false, iters = Int32(0), f = nan, rprev = _blank(T), fprev = nan)
@@ -250,13 +263,6 @@ function _start(from, si, mi, Oex, pc, lo, hi, atol, xtol, s, hstep, ::Type{T}) 
     f0 = convert(T, from.result.logfO2)
     return f0, (r = InnerResult{T}(from.inner), warm = true, iters = Int32(0), f = f0, rprev = _blank(T),
                 fprev = convert(T, NaN))
-end
-
-# --- Placeholder inner result (no warm start yet)
-function _blank(::Type{T}) where {T}
-    z = zero(T)
-    return InnerResult{T}(z, z, z, z, zero(SVector{N_SPECIES,T}), zero(SVector{N_SPECIES,T}), Int32(0),
-                          false, false, false, false, false)
 end
 
 
@@ -308,6 +314,12 @@ function _solve_fO2(p::Point, pc::PointConstants, s::Settings, tm, newton::Bool,
     # Start: a previous solve of the point (warm), else the iron terms alone; EMOG when iron cannot hold the budget
     f0, st = _start(from, si, mi, Oex, pc, lo, hi, atol, xtol, s, hstep, T)
 
+    # Closed system, full profile: fO2 and the inner unknowns in one Newton (joint.jl); the nested solve takes what it leaves
+    if newton && T <: AbstractFloat && _full(dev)
+        j = _joint(p, pc, s, tm, Oex, atol, lo, hi, f0, st, dev)
+        j === nothing || return _root_result(p, pc, s, tm, j.f, j.r, j.r.iters, j.it, CONVERGED, dev)
+    end
+
     g  = _OuterG(p, pc, s, tm, Oex, warm, dev)
     o  = _bnewton(g, st, lo, hi, f0, atol, xtol, s.maxiter, hstep, newton, tol_for(s.f_tol, T))
     f, r, iters = o.x, o.st.r, o.st.iters
@@ -331,7 +343,8 @@ function _root_result(p::Point, pc::PointConstants, s::Settings, tm, f::T, r::In
     tr  = InnerTrial(p, pc, s, tm, f)
     fl  = r.n > 0
     z   = SVector(tr.hasC ? r.x : zero(T), tr.hasH ? r.y : zero(T), fl ? r.u : zero(T))
-    FC, FH, S, _ = _balances(tr, tm, z[1], z[2], r.n, r.lnφ)
+    DC, DH, S, _, m = _held(tr, tm, z[1], z[2], r.n, r.lnφ)            # m: the melt at the root, called once
+    FC, FH = _closures(tr, z[1], z[2], DC, DH)
     ctol = max(convert(T, s.closure_tol), 2tol_for(s.inner_tol, T))    # never tighter than the inner closure
     # The mode's rows (closed system: F_C, F_H, ln S with a fluid); a fixed fluid amount needs the fluid, and with O
     # opened its S = 1 is the outer root's. At the hydrogen floor the solid holds the H budget: F_H closed by it
@@ -344,8 +357,8 @@ function _root_result(p::Point, pc::PointConstants, s::Settings, tm, f::T, r::In
              outer != CONVERGED  ? outer :
              !closed             ? CLOSURE_FAILED :
              under               ? C_UNDERSATURATED : CONVERGED
-    O = oxygen_partition(tr, tm, r)
-    V   = volatile_partition(tr, tm, r)
+    O   = oxygen_partition(tr, tm, r, m)
+    V   = volatile_partition(tr, tm, r, m)
     Sm  = solubility(tm.water_melt, zero(T))
     res = Result{T,Tuple{}}(status, Int32(it), f, O.O_solid, O.O_melt, O.O_meltCO2, O.O_carbonate, O.O_fluid,
                             O.O_meltH2, V.C_graphite, V.C_carbonate, V.C_melt, V.C_fluid, V.H_solid, V.H_melt,

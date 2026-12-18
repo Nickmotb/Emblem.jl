@@ -47,11 +47,11 @@ const ZD09_K1, ZD09_K2 = _zd09_kij()
 const ZD09_E = SMatrix{N_SPECIES,N_SPECIES}([ZD09_K1[i, j] * sqrt(ZD09_EPS[i] * ZD09_EPS[j]) for i in 1:N_SPECIES, j in 1:N_SPECIES])
 const ZD09_S = SMatrix{N_SPECIES,N_SPECIES}([ZD09_K2[i, j] * (ZD09_SIG[i] + ZD09_SIG[j]) / 2 for i in 1:N_SPECIES, j in 1:N_SPECIES])
 
-# --- Volume root: Wide to tight brackets in reduced V [L/mol], max iterations, and tolerance
+# --- Density root: residual tolerance, cold-start cap, and the last resort (brackets in reduced V [L/mol], iterations)
+const ZD09_FTOL     = 1e-10   # relative residual in Pm at the plain root: 100eps(F) above it
+const ZD09_DCAP     = 70.0    # mol/L: the cold start stays below a dense fluid's density (roots reach ~65)
 const ZD09_BRACKETS = ((1.0, 1000.0), (0.01, 10.0), (0.001, 1.0))
 const ZD09_MAXIT    = 200
-const ZD09_XTOL     = 1e-13   # relative step floor: 4eps(F) above it
-const ZD09_FTOL     = 1e-10   # relative residual floor: 100eps(F) above it
 
 
 # Step 1. εᵢ′ and σᵢ′ of species i against the mixture → total ε and σ (eq. 12 and 13)
@@ -63,109 +63,102 @@ const ZD09_FTOL     = 1e-10   # relative residual floor: 100eps(F) above it
     return (ε = sum(x .* εi), σ = sum(x .* σi), εi = εi, σi = σi)
 end
 
-# Step 2. Reduced molar volume Vm [L/mol] of methane at reduced (Tm, Pm)
+# Step 2. Temperature series of the virial equation (eq. 8) at reduced Tm, once per call: g of the pressure, h of S2
 # ======================================================================================================
-@inline function _zd09_g(Tm) # Precompute the V-independent terms in the virial equation (eq. 8)
+@inline function _zd09_series(Tm)
     c  = map(v -> convert(float_type(Tm), v), ZD09_C)
-    T2 = Tm * Tm
-    T3 = T2 * Tm
-    return (c[1] + c[2] / T2 + c[3] / T3,
-            c[4] + c[5] / T2 + c[6] / T3,
-            c[7] + c[8] / T2 + c[9] / T3,
-            c[10] + c[11] / T2 + c[12] / T3,
-            c[13] / T3)
+    i1 = inv(Tm)
+    i2 = i1 * i1
+    i3 = i2 * i1
+    a  = (c[2] * i2, c[5] * i2, c[8] * i2, c[11] * i2)
+    b  = (c[3] * i3, c[6] * i3, c[9] * i3, c[12] * i3)
+    g  = (c[1] + a[1] + b[1], c[4] + a[2] + b[2], c[7] + a[3] + b[3], c[10] + a[4] + b[4], c[13] * i3)
+    h  = (2a[1] + 3b[1], 2a[2] + 3b[2], 2a[3] + 3b[3], 2a[4] + 3b[4], 3g[5])
+    return g, h
 end
 
-# Step 3. Volume root solve at given molar density d and reduced [Tm, Pm] (eq. 8)
+# Step 3. Molar density d = 1/Vm [mol/L] of methane at reduced (Tm, Pm): root of eq. 8
 # ======================================================================================================
 
-# --- Pressure residual F(d) = R Tm d Z(d) - Pm and its derivative in the molar density d = 1/Vm
-@inline function _zd09_FdF(d, Tm, Pm)
-    F  = float_type(d, Tm, Pm)
-    g1, g2, g3, g4, g5 = _zd09_g(Tm)
-    c14, c15 = convert(F, ZD09_C[14]), convert(F, ZD09_C[15])
-    RT = convert(F, R_LBAR) * Tm
+# --- Pressure residual F(d) = R Tm d Z(d) - Pm and its derivative in d (d may be plain while g, RT, Pm carry partials)
+@inline function _zd09_FdF(d, g, RT, Pm)
+    c14, c15 = convert(typeof(d), ZD09_C[14]), convert(typeof(d), ZD09_C[15])
     d2 = d * d
     d4 = d2 * d2
     d5 = d4 * d
     e  = exp(-c15 * d2)
     q  = c14 + c15 * d2
-    Fd  = RT * d * (1 + g1 * d + g2 * d2 + g3 * d4 + g4 * d5 + g5 * d2 * q * e) - Pm
-    dFd = RT * (1 + 2g1 * d + 3g2 * d2 + 5g3 * d4 + 6g4 * d5 + g5 * e * d2 * (3q + 2c15 * d2 * (1 - q)))
+    Fd  = RT * d * (1 + g[1] * d + g[2] * d2 + g[3] * d4 + g[4] * d5 + g[5] * (d2 * q * e)) - Pm
+    dFd = RT * (1 + 2g[1] * d + 3g[2] * d2 + 5g[3] * d4 + 6g[4] * d5 + g[5] * (e * d2 * (3q + 2c15 * d2 * (1 - q))))
     return Fd, dFd
 end
 
-# --- Root density on plain values: Newton from the guess d0 if given (warm), else the bracket scan (cold)
-function _zd09_density(Tm::F, Pm::F, d0) where {F<:AbstractFloat}
-    xtol = max(convert(F, ZD09_XTOL), 4eps(F))       # relative step in d
-    ftol = max(convert(F, ZD09_FTOL), 100eps(F))     # relative residual in Pm
-    ok(d) = (v = _zd09_FdF(d, Tm, Pm); abs(v[1]) <= ftol * max(abs(Pm), 1) && v[2] > 0)
-    # Warm: the root of the previous call nearby (unique root at these reduced temperatures: same root as the scan)
-    if d0 !== nothing && isfinite(d0) && d0 > 0
-        d = convert(F, d0)
-        for _ in 1:8
-            Fd, dFd = _zd09_FdF(d, Tm, Pm)
-            dn = d - Fd / dFd
-            (isfinite(dn) && dn > 0) || break
-            conv = abs(dn - d) <= xtol * dn
-            d = dn
-            conv && return ok(d) ? d : convert(F, NaN)
-        end
+# --- Newton from d until the residual is within tol (the working-type step of zd09 squares what is left); NaN: none
+@inline function _zd09_newton(g, RT, Pm::F, d, tol, n) where {F}
+    for _ in 1:n
+        Fd, dFd = _zd09_FdF(d, g, RT, Pm)
+        abs(Fd) <= tol && return dFd > 0 ? d : convert(F, NaN)
+        d -= Fd / dFd
+        (isfinite(d) && d > 0) || break
     end
-    # Cold: density brackets (1/V), converted once (folded at compile time: no Float64 in Float32 kernels)
+    return convert(F, NaN)
+end
+
+# --- Last resort: bracketed Newton over the density brackets (1/V)
+function _zd09_scan(g, RT, Pm::F, tol) where {F}
     brackets = map(b -> (convert(F, 1 / b[2]), convert(F, 1 / b[1])), ZD09_BRACKETS)
     for (dl, dh) in brackets
-        Fl = first(_zd09_FdF(dl, Tm, Pm))
-        Fl * first(_zd09_FdF(dh, Tm, Pm)) > 0 && continue
+        Fl = first(_zd09_FdF(dl, g, RT, Pm))
+        Fl * first(_zd09_FdF(dh, g, RT, Pm)) > 0 && continue
         d = sqrt(dl * dh)
         for _ in 1:ZD09_MAXIT
-            Fd, dFd = _zd09_FdF(d, Tm, Pm)
+            Fd, dFd = _zd09_FdF(d, g, RT, Pm)
+            abs(Fd) <= tol && return d
             if sign(Fd) == sign(Fl)
                 dl, Fl = d, Fd
             else
                 dh = d
             end
             dn = d - Fd / dFd
-            (isfinite(dn) && dl < dn < dh) || (dn = (dl + dh) / 2)
-            conv = abs(dn - d) <= xtol * dn
-            d = dn
-            conv && break
+            d  = (isfinite(dn) && dl < dn < dh) ? dn : (dl + dh) / 2
         end
-        abs(first(_zd09_FdF(d, Tm, Pm))) <= ftol * max(abs(Pm), 1) && return d
     end
     return convert(F, NaN)
 end
 
-# --- Reduced volume: root on plain values, then one Newton step in the working type. At the converged root the
-#     value is unchanged and the derivative part (AD) becomes the implicit −F_θ/F_d
-function _zd09_volume(Tm, Pm, d0 = nothing)
-    F = float_type(Tm, Pm)
-    d = _zd09_density(primal(Tm), primal(Pm), d0)
-    isfinite(d) || return convert(F, NaN), d
-    Fd, dFd = _zd09_FdF(convert(F, d), Tm, Pm)
-    return 1 / (d - Fd / dFd), d
+# --- Root density on plain values. Warm: Newton from the guess d0 (the root of a call nearby). Cold: from the ideal-gas
+#     density (capped), Newton in ln d on ln P while far (P ~ d^k: nearly straight in logs), plain Newton within 20 %
+function _zd09_density(g, RT, Pm::F, d0) where {F<:AbstractFloat}
+    tol = max(convert(F, ZD09_FTOL), 100eps(F)) * max(abs(Pm), 1)
+    if d0 !== nothing && isfinite(d0) && d0 > 0
+        d = _zd09_newton(g, RT, Pm, convert(F, d0), tol, 8)
+        isfinite(d) && return d
+    end
+    d = min(Pm / RT, convert(F, ZD09_DCAP))
+    for _ in 1:30
+        Fd, dFd = _zd09_FdF(d, g, RT, Pm)
+        abs(Fd) <= tol && dFd > 0 && return d
+        P = Fd + Pm
+        (P > 0 && dFd > 0) || break
+        r = Pm / P
+        d = abs(r - 1) < 0.2 ? d - Fd / dFd : d * r^(P / (d * dFd))
+        isfinite(d) || break
+    end
+    return _zd09_scan(g, RT, Pm, tol)
 end
 
-# Step 4. Volume integrals S1 and S2 at [Tm, Vm] (eq. 15 and 16)
+# Step 4. Volume integrals S1 and S2 at the density d (eq. 15 and 16)
 # ======================================================================================================
-@inline function _zd09_S(Tm, Vm)
-    c  = map(v -> convert(float_type(Tm, Vm), v), ZD09_C)
-    T2 = Tm * Tm
-    T3 = T2 * Tm
-    V2 = Vm * Vm
-    V4 = V2 * V2
-    V5 = V4 * Vm
-    e  = exp(-c[15] / V2)
-    S1 = (c[1] + c[2] / T2 + c[3] / T3) / Vm +
-         (c[4] + c[5] / T2 + c[6] / T3) / (2V2) +
-         (c[7] + c[8] / T2 + c[9] / T3) / (4V4) +
-         (c[10] + c[11] / T2 + c[12] / T3) / (5V5) +
-         c[13] / (2c[15] * T3) * (c[14] + 1 - (c[14] + 1 + c[15] / V2) * e)
-    S2 = (2c[2] / T2 + 3c[3] / T3) / Vm +
-         (2c[5] / T2 + 3c[6] / T3) / (2V2) +
-         (2c[8] / T2 + 3c[9] / T3) / (4V4) +
-         (2c[11] / T2 + 3c[12] / T3) / (5V5) +
-         3c[13] / (2c[15] * T3) * (c[14] + 1 - (c[14] + 1 - c[15] / V2) * e)
+@inline function _zd09_S(d, g, h)
+    c14, c15 = convert(typeof(d), ZD09_C[14]), convert(typeof(d), ZD09_C[15])
+    d2 = d * d
+    d4 = d2 * d2
+    d5 = d4 * d
+    e  = exp(-c15 * d2)
+    k  = c14 + 1
+    w  = c15 * d2
+    S1 = g[1] * d + g[2] * d2 / 2 + g[3] * d4 / 4 + g[4] * d5 / 5 + g[5] / (2c15) * (k - (k + w) * e)
+    S2 = h[1] * d + h[2] * d2 / 2 + h[3] * d4 / 4 + h[4] * d5 / 5 + h[5] / (2c15) * (k - (k - w) * e)
     return S1, S2
 end
 
@@ -176,30 +169,33 @@ function zd09(x::SVector{N_SPECIES}, Pbar, T, d0 = nothing)
     F    = float_type(x[1], Pbar, T)
     nan  = convert(F, NaN)
     εr, σr, Rl = convert(F, EPS_CH4), convert(F, SIG_CH4), convert(F, R_LBAR)
-    dn   = primal(nan)
-    fail = (V = nan, lnφ = SVector{N_SPECIES,F}(ntuple(_ -> nan, N_SPECIES)), d = dn)
+    fail = (V = nan, lnφ = SVector{N_SPECIES,F}(ntuple(_ -> nan, N_SPECIES)), d = primal(nan))
 
     # Step 1.
     (; ε, σ, εi, σi) = _zd09_mix(x)
     (ε > 0 && σ > 0) || return fail
+    iε, iσ = inv(ε), inv(σ)
 
     # Step 2.
-    Tm = εr * T / ε
-    Pm = εr / σr^3 * σ^3 * Pbar / ε
+    Tm = εr * T * iε
+    s3 = (σ / σr)^3
+    Pm = εr * s3 * Pbar * iε
+    RT = Rl * Tm
+    g, h = _zd09_series(Tm)
 
-    # Step 3.
-    Vm, dr = _zd09_volume(Tm, Pm, d0)
-    isnan(Vm) && return fail
-
-    # Real volume [L/mol], compressibility, and the per-species coefficients
-    Vl = Vm * (σ / σr)^3
-    Z  = Pbar * Vl / (Rl * T)
+    # Step 3. Root on plain values, then one Newton step in the working type: at the converged root the value is
+    # unchanged and the derivative part (AD) becomes the implicit −F_θ/F_d
+    dr = _zd09_density(map(primal, g), primal(RT), primal(Pm), d0)
+    isfinite(dr) || return fail
+    Fd, dFd = _zd09_FdF(dr, g, RT, Pm)
+    d  = dr - Fd / dFd
+    Z  = Pm / (RT * d)                                              # compressibility (the same in real units)
 
     # Step 4.
-    S1, S2 = _zd09_S(Tm, Vm)
+    S1, S2 = _zd09_S(d, g, h)
     base = Z - 1 - log(Z) + S1
 
     # Step 5. Compute ln φᵢ (eq. 14)
-    lnφ  = SVector{N_SPECIES,F}(ntuple(i -> base - 2S2 * (1 - εi[i] / ε) + 6(1 - Z) * (1 - σi[i] / σ), N_SPECIES))
-    return (V = convert(F, 1000 * Vl), lnφ = lnφ, d = dr)          # d: plain root density, a guess for the next call
+    lnφ  = SVector{N_SPECIES,F}(ntuple(i -> base - 2S2 * (1 - εi[i] * iε) + 6(1 - Z) * (1 - σi[i] * iσ), N_SPECIES))
+    return (V = convert(F, 1000 * s3 / d), lnφ = lnφ, d = dr)       # d: plain root density, a guess for the next call
 end

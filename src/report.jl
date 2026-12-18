@@ -199,11 +199,11 @@ end
 
 # --- Volatile tables: (phase, part, Result field); the phase name on its first row only
 const _C_ROWS = (("solid", "graphite/diamond", :C_graphite), ("", "carbonate", :C_carbonate),
-                 ("melt", "CO2", :C_melt), ("fluid", "", :C_fluid))
+                 ("melt", "CO2 + CO", :C_melt), ("fluid", "", :C_fluid))
 const _H_ROWS = (("solid", "water (NAM + hydrous)", :H_solid), ("melt", "H2O + OH", :H_melt),
                  ("", "H2", :H_meltH2), ("fluid", "", :H_fluid))
 const _O_ROWS = (("solid", "iron", :O_solid), ("", "carbonate", :O_carbonate), ("melt", "iron", :O_melt),
-                 ("", "CO2", :O_meltCO2), ("", "H2", :O_meltH2), ("fluid", "", :O_fluid))
+                 ("", "CO2 + CO", :O_meltCO2), ("", "H2", :O_meltH2), ("fluid", "", :O_fluid))
 
 _row(io, a, b, x, y) = println(io, "  ", rpad(a, 8), rpad(b, 23), lpad(x, 12), " ", lpad(y, 10))
 

@@ -13,14 +13,12 @@ const DENG20_R12 = (V0 = 1180.11401, K0 = 26.9471386, Kp = 2.80253187, Kpp = 0.0
 const DENG20_O12 = (V0 = 1204.76365, K0 = 23.1953006, Kp = 3.21608936, Kpp = 0.0093401831,  a = 34.5261639, b = 68.6442962, c = 35.2706912)   # Mg14Fe2Si16O49
 const DENG20_R25 = (V0 = 1192.01107, K0 = 23.9543576, Kp = 3.32104996, Kpp = -0.0089124970, a = 31.3471268, b = 62.4852001, c = 32.4675829)   # Mg12Fe4Si16O48
 const DENG20_O25 = (V0 = 1256.72718, K0 = 16.1261390, Kp = 4.58401190, Kpp = -0.1771529539, a = 30.3841426, b = 59.1095015, c = 29.6497139)   # Mg12Fe4Si16O50
-const DENG20_FE12_FIT = (red = DENG20_R12, ox = DENG20_O12, nFe = 2, FeMg = 0.125)
-const DENG20_FE25_FIT = (red = DENG20_R25, ox = DENG20_O25, nFe = 4, FeMg = 0.25)
 
 # --- Zhang et al. (2024, Sci. Adv. 10:eadp1752) 'fit 1' (Table S4): K0, K' of both oxidation states refit to glasses
 #     quenched from 1 bar to 71 GPa, on the Deng 12.5 % EoS. V0, K'' and the thermal pressure are Deng's, at full
 #     precision: Table S4 prints them rounded, which takes the 1-bar ΔV at 1773 K from 6.7 to 5.2 cm³/mol (paper ~7.0).
-const ZHANG24_FIT = (red = merge(DENG20_R12, (K0 = 24.22, Kp = 3.382)), ox = merge(DENG20_O12, (K0 = 21.35, Kp = 3.626)),
-                     nFe = 2, FeMg = 0.125)
+const ZHANG24_R12 = merge(DENG20_R12, (K0 = 24.22, Kp = 3.382))
+const ZHANG24_O12 = merge(DENG20_O12, (K0 = 21.35, Kp = 3.626))
 
 # --- Reference temperature, lower integration limit (1 bar), volume bracket, root iterations
 const DENG20_T0    = 3000.0
@@ -28,7 +26,7 @@ const DENG20_P1    = 1.0e-4                # GPa
 const DENG20_VLO   = 400.0                 # Å³
 const DENG20_VHI   = 1400.0                # Å³
 const DENG20_MAXIT = 100
-const DENG20_XTOL  = 1e-13
+const DENG20_XTOL  = 1e-4                  # relative step before the final Newton step (which squares what is left)
 
 # --- Split path above TC: the fit has no 1-bar liquid above ~4040-4290 K (thermal pressure > 1 bar at every volume).
 #     1 bar → PR is integrated at TC, PR → P at T. Exact at T ≤ TC; ≤ 0.02 log units in the 3600-3900 K overlap;
@@ -80,32 +78,29 @@ end
     return Wc + Wt
 end
 
-# --- Volume [Å³] at pressure P [GPa]: bracketed Newton on [VLO, VHI]; NaN if no root
+# --- Volume [Å³] at pressure P [GPa]: Newton from the Murnaghan volume inside [VLO, VHI], the bracket filled by its own
+#     iterates (pressure above P: the root is at a larger volume); NaN where it does not settle on a root
 function _deng_volume(P, T, d)
     F  = float_type(P, T)
     vl = convert(F, DENG20_VLO)
     vh = convert(F, DENG20_VHI)
-    rl = first(_deng_pressure(vl, T, d)) - P
-    rl * (first(_deng_pressure(vh, T, d)) - P) > 0 && return convert(F, NaN)
     xtol = max(convert(F, DENG20_XTOL), 4eps(F))
-    v = (vl + vh) / 2
+    # start: the Murnaghan volume at the thermal pressure of V0
+    v = clamp(d.V0 / max(1 + d.Kp * (P - (d.a - d.b + d.c) * _deng_dT(T)) / d.K0, convert(F, 0.05))^(1 / d.Kp), vl, vh)
     for _ in 1:DENG20_MAXIT
         Pv, dP = _deng_pressure(v, T, d)
         r = Pv - P
-        if sign(r) == sign(rl)
-            vl, rl = v, r
-        else
-            vh = v
-        end
+        r > 0 ? (vl = v) : (vh = v)
         vn = v - r / dP
-        (isfinite(vn) && min(vl, vh) < vn < max(vl, vh)) || (vn = (vl + vh) / 2)
+        (isfinite(vn) && vl < vn < vh) || (vn = (vl + vh) / 2)
         conv = abs(vn - v) <= xtol * vn
         v = vn
         conv && break
     end
-    # Final Newton step: exact implicit derivative for AD
+    # Final Newton step: exact implicit derivative for AD; a step that is not small means no root was found
     Pv, dP = _deng_pressure(v, T, d)
-    return v - (Pv - P) / dP
+    dv = (Pv - P) / dP
+    return abs(dv) <= xtol * v ? v - dv : convert(F, NaN)
 end
 
 # --- ∫V dP from Pa to Pb along the isotherm T [GPa Å³]
@@ -115,7 +110,7 @@ end
     return Pb * vb - Pa * va - (_deng_work(vb, T, d) - _deng_work(va, T, d))
 end
 
-# --- Integrate from 1 bar to desired pressure [GPa Å³]; split path above TC
+# --- Integrate from 1 bar to desired pressure [GPa Å³]; split path above TC, its first leg (1 bar → PR at TC) held in d
 @inline function _deng_VdP(P, T, d)
     F  = float_type(P, T)
     P1 = convert(F, DENG20_P1)
@@ -123,12 +118,20 @@ end
     Pr = convert(F, DENG20_PR)
     T <= Tc && return _deng_VdP_iso(P1, P, T, d)
     P <= Pr && return _deng_VdP_iso(P1, P, Tc, d)
-    return _deng_VdP_iso(P1, Pr, Tc, d) + _deng_VdP_iso(Pr, P, T, d)
+    return d.leg + _deng_VdP_iso(Pr, P, T, d)
 end
+
+# --- An EoS with the first leg of its split path, a constant of the fit
+_deng_with_leg(d) = merge(d, (leg = _deng_VdP_iso(DENG20_P1, DENG20_PR, DENG20_TC, d),))
 
 
 # Volume term of the melt oxybarometer
 # ======================================================================================================
+
+# --- The fits: both oxidation states, Fe atoms per cell, Fe/(Fe+Mg)
+const DENG20_FE12_FIT = (red = _deng_with_leg(DENG20_R12),  ox = _deng_with_leg(DENG20_O12),  nFe = 2, FeMg = 0.125)
+const DENG20_FE25_FIT = (red = _deng_with_leg(DENG20_R25),  ox = _deng_with_leg(DENG20_O25),  nFe = 4, FeMg = 0.25)
+const ZHANG24_FIT     = (red = _deng_with_leg(ZHANG24_R12), ox = _deng_with_leg(ZHANG24_O12), nFe = 2, FeMg = 0.125)
 
 # --- ∫ bar ΔV dP of one fit [J per mole Fe]
 @inline function deng20_dV_integral(Pbar, T, fit)

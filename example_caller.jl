@@ -11,7 +11,7 @@ push!(LOAD_PATH, @__DIR__) # Alternatively, '] activate .'
 using Emblem
 
 const RUN_LIVE = false          # live MAGEMin calls: needs MAGEMin_C installed, ~0.1-0.3 s per point
-const RUN_GPU  = true          # GPU bulk: needs a backend package (Metal on Apple silicon; CUDA or AMDGPU elsewhere)
+const RUN_GPU  = false          # GPU bulk: needs a backend package (Metal on Apple silicon; CUDA or AMDGPU elsewhere)
 
 
 
@@ -28,7 +28,7 @@ p = Point(P     = 1.0,                        # pressure [GPa]
           C     = 1e-4,                        # carbon [-]
           H     = 5e-2,                        # hydrogen as H2O [-]
           solid = Composition(HARZBURGITE),    # or table_solid(x): harzburgite-basalt mix, x = basalt fraction
-          melt  = Composition(BASALT))
+          melt  = Composition(BASALT));
 
 
 # ╔════════════════════════════════════════════════════════════════════════════════════╗
@@ -41,7 +41,7 @@ live = LiveSource(CurveSettings(dhms = true, R_consistent = true));
 # --- Tables: MAGEMin records generated once into gen/<set>, interpolated (fast, thread-safe; needed for bulk/GPU).
 #     A set solves with the CurveSettings, composition line and phase flags it was generated with.
 list_tables()                        # sets in gen/: line, axes, fe/water/carb completeness, size
-src = TableSource(:default)          # Earth, default resolution;  TableSource(:default, :moon) → gen/moon_default
+src = TableSource(:default);          # Earth, default resolution;  TableSource(:default, :moon) → gen/moon_default
 
 
 # ╔════════════════════════════════════════════════════════════════════════════════════╗
@@ -60,8 +60,8 @@ src = TableSource(:default)          # Earth, default resolution;  TableSource(:
 #
 # Another body: its line end-members em0 (x = 0) and em1 (x = 1) plus a name → folder "<name>_<res>".
 # A Composition takes oxide names in any order (missing = 0) or a vector in OX order; any units, normalised.
-moon_harz   = Composition([:SiO2, :MgO, :FeO, :CaO, :Al2O3, :Na2O, :Cr2O3], [43.4, 32.0, 13.0, 4.5, 6.0, 0.09, 0.61])
-moon_basalt = Composition([:SiO2, :MgO, :FeO, :CaO, :Al2O3, :Na2O], [50.47, 7.58, 10.43, 11.39, 14.70, 2.79])
+moon_harz   = Composition([:SiO2, :MgO, :FeO, :CaO, :Al2O3, :Na2O, :Cr2O3], [43.4, 32.0, 13.0, 4.5, 6.0, 0.09, 0.61]);
+moon_basalt = Composition([:SiO2, :MgO, :FeO, :CaO, :Al2O3, :Na2O], [50.47, 7.58, 10.43, 11.39, 14.70, 2.79]);
 #   generate_tables(res = :default, name = :moon,
 #                   endmembers = (em0 = moon_harz, em1 = moon_basalt),   # optional: h2o_excess = (80.0, 800.0)
 #                   hydrous = false,      # no hydrous phases in the buffered runs (anhydrous body; changes the tables)
@@ -83,10 +83,10 @@ moon_basalt = Composition([:SiO2, :MgO, :FeO, :CaO, :Al2O3, :Na2O], [50.47, 7.58
 # ╚════════════════════════════════════════════════════════════════════════════════════╝
 
 # --- Settings: solver knobs (defaults shown in src/types.jl) and extra Outputs fields carried in Result.extras
-s = Settings(extras = select_outputs(:dFMQ, :FeR_solid, :aH2O))
+s = Settings(extras = select_outputs(:dFMQ, :FeR_solid, :aH2O));
 
 # --- Solve (CPUDevice: full profile; GPUDevice: lean profile, as inside a kernel, hard points DEFERRED)
-sol = solve_point(p, src, s, CPUDevice())
+sol = solve_point(p, src, s, CPUDevice());
 r   = sol.result
 r.status == CONVERGED || @warn "not converged: $(r.status)"   # also OVER_/UNDER_BUDGET, BRACKET_FAILED, ...
 dFMQ, FeR, aH2O = r.extras                                    # Settings.extras order

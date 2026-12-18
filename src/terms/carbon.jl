@@ -1,5 +1,6 @@
 # At a trial f = log10 fO2 and x = ln aC each returns the carbon it demands.
-#   Melt:  dissolved CO2, graphite-saturation buffer of Stagno & Frost (2010) scaled by aC, softly capped.
+#   Melt:  dissolved CO2 and CO, r = mol / mol oxides, from f_CO2 = K aC fO2 and f_CO = K aC √fO2 (laws: thermo/melt_solubility.jl,
+#          the melt with its solid; fitted in melt_carbon_fit.jl), their sum softly capped.
 #   Solid: graphite/diamond below EMOG(D), carbonate above; saturated at the cap, ramping down below it.
 # ======================================================================================================
 # ======================================================================================================
@@ -9,31 +10,52 @@
 
 struct MeltCarbonTerm{F<:Real}
     n_ox::F         # melt oxide moles [mol / g point]
-    logB::F         # (P, T) part of log10 melt CO2 at graphite saturation
-    Xmax::F         # melt CO2 mole-fraction ceiling
+    lnB2::F         # ln(K′ f G) of CO2 at aC = fO2 = 1: ln r where dilute
+    lnBl::F         # ln a of the carbonate (f_CO2 over the carbonate liquid's) at aC = fO2 = 1
+    lnB1::F         # ln r_CO at aC = fO2 = 1
+    lnr_max::F      # ln r at the ceiling of the dissolved carbon's mole fraction
 end
 
 function MeltCarbonTerm(p::Point, pc::PointConstants, s::Settings)
-    n_ox = p.phi * sum(oxide_moles(p.melt))
+    n    = oxide_moles(p.melt)
+    X    = melt_network(n)
+    law  = MELT_C.CO2
+    lnB2 = pc.lnB_CO2 + _law(typeof(X.Ca), law.cCa) * X.Ca + ln_carbonate_sites(X.N, X.M)
     Xmax = clamp(s.XCO2_max, oftype(s.XCO2_max, 1e-6), oftype(s.XCO2_max, 0.95))
-    F    = promote_type(typeof(n_ox), typeof(pc.logB_melt), typeof(Xmax))
-    return MeltCarbonTerm{F}(n_ox, pc.logB_melt, Xmax)
+    n_ox = p.phi * sum(n)
+    F    = promote_type(typeof(n_ox), typeof(lnB2), typeof(pc.lnB_CO), typeof(Xmax))
+    return MeltCarbonTerm{F}(n_ox, lnB2, pc.lnB_liq, pc.lnB_CO, log(Xmax / (1 - Xmax)))
 end
 
-# --- Melt CO2 mole fraction
-@inline function XCO2(t::MeltCarbonTerm{F}, x, f) where {F}
-    lnv = min(x + convert(F, LN10) * (f + t.logB), oftype(x * f, 50))
-    return softcap(exp(lnv), t.Xmax)
+# --- Dissolved carbon, capped: (r: mol C / mol oxides, share held as CO2). The cap acts on ln r, lr − ln(1 + exp(z))/k:
+#     no effect (below rounding) further than 40/k under it, and not evaluated there
+@inline function _melt_carbon(t::MeltCarbonTerm{F}, x, f) where {F}
+    k  = convert(F, 30)
+    φ  = convert(F, LN10) * f
+    l2 = ln_carbonate_open(x + φ + t.lnB2, x + φ + t.lnBl)                # ln r_CO2
+    l1 = x + φ / 2 + t.lnB1                                               # ln r_CO
+    up = l2 >= l1
+    e  = exp(up ? l1 - l2 : l2 - l1)                                      # the minor species over the major one
+    s  = up ? 1 / (1 + e) : e / (1 + e)
+    lr = (up ? l2 : l1) + log(1 + e)                                      # ln(r_CO2 + r_CO)
+    z  = k * (lr - t.lnr_max)
+    z < -40 && return exp(lr), s
+    return exp(z > 0 ? t.lnr_max - log(1 + exp(-z)) / k : lr - log(1 + exp(z)) / k), s
 end
 
-# --- Carbon dissolved [mol C / g point]
-@inline function carbon(t::MeltCarbonTerm, x, f)
-    X = XCO2(t, x, f)
-    return t.n_ox * X / (1 - X)
-end
+# --- Mole fractions of CO2 and CO in the melt
+@inline XCO2(t::MeltCarbonTerm, x, f) = ((r, s) = _melt_carbon(t, x, f); r * s / (1 + r))
+@inline XCO(t::MeltCarbonTerm, x, f)  = ((r, s) = _melt_carbon(t, x, f); r * (1 - s) / (1 + r))
 
-# --- Excess oxygen as dissolved CO2 [g O / g point]
-@inline oxygen(t::MeltCarbonTerm{F}, x, f) where {F} = 2convert(F, ATOMIC_MASS.O) * carbon(t, x, f)
+# --- Carbon dissolved [mol C / g point]: all species, as CO2
+@inline carbon(t::MeltCarbonTerm, x, f)     = t.n_ox * first(_melt_carbon(t, x, f))
+@inline carbon_CO2(t::MeltCarbonTerm, x, f) = ((r, s) = _melt_carbon(t, x, f); t.n_ox * r * s)
+
+# --- Excess oxygen of the dissolved carbon, 2 O per CO2 and 1 per CO [g O / g point]
+@inline function oxygen(t::MeltCarbonTerm{F}, x, f) where {F}
+    r, s = _melt_carbon(t, x, f)
+    return convert(F, ATOMIC_MASS.O) * t.n_ox * r * (1 + s)
+end
 
 
 # Solid
