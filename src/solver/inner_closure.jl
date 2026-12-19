@@ -24,10 +24,11 @@ _check_point_fix(p::Point, s::Settings, fix::Fix) =
 
 # --- The terms, unchecked (kernel code: no throw). A new point: the joined melt's memory starts afresh, so a
 #     point's answer never depends on the points solved before it. melt: carbon and water of the melt together
-#     (melt_joined.jl); water_melt: the water law alone (the melt's water capacity)
+#     (melt_joined.jl); water_melt: the water law alone (the melt's water capacity). new = false: the same point
+#     goes on (a later kernel of a staged solve, a later consistency pass): its memory is kept
 @inline function _point_terms(p::Point, pc::PointConstants, s::Settings, fe_curve::SolidFeCurve,
-                              water_curve::SolidWaterCurve, fix::Fix, mem)
-    jm_reset!(mem)
+                              water_curve::SolidWaterCurve, fix::Fix, mem, new::Bool = true)
+    new && jm_reset!(mem)
     mw = MeltWaterTerm(p, pc, s)
     return (iron_melt   = MeltIronTerm(p, pc, s),
             iron_solid  = SolidIronTerm(p, pc, s, fe_curve),
@@ -99,7 +100,8 @@ function InnerTrial(p::Point, pc::PointConstants, s::Settings, tm, f)
     hasC = (NC > 0 && !carbon_negligible(p, s, tm.iron_solid, tm.iron_melt, Fp)) || fixC
     hasH = (NH > 0 && !hydrogen_negligible(p, s, tm.iron_solid, tm.iron_melt, Fp)) || fixH
     deep = p.P > s.fluid_Pmax
-    a    = SVector{N_SPECIES,F}(ntuple(i -> pc.lnK[i] + convert(F, NU_O2[i]) * ln10 * fF - lnP, Val(N_SPECIES)))
+    νO   = SVector{N_SPECIES,F}(NU_O2)                               # in F: a Float32 kernel reads no Float64 table
+    a    = SVector{N_SPECIES,F}(ntuple(i -> pc.lnK[i] + νO[i] * ln10 * fF - lnP, Val(N_SPECIES)))
     on   = ntuple(i -> s.species[i] && (hasC || NU_C[i] == 0) && (hasH || NU_H2[i] == 0), Val(N_SPECIES))
     # Box: x below the graphite/carbonate cap, y around the H2O-H2 reference, u below all-fluid
     xcap = convert(F, aCcap(tm.C_solid, fF))
@@ -168,8 +170,8 @@ end
 @inline function species(tr::InnerTrial{F}, x, y, lnφ) where {F}
     z0 = zero(promote_type(F, typeof(x), typeof(y), eltype(lnφ)))
     tr.deep && return SVector(ntuple(i -> i == SP.H2O ? exp(y) + z0 : z0, Val(N_SPECIES)))
-    return SVector(ntuple(i -> tr.on[i] ?
-        exp(tr.a[i] + convert(F, NU_C[i]) * x + convert(F, NU_H2[i]) * y - lnφ[i]) + z0 : z0, Val(N_SPECIES)))
+    νC, νH = SVector{N_SPECIES,F}(NU_C), SVector{N_SPECIES,F}(NU_H2)     # in F, as in InnerTrial
+    return SVector(ntuple(i -> tr.on[i] ? exp(tr.a[i] + νC[i] * x + νH[i] * y - lnφ[i]) + z0 : z0, Val(N_SPECIES)))
 end
 
 # --- The melt at (x, f, la): (C, C as CO2 or carbonate, H, H as molecules); no carbon or no water in the point: none of it.

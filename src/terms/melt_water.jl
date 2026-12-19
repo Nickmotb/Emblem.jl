@@ -228,6 +228,7 @@ function mw_critical(K2, A)
     lo, hi = 0.05, 8.0
     for _ in 1:50; m = (lo + hi) / 2; mw_spinodal(m, K2, A) === nothing ? (lo = m) : (hi = m); end
     x = mw_spinodal(hi * (1 + 1e-7), K2, A)
+    x === nothing && error("mw_critical: no unmixed range just above the merging found at K2 = $K2, A = $A")
     return hi, sum(x) / 2
 end
 
@@ -235,7 +236,9 @@ end
 function mw_merging_expansion(K2, A, Lg, ng)
     Lc, nc = mw_crit_exact(K2, A, Lg, ng)
     q = map((0.1, 0.3)) do e
-        c = mw_coexist(Lc * (1 + e^2), K2, A); (log(c.poor) - log(nc), log(1 - c.rich) - log(1 - nc))
+        c = mw_coexist(Lc * (1 + e^2), K2, A)
+        c === nothing && error("mw_merging_expansion: no two liquids at e = $e above the merging at K2 = $K2, A = $A")
+        (log(c.poor) - log(nc), log(1 - c.rich) - log(1 - nc))
     end
     M = [0.1 0.1^2; 0.3 0.3^2]; a = -(M \ [q[1][1], q[2][1]]); b = -(M \ [q[1][2], q[2][2]])
     return (Lc, nc, a[1], a[2], b[1], b[2])

@@ -232,7 +232,9 @@ end
     tr  = InnerTrial(p, pc, s, tm, f)
     r   = warm === nothing ? solve_inner(tr, tm, s, dev) : solve_inner(tr, tm, s, _as_inner(tr, warm), dev)
     Oex = oxygen_demand(tr, tm, r)
-    q   = with_Oex(p, Oex, dev)
+    # No state at f (e.g. an imposed fH2 whose water alone exceeds the pressure): the inner solve does not close, no
+    # budget is implied; the point keeps its own and the status tells (CLOSURE_FAILED)
+    q   = with_Oex(p, isfinite(Oex) ? Oex : oftype(Oex, p.Oex), dev)
     o   = _root_result(q, pc, s, tm, f, r, r.iters, 0, CONVERGED, dev)
     return merge(o, (point = q, Oex = Oex))
 end

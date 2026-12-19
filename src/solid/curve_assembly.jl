@@ -97,15 +97,16 @@ function _ko_law(q, wp::WaterPT{F}, alpv) where {F}
     q == 16            ? (L.st, 0.5) : (zero(F), 1.0)
 end
 
-# --- Stable MSH pair at activity a (0, 0 outside the DHMS range); ps: the record's pairs (msh_pairs!), same result
-@inline _dhms_range(r::NAMRecord, wp::WaterPT, cs::CurveSettings) = !(wp.P > cs.PHmax || wp.T > cs.TDmax || r.nM <= 0)
+# --- Stable MSH pair at activity a (0, 0 outside the DHMS range); ps: the record's pairs (msh_pairs!), same result.
+#     cs, here and in the capacities below: the CurveSettings, or their numbers in a kernel (CurveNumbers)
+@inline _dhms_range(r::NAMRecord, wp::WaterPT, cs) = !(wp.P > cs.PHmax || wp.T > cs.TDmax || r.nM <= 0)
 
-@inline function _msh_G(wp::WaterPT, a, cs::CurveSettings)
+@inline function _msh_G(wp::WaterPT, a, cs)
     μ = wp.μ0 + R_GAS * wp.T * log(a)
     return ntuple(i -> (i == 4 && wp.P > cs.PDmax) ? oftype(μ, 1e12) : wp.G[i] - KO17[i].h * μ, Val(17))
 end
 
-function _msh_pair(r::NAMRecord, wp::WaterPT, a, cs::CurveSettings)
+function _msh_pair(r::NAMRecord, wp::WaterPT, a, cs)
     _dhms_range(r, wp, cs) || return 0, 0, zero(r.nM), zero(r.nM)
     return msh_min(r.nM, r.nS, _msh_G(wp, a, cs), KO17)
 end
@@ -119,13 +120,13 @@ end
 @inline _dhms_key(p) = _has_dhms(p...) ? (p[1], p[2]) : (0, 0)          # what the curve sees of a pair
 
 # --- sb24 capacity [wt%] at activity a: NAM laws, the MSH-type phases rebuilt where a DHMS forms
-function deep_capacity(r::NAMRecord, wp::WaterPT, a, cs::CurveSettings, an = a .^ NAM_N)
+function deep_capacity(r::NAMRecord, wp::WaterPT, a, cs, an = a .^ NAM_N)
     cs.dhms || return nam_water(r, wp, a, cs.alpv, r.W, an)
     return _deep_capacity(r, wp, a, cs, an, _msh_pair(r, wp, a, cs))
 end
 
 # --- Same, with the stable pair at a given
-function _deep_capacity(r::NAMRecord, wp::WaterPT, a, cs::CurveSettings, an, pair)
+function _deep_capacity(r::NAMRecord, wp::WaterPT, a, cs, an, pair)
     C = nam_water(r, wp, a, cs.alpv, r.W, an)
     i, j, ni, nj = pair
     _has_dhms(i, j, ni, nj) || return C
@@ -146,14 +147,14 @@ end
 # --- Weight of the hydrous phases' water at T: 1 below Thyd_max − Thyd_ramp, 0 above Thyd_max + Thyd_ramp (C¹
 #     smoothstep). The buffered runs exclude melt, so MAGEMin keeps humite-group phases and amphiboles stable far
 #     above their breakdown; their stoichiometric water would floor the capacity at any a_H2O
-@inline function hyd_weight(T, cs::CurveSettings)
+@inline function hyd_weight(T, cs)
     cs.Thyd_ramp > 0 || return T > cs.Thyd_max ? zero(T) : one(T)
     t = clamp((T - (cs.Thyd_max - cs.Thyd_ramp)) / (2cs.Thyd_ramp), zero(T), one(T))
     return 1 - t^2 * (3 - 2t)
 end
 
 # --- Buffered capacity [wt%] at node k (hydrous phases from the run itself, below their temperature limit)
-@inline um_capacity(r::NAMRecord, wp::WaterPT, a, cs::CurveSettings, an = a .^ NAM_N) =
+@inline um_capacity(r::NAMRecord, wp::WaterPT, a, cs, an = a .^ NAM_N) =
     hyd_weight(wp.T, cs) * r.hyd + nam_water(r, wp, a, cs.alpv, r.W, an)
 
 

@@ -1,6 +1,7 @@
 # GPU bulk solves, host side: records, curves and P-T constants built on CPU threads (Float64), packed per
 # point for the kernel (precision T). One corrected pass: the water curve at an estimate of the solid's
-# Fe³⁺/ΣFe at the root.
+# Fe³⁺/ΣFe at the root. The same stage in a kernel, from the tables on the device, with the CPU's consistency
+# passes: gpu_prepare.jl (this host stage serves the backends without Float64 and the sets a device cannot take).
 # ======================================================================================================
 # ======================================================================================================
 
@@ -31,7 +32,8 @@ const _WPT = typeof(water_pt(1.0, 1600.0))
 Host buffers of one batch of points (slots), point-major, in the kernel precision `T`: inputs, outputs (with the
 solid's Fe³⁺/ΣFe at the root) and, host only, what the solid's solubility at a_H2O = 1 needs at that Fe³⁺/ΣFe (the
 finish computes it there, as the CPU path does). `F` is the points' float type, `RT` the kernel Result type, `FX` the
-slots' `Fix` type (the call's modes, values in `T`).
+slots' `Fix` type (the call's modes, values in `T`). Where the device builds the curves itself (gpu_prepare.jl), the
+host fills only the points as given (`raw`), the seeds and `R`, and reads `flag` and `csat` back.
 """
 struct GPUBatch{T,F,RT,FX}
     # Slots
@@ -71,6 +73,10 @@ struct GPUBatch{T,F,RT,FX}
     # Cold seed (unsolved placeholder)
     coldr::RT
     coldi::InnerResult{T}
+    # Curves built on the device (gpu_prepare.jl): the points as given, each slot's state, its solubility at the root
+    raw::Vector{Point{F}}
+    flag::Vector{Int8}
+    csat::Vector{Float64}
 end
 
 function GPUBatch(::Type{T}, ::Type{F}, sT::Settings, sp::TableSpec, B::Integer,
@@ -86,7 +92,8 @@ function GPUBatch(::Type{T}, ::Type{F}, sT::Settings, sp::TableSpec, B::Integer,
                                m(T, nfe), v(T), v(T), v(T), m(T, nwm), m(T, nwm), zeros(Int32, B),
                                fill(cold.result, B), fill(cold.inner, B), fill(convert(T, NaN), B),
                                v(Float64), v(Float64), fill(:ume, B), fill(_NAM_NONE, B, nrw), v(UMPoint{Float64}), v(_WPT),
-                               zeros(UInt32, B), fill(NOSTENCIL, B), v(Float64), cold.result, cold.inner)
+                               zeros(UInt32, B), fill(NOSTENCIL, B), v(Float64), cold.result, cold.inner,
+                               v(Point{F}), zeros(Int8, B), v(Float64))
 end
 
 # ======================================================================================================
@@ -162,18 +169,25 @@ _R_guess(p::Point, pc, s::Settings, rec::SolidRecord, fe) =
 #     warm-form solve (a NOT_SOLVED seed starts cold) or, at an imposed fO2, one inner solve; with the solid's
 #     Fe³⁺/ΣFe at the root (Rax: Fe scan nodes; NaN unless converged), where the host takes the solubility. Always the
 #     plain profile tag GPUDevice(): one compiled lean tree for every backend and seed, one per set of Fix modes.
-#     jm: the joined melt's memory of the batch, one place per slot (nothing: none)
-@inline function _slot_solve(k, pts, pcs, s, seedr, seedi, W, Fv, M, wfl, qfm, emog, LA, LC, nw, Rax, fix = nothing, jm = nothing)
+#     jm: the joined melt's memory of the batch, one place per slot (nothing: none); new = false: a later
+#     consistency pass of the same point (the memory is kept, as between the CPU's passes)
+@inline function _slot_solve(k, pts, pcs, s, seedr, seedi, W, Fv, M, wfl, qfm, emog, LA, LC, nw, Rax, fix = nothing,
+                             jm = nothing, new::Bool = true)
+    p, pc, fe, tm = _slot_terms(k, pts, pcs, s, W, Fv, M, wfl, qfm, emog, LA, LC, nw, fix, jm, new)
+    o  = _slot_root(p, pc, s, tm, _fix(tm), (result = seedr[k], inner = seedi[k]))
+    r  = o.result
+    Rs = r.status == CONVERGED ? solid_R(Rax, fe.w, tm.iron_solid, r.logfO2) : convert(typeof(r.logfO2), NaN)
+    return r, o.inner, Rs
+end
+
+# --- Slot k: point, constants, Fe curve and terms on the batch rows (checked on the host, _stage!). new: a new point;
+#     else the same point goes on in a later kernel and the joined melt's memory is kept
+@inline function _slot_terms(k, pts, pcs, s, W, Fv, M, wfl, qfm, emog, LA, LC, nw, fix, jm, new::Bool)
     p, pc = pts[k], pcs[k]
     fe = SolidFeCurve(view(W, k, :), view(Fv, k, :), view(M, k, :), wfl[k], qfm[k], emog[k])
     m  = Int(nw[k])
     wc = SolidWaterCurve(view(LA, k, 1:m), view(LC, k, 1:m))
-    fx = _slot_fix(fix, k)
-    tm = _point_terms(p, pc, s, fe, wc, fx, _slot_memory(jm, k))    # checked on the host (_stage!)
-    o  = _slot_root(p, pc, s, tm, fx, (result = seedr[k], inner = seedi[k]))
-    r  = o.result
-    Rs = r.status == CONVERGED ? solid_R(Rax, fe.w, tm.iron_solid, r.logfO2) : convert(typeof(r.logfO2), NaN)
-    return r, o.inner, Rs
+    return p, pc, fe, _point_terms(p, pc, s, fe, wc, _slot_fix(fix, k), _slot_memory(jm, k), new)
 end
 
 @inline _slot_fix(::Nothing, _) = Fix()
@@ -190,6 +204,57 @@ end
     end
     return solve_fO2(p, pc, s, tm, GPUDevice(), seed)
 end
+
+
+# Closed system in stages (kernel side: one kernel per stage in the extension, the points regrouped between them)
+# ======================================================================================================
+
+# --- What a slot needs next: nothing (done, or left by the joint solve), a run on 4 unknowns, a run on 11 (non-ideal
+#     fluid); READY: its curves are built or rebuilt on the device and its solve is due (gpu_prepare.jl)
+const GROUP_NONE, GROUP_PLAIN, GROUP_FLUID, GROUP_READY = Int8(0), Int8(1), Int8(2), Int8(3)
+
+@inline _slot_group(j::JointRun, p::Point, s::Settings) =
+    j.state != _RUNNING ? GROUP_NONE : j.fluid && !(p.P > s.fluid_Pmax) ? GROUP_FLUID : GROUP_PLAIN
+
+# --- Whether a call's Fix is solved in stages (the closed system: the joint solve); other modes: _slot_solve
+@inline _staged(::Type{<:Fix{T,M}}) where {T,M} = M === (false, :free, false, :free, :none)
+
+# --- Slot k, start: terms, the iron-only root (or the seed), the pre-step there: the first run and its group
+#     (new: as _slot_solve)
+@inline function _slot_first(k, pts, pcs, s, seedr, seedi, W, Fv, M, wfl, qfm, emog, LA, LC, nw, fix, jm,
+                             new::Bool = true)
+    p, pc, _, tm = _slot_terms(k, pts, pcs, s, W, Fv, M, wfl, qfm, emog, LA, LC, nw, fix, jm, new)
+    T = float_type(p.P, p.Oex, pc.lnK[1])
+    si, mi = tm.iron_solid, tm.iron_melt
+    atol, xtol, lo, hi, hstep = _outer_tols(p, s, si, mi, T)
+    seed   = (result = seedr[k], inner = seedi[k])
+    f0, st = _start(seed, si, mi, convert(T, p.Oex), pc, lo, hi, atol, xtol, s, hstep, T)
+    j = _joint_first(p, pc, s, tm, f0, st, CPUDevice())            # full profile: each stage builds on a device
+    return j, _slot_group(j, p, s)
+end
+
+# --- Slot k, one run of the joint solve from j with the check after it: its next state and group
+@inline function _slot_run(k, j::JointRun{T}, pts, pcs, s, W, Fv, M, wfl, qfm, emog, LA, LC, nw, fix, jm) where {T}
+    p, pc, _, tm = _slot_terms(k, pts, pcs, s, W, Fv, M, wfl, qfm, emog, LA, LC, nw, fix, jm, false)
+    atol, _, lo, hi, _ = _outer_tols(p, s, tm.iron_solid, tm.iron_melt, T)
+    j = _joint_next(p, pc, s, tm, convert(T, p.Oex), atol, lo, hi, j, CPUDevice())
+    return j, _slot_group(j, p, s)
+end
+
+# --- Slot k, result of the converged j, with the solid's Fe³⁺/ΣFe at the root (as _slot_solve). Left by the joint
+#     solve (the nested solve's points): DEFERRED
+@inline function _slot_result(k, j::JointRun{T}, pts, pcs, s, W, Fv, M, wfl, qfm, emog, LA, LC, nw, Rax, fix,
+                              jm) where {T}
+    j.state == _CONVERGED || return _with_status(Result{T}(s), DEFERRED), _blank(T), convert(T, NaN)
+    p, pc, fe, tm = _slot_terms(k, pts, pcs, s, W, Fv, M, wfl, qfm, emog, LA, LC, nw, fix, jm, false)
+    a = _joint_result(p, pc, s, tm, j)
+    o = _root_result(p, pc, s, tm, a.f, a.r, a.r.iters, a.it, CONVERGED, GPUDevice())     # kernel-safe extras
+    r = o.result
+    return r, o.inner, r.status == CONVERGED ? solid_R(Rax, fe.w, tm.iron_solid, r.logfO2) : convert(T, NaN)
+end
+
+@inline _with_status(r::Result{F,E}, st::Status) where {F,E} =
+    Result{F,E}(st, ntuple(i -> getfield(r, i + 1), Val(fieldcount(Result{F,E}) - 1))...)
 
 # --- Statuses re-solved on the CPU (full profile, Float64): handed back, or not converged in the kernel precision
 @inline _cpu_redo(st::Status) = st == DEFERRED || st == CLOSURE_FAILED || st == MAXITER_REACHED || st == BRACKET_FAILED

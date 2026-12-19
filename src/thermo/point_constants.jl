@@ -9,8 +9,8 @@ function lnK_formation(Pbar, T)
     μH2 = gibbs(T, H2_DATA)
     μO2 = gibbs(T, O2_DATA)
     RT  = convert(F, R_GAS) * T
-    return SVector(ntuple(i -> -(gibbs(T, SPECIES_G0[i]) - convert(F, NU_C[i]) * μC -
-                                 convert(F, NU_H2[i]) * μH2 - convert(F, NU_O2[i]) * μO2) / RT,
+    νC, νH, νO = SVector{N_SPECIES,F}(NU_C), SVector{N_SPECIES,F}(NU_H2), SVector{N_SPECIES,F}(NU_O2)   # in F
+    return SVector(ntuple(i -> -(gibbs(T, SPECIES_G0[i]) - νC[i] * μC - νH[i] * μH2 - νO[i] * μO2) / RT,
                           N_SPECIES))
 end
 

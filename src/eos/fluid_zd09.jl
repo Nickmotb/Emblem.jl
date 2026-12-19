@@ -141,7 +141,7 @@ function _zd09_density(g, RT, Pm::F, d0) where {F<:AbstractFloat}
         P = Fd + Pm
         (P > 0 && dFd > 0) || break
         r = Pm / P
-        d = abs(r - 1) < 0.2 ? d - Fd / dFd : d * r^(P / (d * dFd))
+        d = abs(r - 1) < convert(F, 0.2) ? d - Fd / dFd : d * r^(P / (d * dFd))     # 0.2 in F (Float32 kernels)
         isfinite(d) || break
     end
     return _zd09_scan(g, RT, Pm, tol)

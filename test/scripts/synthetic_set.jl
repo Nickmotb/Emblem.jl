@@ -1,4 +1,5 @@
 # Synthetic table set and reproducible points shared by the bulk tests.
+using Emblem
 using Emblem: table_spec, table_arrays, nodes_sb24, nodes_um, grid_P, _write_header, load_tables, pack_deep, pack_um,
               NAMRecord, N_NAM, NAM_SLOT, SVector, Point, Composition, BASALT, table_solid, CurveSettings
 
@@ -47,20 +48,36 @@ end
 # --- Every field equal (NaN equal to NaN)
 same(a, b) = all(isequal(getfield(a, k), getfield(b, k)) for k in fieldnames(typeof(a)))
 
-# --- The GPU bulk path on the host, serially: host stage, the kernel's code per slot (_slot_solve) in precision T,
-#     the finish (CPU re-solves, the solubility at the root); fix: one Fix or one per point; returns (out, batch)
+# --- One solve of slot k of the batch hb with the kernels' code, in the batch's precision: the closed system in its
+#     stages (_slot_first, _slot_run while a run is due, _slot_result), imposed intensives by _slot_solve. Rax: the Fe
+#     scan nodes, jm: the batch's melt memory; new = false: a later consistency pass of the same point
+function slot_solve!(hb, k, sT, Rax, jm, new::Bool = true)
+    cv = (hb.W, hb.Fv, hb.M, hb.wfl, hb.qfm, hb.emog, hb.LA, hb.LC, hb.nw)
+    if Emblem._staged(eltype(hb.fix))
+        j, g = Emblem._slot_first(k, hb.pts, hb.pcs, sT, hb.seedr, hb.seedi, cv..., hb.fix, jm, new)
+        while g != Emblem.GROUP_NONE
+            j, g = Emblem._slot_run(k, j, hb.pts, hb.pcs, sT, cv..., hb.fix, jm)
+        end
+        hb.res[k], hb.inn[k], hb.Rs[k] = Emblem._slot_result(k, j, hb.pts, hb.pcs, sT, cv..., Rax, hb.fix, jm)
+    else
+        hb.res[k], hb.inn[k], hb.Rs[k] =
+            Emblem._slot_solve(k, hb.pts, hb.pcs, sT, hb.seedr, hb.seedi, cv..., Rax, hb.fix, jm, new)
+    end
+    return nothing
+end
+
+# --- The GPU bulk path on the host, serially: host stage, one solve per slot with the kernels' code in precision T
+#     (slot_solve!), the finish (CPU re-solves, the solubility at the root); fix: one Fix or one per point; returns
+#     (out, batch)
 function host_bulk(pts, src, s, ::Type{T}; state = nothing, fix = Emblem.Fix()) where {T}
     sp, n = src.ts.spec, length(pts)
-    sT = Emblem._to(T, s)
-    hb  = Emblem.GPUBatch(T, Float64, sT, sp, n, Emblem._fix_type(T, fix)); ws = Emblem.workspace(src)
-    errs = Emblem._BulkErrors()
+    sT, FX = Emblem._to(T, s), Emblem._fix_type(T, fix)
+    hb = Emblem.GPUBatch(T, Float64, sT, sp, n, FX); ws = Emblem.workspace(src); errs = Emblem._BulkErrors()
     out = Vector{typeof(Emblem.Result{Float64}(s))}(undef, n)
     foreach(k -> Emblem._stage_slot!(hb, k, ws, k, out, state, pts, src, s, errs, fix), 1:n)
     Rax = T.(sp.R); jm = Emblem.MeltMemory(T, n)
     for k in 1:n
-        hb.ok[k] || continue
-        hb.res[k], hb.inn[k], hb.Rs[k] = Emblem._slot_solve(k, hb.pts, hb.pcs, sT, hb.seedr, hb.seedi, hb.W, hb.Fv, hb.M,
-                                                            hb.wfl, hb.qfm, hb.emog, hb.LA, hb.LC, hb.nw, Rax, hb.fix, jm)
+        hb.ok[k] && slot_solve!(hb, k, sT, Rax, jm)
     end
     for k in 1:n
         hb.ok[k] || continue
@@ -69,4 +86,53 @@ function host_bulk(pts, src, s, ::Type{T}; state = nothing, fix = Emblem.Fix()) 
             Emblem._write_slot!(out, state, hb, k, s.extras, src.ts)
     end
     return out, hb
+end
+
+# --- What the curve stage on a device works on, for the host batch hb (what the launcher allocates on the device):
+#     o, the batch rows it writes with its scratch rows and the slots' groups; wk, the Fe curve's rows in Float64 (the
+#     batch's own in a Float64 batch)
+function device_rows(hb::Emblem.GPUBatch{T}, sp) where {T}
+    n, na, nR = length(hb.pts), length(sp.la), length(sp.R)
+    wk = T === Float64 ? (W = hb.W, Fv = hb.Fv, M = hb.M) : (W = zeros(n, nR), Fv = zeros(n, nR), M = zeros(n, nR))
+    o  = (pts = hb.pts, pcs = hb.pcs, W = hb.W, Fv = hb.Fv, M = hb.M, wfl = hb.wfl, qfm = hb.qfm, emog = hb.emog,
+          LA = hb.LA, LC = hb.LC, nw = hb.nw, R = hb.R, flag = hb.flag, grp = zeros(Int8, n), sc = zeros(n, na + 1),
+          paw = zeros(Int32, n, nR), LA2 = similar(hb.LA), LC2 = similar(hb.LC))
+    return o, wk
+end
+
+# --- The GPU bulk path with the curves built on the device (backends with Float64), on the host, serially: per slot
+#     the point as given, the curve stage (_slot_prepare!), the solve (slot_solve!), the CPU's consistency passes
+#     (_slot_again!, the slot solved again while its water curve moves), the solubility at the root, then the finish;
+#     returns (out, batch, solves per slot)
+function device_bulk(pts, src, s, ::Type{T}; state = nothing, fix = Emblem.Fix()) where {T}
+    ts, sp, n = src.ts, src.ts.spec, length(pts)
+    sT, FX = Emblem._to(T, s), Emblem._fix_type(T, fix)
+    hb = Emblem.GPUBatch(T, Float64, sT, sp, n, FX); ws = Emblem.workspace(src); errs = Emblem._BulkErrors()
+    out = Vector{typeof(Emblem.Result{Float64}(s))}(undef, n)
+    tb, cn = Emblem.device_tables(ts), Emblem.CurveNumbers(ts)
+    o, wk  = device_rows(hb, sp)
+    Rax = T.(sp.R); jm = Emblem.MeltMemory(T, n)
+    solves = zeros(Int, n)
+    foreach(k -> Emblem._slot_in_try!(hb, k, k, out, state, pts, s, errs, fix), 1:n)
+    for k in 1:n
+        hb.flag[k] == Emblem.SLOT_OFF && continue
+        Emblem._slot_prepare!(k, o, wk, hb.raw, hb.fix, tb, cn, s)
+        o.grp[k] == Emblem.GROUP_READY || continue
+        slot_solve!(hb, k, sT, Rax, jm); solves[k] = 1
+        for _ in 2:(cn.R_consistent ? cn.R_maxpass : 1)
+            o.grp[k] = Emblem.GROUP_NONE
+            Emblem._slot_again!(k, o, wk, hb.raw, hb.res, hb.inn, hb.seedr, hb.seedi, hb.fix, tb, cn, s, sT)
+            o.grp[k] == Emblem.GROUP_READY || break
+            slot_solve!(hb, k, sT, Rax, jm, false); solves[k] += 1
+        end
+        hb.csat[k] = Emblem._slot_capacity(k, hb.raw, hb.res, hb.pcs, wk, o.sc, tb, cn, s)
+    end
+    for k in 1:n
+        f = hb.flag[k]
+        f == Emblem.SLOT_OFF && continue
+        f == Emblem.SLOT_CPU || Emblem._cpu_redo(hb.res[k].status) ?
+            Emblem._bulk_point!(out, state, ws, pts, k, src, s, Emblem.CPUDevice(), errs, fix) :
+            Emblem._write_slot_dev!(out, state, hb, k, s.extras)
+    end
+    return out, hb, solves
 end

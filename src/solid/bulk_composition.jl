@@ -54,15 +54,23 @@ end
 
 # --- Loads at the nodes R into w, and the metal floor (returned): the composition normalised once, then the
 #     operations of excess_O(sb24_bulk(c, R), R) and metal_floor(c) (bit-identical)
-function sb24_loads!(w::AbstractVector, c::Composition{T}, R::AbstractVector) where {T}
+function sb24_loads!(w::AbstractVector, c::Composition, R::AbstractVector)
+    eachindex(w, R)                                     # same length
+    for r in R
+        -2 <= r <= 1 || throw(ArgumentError("R = Fe³⁺/ΣFe must lie in [-2, 1], got $r"))
+    end
+    return _sb24_loads!(w, c, R)
+end
+
+# --- Same, the nodes unchecked (kernel code: no throw)
+@inline function _sb24_loads!(w::AbstractVector, c::Composition{T}, R::AbstractVector) where {T}
     F   = promote_type(Float64, T)                      # Float64, or a dual composition's type
     n   = SVector{N_OXIDES,F}(c.w) ./ _BULK_MASS
     n   = n ./ sum(n)
     nFe = n[OX.FeO]
     m   = setindex(n .* _BULK_MASS, nFe * MAGEMIN_MASS.Fe, OX.FeO)
     x(r) = (v = SVector{8,F}(m..., nFe * (1 + r / 2) * MAGEMIN_MASS.O); v ./ sum(v))
-    for k in eachindex(w, R)
-        -2 <= R[k] <= 1 || throw(ArgumentError("R = Fe³⁺/ΣFe must lie in [-2, 1], got $(R[k])"))
+    @inbounds for k in eachindex(R)
         w[k] = excess_O(x(R[k]), R[k])
     end
     return -x(-2.0)[OX.FeO] * MAGEMIN_MASS.O / MAGEMIN_MASS.Fe

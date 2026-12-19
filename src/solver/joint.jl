@@ -149,47 +149,81 @@ function _probe(tr::InnerTrial{F}, tm, s::Settings, dev::Device) where {F}
     return _assemble(tr, SVector(x0, y0, zero(F)), φ0, false, p.it, _CONVERGED, false, false, false, false)
 end
 
-# --- log10 fO2 and the inner state of the point, from f0 (st: a previous solve of the point, if warm). The start says
-#     whether there is a fluid; a run that ends in the other regime (the fluid vanished; no fluid but supersaturated, or
-#     stopped at a_H2O = 1 with hydrogen in excess) is followed by one in that regime. nothing: not closed here
-function _joint(p::Point, pc::PointConstants, s::Settings, tm, Oex::T, atol, flo, fhi, f0::T, st, dev::Device) where {T}
+# --- A point of the joint solve between its runs: where the next run starts (_RUNNING), the answer (_CONVERGED), or not
+#     closed here (_FAILED). Plain data: a device keeps one per point between kernels
+struct JointRun{T}
+    w::SVector{4,T}                 # x − xcap, y − ycap, u, f
+    lnφ::SVector{N_SPECIES,T}
+    it::Int32                       # joint iterations so far
+    it0::Int32                      # iterations of the start (the pre-step's, or the seed's)
+    runs::Int8                      # runs done
+    fluid::Bool                     # system of the next run (of the answer, once converged)
+    state::Int8                     # _RUNNING, _CONVERGED or _FAILED
+end
+
+@inline _joint_left(::Type{T}) where {T} =
+    JointRun{T}(zero(SVector{4,T}), zero(SVector{N_SPECIES,T}), Int32(0), Int32(0), Int8(0), false, _FAILED)
+
+# --- Start of the first run at f0: the pre-step there (st: a previous solve of the point, if warm), which says whether
+#     there is a fluid
+function _joint_first(p::Point, pc::PointConstants, s::Settings, tm, f0::T, st, dev::Device) where {T}
     tr = InnerTrial(p, pc, s, tm, f0)
-    (aC_fixed(tr) || fH2_fixed(tr) || n_fixed(tr) || fluid_off(tr) || !(tr.hasC || tr.hasH)) && return nothing
+    (aC_fixed(tr) || fH2_fixed(tr) || n_fixed(tr) || fluid_off(tr) || !(tr.hasC || tr.hasH)) && return _joint_left(T)
     r  = st.warm ? st.r : _probe(tr, tm, s, dev)
-    (r.converged && !r.hfloor && !r.deferred) || return nothing
+    (r.converged && !r.hfloor && !r.deferred) || return _joint_left(T)
+    nz    = zero(T)
+    fluid = r.n > 0
+    w     = SVector((tr.hasC ? r.x : nz) - tr.hi[1], (tr.hasH ? r.y : nz) - tr.ycap, fluid ? r.u : nz, f0)
+    return JointRun{T}(w, r.lnφ, Int32(0), r.iters, Int8(0), fluid, _RUNNING)
+end
+
+# --- One run from j and the check after it: done, or a run in the other regime (the fluid vanished; no fluid but
+#     supersaturated, or stopped at a_H2O = 1 with hydrogen in excess; three runs at most), or not closed here
+function _joint_next(p::Point, pc::PointConstants, s::Settings, tm, Oex::T, atol, flo, fhi, j::JointRun{T},
+                     dev::Device) where {T}
     tol, ptol = tol_for(s.inner_tol, T), tol_for(s.phi_tol, T)
     lin   = convert(T, OXYGEN_LINEAR) * (p.C + p.H + _iron_capacity(tm.iron_solid, tm.iron_melt))
     ref   = sqrt(lin * atol / tol_for(s.tol, T))             # geometric mean of the tolerance's scale and the linear range
-    otol  = atol / ref
     nz    = zero(T)
-    fluid = r.n > 0
-    lnφ   = r.lnφ
-    w     = SVector((tr.hasC ? r.x : nz) - tr.hi[1], (tr.hasH ? r.y : nz) - tr.ycap, fluid ? r.u : nz, f0)
-    it    = 0
-    for k in 1:3
-        tr = InnerTrial(p, pc, s, tm, w[4])
-        lo = SVector{4,T}(tr.lo[1] - tr.hi[1], tr.lo[2] - tr.ycap, fluid ? tr.lo[3] : nz, flo)
-        hi = SVector{4,T}(nz, (fluid ? tr.hi[2] : tr.ycap) - tr.ycap, fluid ? tr.hi[3] : nz, fhi)
-        q  = _joint_run(p, pc, s, tm, Oex, ref, lin, fluid, w, lnφ, lo, hi, tol, otol, ptol, k == 1)   # a fluid may vanish early in the first run only
-        w, lnφ, it = q.w, q.lnφ, it + q.it
-        tr = InnerTrial(p, pc, s, tm, w[4])
-        z  = SVector(w[1] + tr.hi[1], w[2] + tr.ycap, w[3])
-        its = Int(r.iters) + it
-        if fluid
-            q.state == _CONVERGED &&
-                return (f = w[4], r = _finish(tr, tm, z, lnφ, true, its, _CONVERGED, !tr.deep, false, false), it = it)
-            q.state == _VANISHED || return nothing
-            fluid, w = false, SVector(w[1], w[2], nz, w[4])
-        else
-            capped = tr.hasH && w[2] >= -64eps(T) * (1 + abs(tr.ycap))
-            q.state == _CONVERGED || capped || return nothing
-            φ = _phi_fixed(tr, z, lnφ, s, ptol, dev)
-            if q.state == _CONVERGED && sum(species(tr, z[1], z[2], φ.lnφ)) <= 1
-                φ.ok || return nothing
-                return (f = w[4], r = _finish(tr, tm, z, φ.lnφ, false, its, _CONVERGED, false, false, false), it = it)
-            end
-            fluid, lnφ, w = true, φ.lnφ, SVector(w[1], w[2], tr.hi[3] - 1, w[4])
-        end
+    fluid = j.fluid
+    early = j.runs == 0                                      # a fluid may vanish early in the first run only
+    tr = InnerTrial(p, pc, s, tm, j.w[4])
+    lo = SVector{4,T}(tr.lo[1] - tr.hi[1], tr.lo[2] - tr.ycap, fluid ? tr.lo[3] : nz, flo)
+    hi = SVector{4,T}(nz, (fluid ? tr.hi[2] : tr.ycap) - tr.ycap, fluid ? tr.hi[3] : nz, fhi)
+    q  = _joint_run(p, pc, s, tm, Oex, ref, lin, fluid, j.w, j.lnφ, lo, hi, tol, atol / ref, ptol, early)
+    w, lnφ   = q.w, q.lnφ
+    it, runs = j.it + Int32(q.it), j.runs + Int8(1)
+    left = JointRun{T}(w, lnφ, it, j.it0, runs, fluid, _FAILED)
+    tr = InnerTrial(p, pc, s, tm, w[4])
+    if fluid
+        q.state == _CONVERGED && return JointRun{T}(w, lnφ, it, j.it0, runs, true, _CONVERGED)
+        (q.state == _VANISHED && runs < 3) || return left
+        return JointRun{T}(SVector(w[1], w[2], nz, w[4]), lnφ, it, j.it0, runs, false, _RUNNING)
     end
-    return nothing
+    capped = tr.hasH && w[2] >= -64eps(T) * (1 + abs(tr.ycap))
+    q.state == _CONVERGED || capped || return left
+    z = SVector(w[1] + tr.hi[1], w[2] + tr.ycap, w[3])
+    φ = _phi_fixed(tr, z, lnφ, s, ptol, dev)
+    q.state == _CONVERGED && sum(species(tr, z[1], z[2], φ.lnφ)) <= 1 &&
+        return JointRun{T}(w, φ.lnφ, it, j.it0, runs, false, φ.ok ? _CONVERGED : _FAILED)
+    runs < 3 || return left
+    return JointRun{T}(SVector(w[1], w[2], tr.hi[3] - 1, w[4]), φ.lnφ, it, j.it0, runs, true, _RUNNING)
+end
+
+# --- The answer of a converged j: log10 fO2, the inner state there, the joint iterations
+function _joint_result(p::Point, pc::PointConstants, s::Settings, tm, j::JointRun)
+    w  = j.w
+    tr = InnerTrial(p, pc, s, tm, w[4])
+    z  = SVector(w[1] + tr.hi[1], w[2] + tr.ycap, w[3])
+    r  = _finish(tr, tm, z, j.lnφ, j.fluid, Int(j.it0) + Int(j.it), _CONVERGED, j.fluid && !tr.deep, false, false)
+    return (f = w[4], r = r, it = Int(j.it))
+end
+
+# --- log10 fO2 and the inner state of the point, from f0: the runs in turn. nothing: not closed here
+function _joint(p::Point, pc::PointConstants, s::Settings, tm, Oex::T, atol, flo, fhi, f0::T, st, dev::Device) where {T}
+    j = _joint_first(p, pc, s, tm, f0, st, dev)
+    while j.state == _RUNNING
+        j = _joint_next(p, pc, s, tm, Oex, atol, flo, fhi, j, dev)
+    end
+    return j.state == _CONVERGED ? _joint_result(p, pc, s, tm, j) : nothing
 end

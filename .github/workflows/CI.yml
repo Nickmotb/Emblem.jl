@@ -2,8 +2,20 @@ name: CI
 
 # The CI essentials of test/runtests.jl (synthetic tables; no MAGEMin, no GPU): Linux only, as macOS minutes count 10x
 # on a private repository
-# Disabled 2026-12-19 (precompile alone exceeded the 30 min limit): manual runs only, until the dead code is removed
 on:
+  push:
+    branches:
+      - main
+    tags: ['*']
+    paths-ignore:
+      - '**.md'
+      - '**.pdf'
+      - 'docs/**'
+  pull_request:
+    paths-ignore:
+      - '**.md'
+      - '**.pdf'
+      - 'docs/**'
   workflow_dispatch:
 
 concurrency:

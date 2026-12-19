@@ -265,7 +265,7 @@ end
 # ======================================================================================================
 
 # --- G(κ) = κ − κ̂(n(κ)) and dG/dκ (n carries dn/dκ as a dual through κ̂), with the water there
-@inline function jm_G(κ, t::JoinedMeltTerm, la, l2, n0 = oftype(la, NaN))
+@noinline function jm_G(κ, t::JoinedMeltTerm, la, l2, n0 = oftype(la, NaN))
     n, rich = jm_water(κ, t, la, n0); D = ForwardDiff.Dual{Nothing}
     k̂ = jm_kappa(jm_lnr(D(n, jm_dn(κ, n, rich, t, la)), D(κ, one(κ)), t, l2), t)
     return κ - ForwardDiff.value(k̂), 1 - ForwardDiff.partials(k̂, 1), n, rich
@@ -273,7 +273,7 @@ end
 
 # --- Newton on [lo, hi] with G(lo) < 0 < G(hi), from κ. Safeguard only: a step that leaves the bracket, or a |G| that did not
 #     halve since the last step (G can nearly touch zero beside the root: Newton then heads for that minimum), is one halving
-@inline function jm_newton(t::JoinedMeltTerm, la, l2, κ, lo, hi, n0)
+@noinline function jm_newton(t::JoinedMeltTerm, la, l2, κ, lo, hi, n0)
     gl = oftype(la, Inf)
     for _ in 1:80
         g, dg, n, rich = jm_G(κ, t, la, l2, n0); s = g / dg; n0 = n
@@ -304,7 +304,8 @@ end
 #     1. Newton down from κ = 1 (G(1) ≥ 0), steps capped at 0.25: it reaches the largest root (or the first crossing, then
 #        bracketed Newton), or stops where G turns up again (no root above) or at the jump κs.
 #     2. If none above: a sign change across the jump at κs means both liquids are there (jm_merge); else Newton below (G(0) < 0).
-@inline function jm_root(t::JoinedMeltTerm, la, l2, nl)
+#     Out of line with jm_G, jm_newton and melt_amounts: inlined, every melt call is ~42 000 instructions (GPU kernels do not build)
+@noinline function jm_root(t::JoinedMeltTerm, la, l2, nl)
     o = one(la); κ0 = oftype(la, 1e-12); hasκs = t.κs < 1                  # κ = 0 is singular (K2 = 0); an all-carbonate melt has κ ~ 1e-9
     δ = mw_tol(la, 1e-8); κp, κm = hasκs ? (t.κs * (1 + δ), t.κs * (1 - δ)) : (κ0, κ0)   # just above and just below the jump
     floor_ = hasκs ? κp : κ0; κ = o; hi = o; gp = (o, o, o, zero(la)); atfloor = false
@@ -418,7 +419,7 @@ end
 # --- The melt at the solver's (x = ln aC, f = log10 fO2, la = ln a_H2O): (C [mol/g point], C as CO2 or carbonate, H [mol/g point],
 #     H as molecules). Within a point: warm from the last water-poor state (2×2 Newton, kept only on the branch the cold call
 #     would take), else the cold root. Past the budget: NaN
-@inline function melt_amounts(t::JoinedMeltTerm{F}, x, f, la) where {F}
+@noinline function melt_amounts(t::JoinedMeltTerm{F}, x, f, la) where {F}
     iszero(t.n_ox) && return (z = zero(x + f + la); (z, z, z, z))
     m = t.mem
     jm_spent!(m) && return (v = convert(F, NaN) + zero(x + f + la); (v, v, v, v))

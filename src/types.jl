@@ -28,6 +28,8 @@ struct Composition{F<:Real}
             throw(ArgumentError("Composition mass fractions must be finite and non-negative, got $w"))
         return new{F}(SVector{N_OXIDES,F}(w ./ s))
     end
+    # Unchecked constructor for kernels (no throw): w already normalised
+    Composition{F}(::Val{:unchecked}, w::SVector{N_OXIDES,F}) where {F<:Real} = new{F}(w)
 end
 
 # --- Vector promotion

@@ -43,8 +43,11 @@ time. With `state` (one `PointState` per point), each point is seeded from its e
 entry is overwritten. A point that throws is reported `NOT_SOLVED` (one warning per call). Element types:
 `typeof(Result{F}(s))` and `typeof(PointState{F}(s))`, with `F` the points' float type.
 
-With `dev = GPUDevice(backend; ...)` (table sources; the backend package loaded), the curves are built on `ntasks`
-CPU tasks and the points solved on the GPU in batches of `batch`; DEFERRED points are re-solved on the CPU.
+With `dev = GPUDevice(backend; ...)` (table sources; the backend package loaded), the points are solved on the GPU in
+batches of `batch`; DEFERRED points are re-solved on the CPU. Where the backend has Float64 the curves are built on
+the GPU too, from the table set (exotic slices included) uploaded once per device, and the Fe³⁺/ΣFe consistency
+passes of the CPU solve run there: the results are the CPU's to the kernel precision. Else the curves are built on
+`ntasks` CPU tasks, at an estimate of the solid's Fe³⁺/ΣFe (one pass).
 
 `fix`: imposed intensive variables (`Fix`), one for all points or a vector of one per point (same modes). On the GPU,
 each set of modes compiles its own kernel; a fixed fO2 is one inner solve per point (no outer root).
