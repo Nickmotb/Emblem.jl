@@ -15,6 +15,13 @@ const MELT_WATER      = (dH1 = -4.2e4, dS1 = -118.0, dH2 = 5.7e4, dS2 = 30.0, A 
 const MELT_WATER_PMAX = 25.0                                     # GPa: L held above (EMBLEM's fluid is ideal pure water there)
 const MW_NMAX         = 1 - 1e-6                                 # n of nearly pure water
 
+# --- A tolerance of the size v in the precision of x: never below a few ulps (v itself in Float64). Constants enter as
+#     oftype(x, v): a Float32 solve holds no Float64
+@inline mw_tol(x, v) = tol_for(v, typeof(x), 4)
+
+# --- A table of Float64 rows, and the same in Float32 (picked by the precision of the lookup)
+_rows32(t) = map(r -> map(Float32, r), t)
+
 
 # The liquid at total water n
 # ======================================================================================================
@@ -56,7 +63,7 @@ end
         v, _ = mw_water(n, L, K2, A); v <= la && break; n *= exp(min(la - v, -oftype(la, 0.05)))
     end
     for it in 1:itmax
-        v, s = mw_water(n, L, K2, A); s <= 1e-4 && return oftype(n, NaN), it
+        v, s = mw_water(n, L, K2, A); s <= oftype(s, 1e-4) && return oftype(n, NaN), it
         u = (la - v) / s; n *= exp(min(u, oftype(n, 0.7))); n >= 1 && return oftype(n, NaN), it
         abs(u) < 4eps(typeof(n)) * 64 && return n, it
     end
@@ -67,7 +74,7 @@ end
 @inline function mw_poor_warm(la, L, K2, A, n0)
     n = n0
     for _ in 1:30
-        v, s = mw_water(n, L, K2, A); s <= 1e-4 && return oftype(n, NaN)
+        v, s = mw_water(n, L, K2, A); s <= oftype(s, 1e-4) && return oftype(n, NaN)
         u = (la - v) / s; n *= exp(min(u, oftype(n, 0.7))); n >= 1 && return oftype(n, NaN)
         abs(u) < 4eps(typeof(n)) * 64 && return n
     end
@@ -76,15 +83,15 @@ end
 
 # --- The one liquid past the merging (ln a rises all the way): bracketed Newton in n, from n0 or from the water-poor guess
 @inline function mw_mixed_root(la, L, K2, A, n0 = oftype(la, NaN))
-    lo, hi = oftype(la, 1e-14), oftype(la, 1 - 1e-12)
+    lo, hi = oftype(la, 1e-14), 1 - mw_tol(la, 1e-12)
     q = exp(min(la - L, zero(la)))
     n = isnan(n0) ? (q + sqrt(K2 * q) / 2) / (1 + q + sqrt(K2 * q) / 2) : clamp(n0, lo, hi)
     for it in 1:100
         v, s = mw_water(n, L, K2, A); g = v - la
-        abs(g) < 1e-13 && return n, it
+        abs(g) < mw_tol(g, 1e-13) && return n, it
         g < 0 ? (lo = n) : (hi = n)
         m = n - g * n / s; n = (s > 0 && lo < m < hi) ? m : (lo + hi) / 2
-        hi - lo < 1e-14 && return n, it
+        hi - lo < max(oftype(hi, 1e-14), 4eps(hi)) && return n, it
     end
     return n, 100
 end
@@ -102,7 +109,7 @@ end
         m  = exp(v)
         f1 = la - lb
         f2 = mw_lnas(a, L, K2, A) - mw_lnas(b, L, K2, A)
-        max(abs(f1), abs(f2)) < 1e-11 && return (true, u, v, la)          # far from the merging the residual floor is ~1e-12
+        max(abs(f1), abs(f2)) < mw_tol(f1, 1e-11) && return (true, u, v, la)   # far from the merging the residual floor is ~1e-12
         j11, j12, j21, j22 = sa, m / b * sb, -a / (1 - a) * sa, -sb
         D  = j11 * j22 - j12 * j21
         du = -(f1 * j22 - j12 * f2) / D; dv = -(j11 * f2 - j21 * f1) / D
@@ -118,28 +125,37 @@ end
             k /= 2
         end
         ok || return (false, u, v, la)
-        max(abs(k * du), abs(k * dv)) < 1e-10 && return (true, u, v, la)
+        max(abs(k * du), abs(k * dv)) < mw_tol(du, 1e-10) && return (true, u, v, la)
     end
     return (false, u, v, la)
 end
 
+# --- Water contents at which the unmixed range is looked for: even to 0.95, then closing on pure water
+const MW_SCAN   = Tuple(vcat(range(0.005, 0.95; length = 95), 1 .- exp10.(range(-1.35, -7; length = 30))))
+const MW_SCAN32 = map(Float32, MW_SCAN)
+@inline mw_scan(::Type{Float32}) = MW_SCAN32
+@inline mw_scan(::Type) = MW_SCAN
+
 # --- Where ln a stops rising: the two ends of the unmixed range (nothing: mixed at any water content). Table and last resort
 function mw_spinodal(L, K2, A)
     s(n) = mw_water(n, L, K2, A)[2]
-    ns = vcat(range(0.005, 0.95; length = 95), 1 .- exp10.(range(-1.35, -7; length = 30)))
-    v  = s.(ns); k = argmin(v); v[k] >= 0 && return nothing
-    i  = findfirst(<(0), v); j = findlast(<(0), v)
+    ns = mw_scan(typeof(primal(L))); N = length(ns)
+    i  = j = 0                                                            # first and last node where ln a falls
+    for k in 1:N
+        s(ns[k]) < 0 && (i == 0 && (i = k); j = k)
+    end
+    i == 0 && return nothing
     bis(a, b) = (for _ in 1:50; m = (a + b) / 2; (s(m) > 0) == (s(a) > 0) ? (a = m) : (b = m); end; (a + b) / 2)
-    return i == 1 ? 1e-3 : bis(ns[i-1], ns[i]), j == length(ns) ? 1 - 1e-7 : bis(ns[j+1], ns[j])
+    return i == 1 ? oftype(L, 1e-3) : bis(ns[i-1], ns[i]), j == N ? 1 - oftype(L, 1e-7) : bis(ns[j+1], ns[j])
 end
 
 # --- The two liquids by search (grid, bisection, then Newton): (poor, rich, ln a), nothing past the merging. Table and last resort
 function mw_coexist(L, K2, A)
     sp = mw_spinodal(L, K2, A); sp === nothing && return nothing
     n1, n2 = sp; hi = mw_water(n1, L, K2, A)[1]; lo = mw_water(n2, L, K2, A)[1]
-    poor(la) = (a = 1e-14; b = n1; for _ in 1:50; m = (a + b) / 2; mw_water(m, L, K2, A)[1] < la ? (a = m) : (b = m); end; (a + b) / 2)
-    rich(la) = (a = 0.0; b = 1 - n2; for _ in 1:80; m = (a + b) / 2; mw_water(1 - m, L, K2, A)[1] > la ? (a = m) : (b = m); end; 1 - (a + b) / 2)
-    hi = min(hi, 0.0)
+    poor(la) = (a = oftype(n1, 1e-14); b = n1; for _ in 1:50; m = (a + b) / 2; mw_water(m, L, K2, A)[1] < la ? (a = m) : (b = m); end; (a + b) / 2)
+    rich(la) = (a = zero(n2); b = 1 - n2; for _ in 1:80; m = (a + b) / 2; mw_water(1 - m, L, K2, A)[1] > la ? (a = m) : (b = m); end; 1 - (a + b) / 2)
+    hi = min(hi, zero(hi))
     for k in 1:60
         m = (lo + hi) / 2; a = poor(m); b = rich(m); mw_lnas(a, L, K2, A) < mw_lnas(b, L, K2, A) ? (lo = m) : (hi = m)
         if k == 8                                                         # then Newton in (ln n, ln(1 − n)); bisection goes on if it leaves the limbs
@@ -148,10 +164,11 @@ function mw_coexist(L, K2, A)
                 x = exp(u); z = exp(v); y = 1 - z; la, sa = mw_water(x, L, K2, A); lb, sb = mw_water(y, L, K2, A)
                 (sa <= 0 || sb <= 0) && break
                 f1 = la - lb; f2 = mw_lnas(x, L, K2, A) - mw_lnas(y, L, K2, A); j12 = z / y * sb; j21 = -x / (1 - x) * sa; D = -sa * sb - j12 * j21
-                du = -(-f1 * sb - j12 * f2) / D; dv = -(sa * f2 - j21 * f1) / D; q = min(1.0, 0.4 / max(abs(du), abs(dv), 1e-300))
+                du = -(-f1 * sb - j12 * f2) / D; dv = -(sa * f2 - j21 * f1) / D
+                q  = min(one(du), oftype(du, 0.4) / max(abs(du), abs(dv), oftype(du, 1e-300)))
                 u += q * du; v += q * dv
                 (isfinite(u + v) && exp(u) < n1 && exp(v) < 1 - n2) || break
-                max(abs(du), abs(dv)) < 1e-12 && return (poor = exp(u), rich = 1 - exp(v), la = mw_water(exp(u), L, K2, A)[1])
+                max(abs(du), abs(dv)) < mw_tol(du, 1e-12) && return (poor = exp(u), rich = 1 - exp(v), la = mw_water(exp(u), L, K2, A)[1])
             end
         end
     end
@@ -163,19 +180,19 @@ end
 #     ln poor = ln nc − a1 e − a2 e², ln(1 − rich) = ln(1 − nc) − b1 e − b2 e², e = √(L/Lc − 1). Close to the merging (e < 0.01) a
 #     failure gives the guess (O(e³)); further out, a continuation from there
 @inline function mw_coexist_fast(L, K2, A, Lc, nc, a1, a2, b1, b2)
-    L <= Lc * (1 + 1e-9) && return nothing
+    L <= Lc * (1 + oftype(Lc, 1e-9)) && return nothing
     e = sqrt(L / Lc - 1); u = log(nc) - a1 * e - a2 * e^2; v = log(1 - nc) - b1 * e - b2 * e^2; a = exp(u); b = 1 - exp(v)
-    e < 1e-4 && return (poor = a, rich = b, la = mw_water(a, L, K2, A)[1])
+    e < oftype(e, 1e-4) && return (poor = a, rich = b, la = mw_water(a, L, K2, A)[1])
     ok, u1, v1, la1 = mw_coex_newton(L, K2, A, nc, u, v)
     ok && return (poor = exp(u1), rich = 1 - exp(v1), la = la1)
-    e < 0.01 && return (poor = a, rich = b, la = mw_water(a, L, K2, A)[1])
+    e < oftype(e, 0.01) && return (poor = a, rich = b, la = mw_water(a, L, K2, A)[1])
     return mw_coexist_cont(L, K2, A, Lc, nc, a1, a2, b1, b2)
 end
 
 # --- Continuation from the merging: L stepped out from Lc (1 + 0.01²), where the guess is good, to L, Newton at each step from
 #     the last solution, a failed step halved; the search (mw_coexist) only if that fails
 @noinline function mw_coexist_cont(L, K2, A, Lc, nc, a1, a2, b1, b2)
-    e1 = 0.01; et = sqrt(L / Lc - 1)
+    et = sqrt(L / Lc - 1); e1 = oftype(et, 0.01)
     u = log(nc) - a1 * e1 - a2 * e1^2; v = log(1 - nc) - b1 * e1 - b2 * e1^2
     ok, u, v, _ = mw_coex_newton(Lc * (1 + e1^2), K2, A, nc, u, v)
     ok || return mw_coexist(L, K2, A)
@@ -183,9 +200,9 @@ end
     for _ in 1:200
         en = min(e + h, et); ok2, un, vn, la = mw_coex_newton(Lc * (1 + en^2), K2, A, nc, u, v)
         if ok2
-            e, u, v = en, un, vn; e >= et && return (poor = exp(u), rich = 1 - exp(v), la = la); h *= 1.5
+            e, u, v = en, un, vn; e >= et && return (poor = exp(u), rich = 1 - exp(v), la = la); h += h / 2
         else
-            h /= 2; h < 1e-6 && break
+            h /= 2; h < oftype(h, 1e-6) && break
         end
     end
     return mw_coexist(L, K2, A)
@@ -230,14 +247,21 @@ const MW_MERGING = let t = NTuple{6,Float64}[], g = mw_critical(exp(first(MW_LNK
     for k in MW_LNK2
         push!(t, mw_merging_expansion(exp(k), MELT_WATER.A, g...)); g = t[end][1:2]
     end
-    t
+    Tuple(t)
 end
+const MW_MERGING32 = _rows32(MW_MERGING)
+@inline mw_merging(::Type{Float32}) = MW_MERGING32
+@inline mw_merging(::Type) = MW_MERGING
+const MW_LNK2_AXIS = (first = Float64(first(MW_LNK2)), step = Float64(step(MW_LNK2)), last = length(MW_LNK2) - 1.001)
 
 # --- (Lc, nc, a1, a2, b1, b2) at K2: linear in ln K2 between the nodes, held at the ends (a NaN K2 gives NaN, never a throw)
 @inline function mw_crit_at(K2)
-    x = clamp((log(K2) - first(MW_LNK2)) / step(MW_LNK2), 0, length(MW_LNK2) - 1.001)
+    ax = to_type(typeof(K2), MW_LNK2_AXIS)
+    x  = clamp((log(K2) - ax.first) / ax.step, 0, ax.last)
     isnan(x) && return ntuple(_ -> x, Val(6))
-    i = floor(Int, primal(x)); f = x - i; a = MW_MERGING[i+1]; b = MW_MERGING[i+2]
+    t = mw_merging(typeof(primal(K2)))
+    i = unsafe_trunc(Int, primal(x)); f = x - i                           # x is finite and within the axis: no check, no throw
+    a, b = @inbounds t[i+1], t[i+2]
     return ntuple(k -> a[k] + f * (b[k] - a[k]), Val(6))
 end
 
@@ -287,7 +311,7 @@ end
 
 # --- Pure water's ln φ at min(P, MELT_WATER_PMAX). Above it: ZD09 there plus the point's shift (the shift is held from
 #     PURE_PCAP up, so it is the point's own)
-MeltWaterTerm(p::Point, pc::PointConstants, ::Settings) = _melt_water_term(p, p.P > MELT_WATER_PMAX ?
+MeltWaterTerm(p::Point, pc::PointConstants, ::Settings) = _melt_water_term(p, p.P > convert(float_type(p.P), MELT_WATER_PMAX) ?
     lnphi_H2O_pure(convert(float_type(p.P), MELT_WATER_PMAX * GPA_TO_BAR), p.T) + pc.dlnφ[SP.H2O] : pc.lnphi_H2O)
 MeltWaterTerm(p::Point) = _melt_water_term(p,
     _lnphi_water(min(p.P, convert(float_type(p.P), MELT_WATER_PMAX)) * convert(float_type(p.P), GPA_TO_BAR), p.T))
@@ -305,7 +329,7 @@ end
 # --- n at ln a (primal): the full melt's at and above its ln a, the water-poor root below; past the merging the one root
 @inline function _mw_n(t::MeltWaterTerm{F}, l) where {F}
     isnan(t.lafull) || return l >= t.lafull ? t.nfull : mw_poor_root(l, t.L, t.K2, t.A)[1]
-    return l > -1e-9 ? convert(F, MW_NMAX) : min(mw_mixed_root(l, t.L, t.K2, t.A)[1], convert(F, MW_NMAX))
+    return l > -oftype(l, 1e-9) ? convert(F, MW_NMAX) : min(mw_mixed_root(l, t.L, t.K2, t.A)[1], convert(F, MW_NMAX))
 end
 
 # --- First-order slope of a quantity Q(n) in ln a (dual la), through d ln n/d ln a: none where the melt is full

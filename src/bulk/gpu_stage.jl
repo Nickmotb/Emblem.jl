@@ -161,14 +161,15 @@ _R_guess(p::Point, pc, s::Settings, rec::SolidRecord, fe) =
 # --- Slot k: its curves as views of the batch rows, terms with the slot's Fix (fix: one per slot; nothing: closed),
 #     warm-form solve (a NOT_SOLVED seed starts cold) or, at an imposed fO2, one inner solve; with the solid's
 #     Fe³⁺/ΣFe at the root (Rax: Fe scan nodes; NaN unless converged), where the host takes the solubility. Always the
-#     plain profile tag GPUDevice(): one compiled lean tree for every backend and seed, one per set of Fix modes
-@inline function _slot_solve(k, pts, pcs, s, seedr, seedi, W, Fv, M, wfl, qfm, emog, LA, LC, nw, Rax, fix = nothing)
+#     plain profile tag GPUDevice(): one compiled lean tree for every backend and seed, one per set of Fix modes.
+#     jm: the joined melt's memory of the batch, one place per slot (nothing: none)
+@inline function _slot_solve(k, pts, pcs, s, seedr, seedi, W, Fv, M, wfl, qfm, emog, LA, LC, nw, Rax, fix = nothing, jm = nothing)
     p, pc = pts[k], pcs[k]
     fe = SolidFeCurve(view(W, k, :), view(Fv, k, :), view(M, k, :), wfl[k], qfm[k], emog[k])
     m  = Int(nw[k])
     wc = SolidWaterCurve(view(LA, k, 1:m), view(LC, k, 1:m))
     fx = _slot_fix(fix, k)
-    tm = _point_terms(p, pc, s, fe, wc, fx)                     # checked on the host (_stage!)
+    tm = _point_terms(p, pc, s, fe, wc, fx, _slot_memory(jm, k))    # checked on the host (_stage!)
     o  = _slot_root(p, pc, s, tm, fx, (result = seedr[k], inner = seedi[k]))
     r  = o.result
     Rs = r.status == CONVERGED ? solid_R(Rax, fe.w, tm.iron_solid, r.logfO2) : convert(typeof(r.logfO2), NaN)
@@ -177,6 +178,9 @@ end
 
 @inline _slot_fix(::Nothing, _) = Fix()
 @inline _slot_fix(fix::AbstractVector{<:Fix}, k) = fix[k]
+
+@inline _slot_memory(::Nothing, _) = nothing
+@inline _slot_memory(jm::MeltMemory, k) = MeltMemory(jm, k)
 
 # --- The slot's root (the branch is on the Fix type: compile-time)
 @inline function _slot_root(p::Point, pc, s::Settings, tm, fx::Fix, seed)

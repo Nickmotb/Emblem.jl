@@ -143,7 +143,7 @@ end
 function _probe(tr::InnerTrial{F}, tm, s::Settings, dev::Device) where {F}
     x0, y0 = _cold_start(tr)
     φ0 = zero(SVector{N_SPECIES,F})
-    p  = _prestep(tr, tm, s, x0, y0, φ0, 0, tol_for(PROBE_TOL, F), tol_for(PROBE_PTOL, F), dev, true)
+    p  = _prestep(tr, tm, s, x0, y0, φ0, 0, tol_for(PROBE_TOL, F), tol_for(PROBE_PTOL, F), dev, Val(true))
     p.done || return _assemble(tr, p.z, p.lnφ, true, p.it, _CONVERGED, false, false, false, false)
     (p.r.converged || p.r.hfloor || p.r.deferred) && return p.r
     return _assemble(tr, SVector(x0, y0, zero(F)), φ0, false, p.it, _CONVERGED, false, false, false, false)

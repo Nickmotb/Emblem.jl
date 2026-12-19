@@ -162,7 +162,7 @@ _alloc_csat(hb, k, ts) = @allocated _slot_csat(hb, k, ts)
             JET.@test_opt target_modules = (Emblem,) _stage!(hb, 1, ws, 1, pts[1], src, s, nothing)
             JET.@test_opt target_modules = (Emblem,) _stage!(hb, 2, ws, 2, moved[2], src, s, prev)
             JET.@test_opt _slot_solve(1, hb.pts, hb.pcs, s32, hb.seedr, hb.seedi, hb.W, hb.Fv, hb.M, hb.wfl, hb.qfm, hb.emog,
-                                      hb.LA, hb.LC, hb.nw, Float32.(sp.R))
+                                      hb.LA, hb.LC, hb.nw, Float32.(sp.R), nothing, Emblem.MeltMemory(Float32, length(hb.pts)))
             JET.@test_opt _slot_csat(hb, 1, src.ts)
         end
     end
@@ -200,7 +200,7 @@ _alloc_csat(hb, k, ts) = @allocated _slot_csat(hb, k, ts)
                 _alloc_stage_fix(hb1, ws, P[1], src, s, nothing, f1) == 0 || push!(ba0, (m, T))
                 _alloc_stage_fix(hb1, ws, P[1], src, s, prev, f1) == 0 || push!(ba1, (m, T))
                 args = (1, hb1.pts, hb1.pcs, sT, hb1.seedr, hb1.seedi, hb1.W, hb1.Fv, hb1.M, hb1.wfl, hb1.qfm, hb1.emog,
-                        hb1.LA, hb1.LC, hb1.nw, Rax, hb1.fix)
+                        hb1.LA, hb1.LC, hb1.nw, Rax, hb1.fix, Emblem.MeltMemory(T, 1))
                 _alloc_slot(args)
                 _alloc_slot(args) == 0 || push!(bas, (m, T))
                 @test (@inferred _slot_solve(args...)) isa Tuple{Result{T},InnerResult{T},T}

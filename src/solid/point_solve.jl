@@ -208,7 +208,7 @@ function _fO2_point(ws, p::Point, src::RecordSource, s::Settings, fix::Fix, dev:
     pc  = point_constants(p.P * GPA_TO_BAR, p.T)
     f   = convert(float_type(p.P, p.Oex, pc.lnK[1], fix.logfO2), fix.logfO2)
     rec, fe, wc = _curves(ws, p, src, R0)
-    tm  = point_terms(p, pc, s, fe, wc, fix)
+    tm  = point_terms(p, pc, s, fe, wc, fix, _melt_memory(ws))
     # Water curve at the solid's Fe³⁺/ΣFe at f: one step is exact (the iron terms do not depend on the water curve)
     Rn  = solid_R(rec.scan, tm.iron_solid, f)
     go  = cs.R_consistent && abs(Rn - R0) > cs.R_tol
@@ -247,7 +247,7 @@ function _solve_point(ws, p::Point, src::RecordSource, s::Settings, dev::Device;
     pc  = point_constants(p.P * GPA_TO_BAR, p.T)
     R   = cs.Rsol
     rec, fe, wc = _curves(ws, p, src, R)
-    tm  = point_terms(p, pc, s, fe, wc, fix)
+    tm  = point_terms(p, pc, s, fe, wc, fix, _melt_memory(ws))
     o   = solve_fO2(p, pc, s, tm, dev)
     return _timed(_R_passes(ws, p, src, s, dev, cs, pc, rec, fe, R, wc, tm, o, low), s, t0)
 end
@@ -262,7 +262,7 @@ function _solve_point(ws, p::Point, src::RecordSource, s::Settings, dev::Device,
     pc  = point_constants(p.P * GPA_TO_BAR, p.T)
     R   = prev.R
     rec, fe, wc = _curves(ws, p, src, R)
-    tm  = point_terms(p, pc, s, fe, wc, fix)
+    tm  = point_terms(p, pc, s, fe, wc, fix, _melt_memory(ws))
     o   = solve_fO2(p, pc, s, tm, dev, prev)
     return _timed(_R_passes(ws, p, src, s, dev, cs, pc, rec, fe, R, wc, tm, o, low), s, t0)
 end

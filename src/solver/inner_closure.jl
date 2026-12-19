@@ -9,11 +9,12 @@
 # Point terms
 # ======================================================================================================
 
-# --- Every oxygen-balance term of one point, built once; `fix`: the imposed intensives (Fix(): closed system)
+# --- Every oxygen-balance term of one point, built once; `fix`: the imposed intensives (Fix(): closed system); `mem`: the
+#     joined melt's memory within the point (the caller's, reused from point to point: a workspace's; default: a new one)
 function point_terms(p::Point, pc::PointConstants, s::Settings, fe_curve::SolidFeCurve, water_curve::SolidWaterCurve,
-                     fix::Fix = Fix())
+                     fix::Fix = Fix(), mem = MeltMemory())
     _check_point_fix(p, s, fix)
-    return _point_terms(p, pc, s, fe_curve, water_curve, fix)
+    return _point_terms(p, pc, s, fe_curve, water_curve, fix, mem)
 end
 
 # --- A Fix the point cannot take (checked on the host: the kernel builds its terms with _point_terms)
@@ -21,16 +22,16 @@ _check_point_fix(p::Point, s::Settings, fix::Fix) =
     fH2_fixed(fix) && p.P > s.fluid_Pmax &&
         throw(ArgumentError("Fix: fH2 cannot be imposed above fluid_Pmax = $(s.fluid_Pmax) GPa (ideal pure water)"))
 
-# --- The terms, unchecked (kernel code: no throw). A new point: the joined melt's per-thread state starts afresh, so a
+# --- The terms, unchecked (kernel code: no throw). A new point: the joined melt's memory starts afresh, so a
 #     point's answer never depends on the points solved before it. melt: carbon and water of the melt together
 #     (melt_joined.jl); water_melt: the water law alone (the melt's water capacity)
 @inline function _point_terms(p::Point, pc::PointConstants, s::Settings, fe_curve::SolidFeCurve,
-                              water_curve::SolidWaterCurve, fix::Fix)
-    jm_reset!()
+                              water_curve::SolidWaterCurve, fix::Fix, mem)
+    jm_reset!(mem)
     mw = MeltWaterTerm(p, pc, s)
     return (iron_melt   = MeltIronTerm(p, pc, s),
             iron_solid  = SolidIronTerm(p, pc, s, fe_curve),
-            melt        = JoinedMeltTerm(p, pc, s, mw),
+            melt        = JoinedMeltTerm(p, pc, s, mw, mem),
             C_solid     = SolidCarbonTerm(p, pc, s, fe_curve),
             water       = WaterActivity(p, pc, s),
             H2_melt     = MeltH2Term(p, pc, s),
@@ -703,15 +704,16 @@ end
     yw = tr.hasH ? clamp(warm.y, tr.lo[2], tr.hi[2]) : zero(F)
     wf = n_fixed(tr) || (warm.n > 0 && !warm.hfloor)
     zw = SVector(xw, yw, n_fixed(tr) ? tr.lnn : wf ? clamp(warm.u, tr.lo[3], tr.hi[3]) : tr.hi[3] - 1)
-    return _solve(tr, tm, s, xw, yw, warm.lnφ, zw, wf, 0, dev, true, wf && warm.escalated)
+    return _solve(tr, tm, s, xw, yw, warm.lnφ, zw, wf, 0, dev, Val(true), wf && warm.escalated)
 end
 
 # --- Cold start: x one below the cap, y at the H2O-H2 reference
 @inline _cold_start(tr::InnerTrial{F}) where {F} =
     (tr.hasC ? tr.hi[1] - 1 : zero(F), tr.hasH ? (tr.deep ? -one(F) : min(tr.yref, tr.ycap - 1)) : zero(F))
 
-# --- The trial from the cold start (nofb: a failure is reported, no rescue)
-@inline function _cold(tr::InnerTrial{F}, tm, s::Settings, it0, dev::Device, nofb::Bool = false) where {F}
+# --- The trial from the cold start (nofb: a failure is reported, no rescue. Compile-time: the rescues solve again, and
+#     that solve must hold no call back to them)
+@inline function _cold(tr::InnerTrial{F}, tm, s::Settings, it0, dev::Device, nofb::Val = Val(false)) where {F}
     x0, y0 = _cold_start(tr)
     return _solve(tr, tm, s, x0, y0, zero(SVector{N_SPECIES,F}), SVector(x0, y0, tr.hi[3] - 1), false, it0, dev, nofb)
 end
@@ -761,7 +763,7 @@ end
     (done = false, r = _blank(F), z = z, lnφ = lnφ, it = it, steep = steep)
 
 # --- Pre-step from (x0, y0) with incipient φ from φ0: the state without fluid, (x, y) at n = 0, closed to tol
-function _prestep(tr::InnerTrial{F}, tm, s::Settings, x0, y0, φ0, it0, tol, ptol, dev::Device, nofb::Bool) where {F}
+function _prestep(tr::InnerTrial{F}, tm, s::Settings, x0, y0, φ0, it0, tol, ptol, dev::Device, nofb::Val) where {F}
     lnφ  = zero(SVector{N_SPECIES,F})
     tr.hasC || tr.hasH ||
         return _pre_done(_finish(tr, tm, SVector{3,F}(0, 0, -Inf), lnφ, false, it0, _CONVERGED, false, false, false))
@@ -825,7 +827,7 @@ end
 
 # --- One trial: the pre-step from (x0, y0) with incipient φ from φ0, then the fluid it expects, from zw at φ0 if wf
 #     (warm), else cold
-function _solve(tr::InnerTrial{F}, tm, s::Settings, x0, y0, φ0, zw, wf::Bool, it0, dev::Device, nofb::Bool,
+function _solve(tr::InnerTrial{F}, tm, s::Settings, x0, y0, φ0, zw, wf::Bool, it0, dev::Device, nofb::Val,
                 we::Bool = false) where {F}
     tol  = tol_for(s.inner_tol, F)
     ptol = tol_for(s.phi_tol, F)
@@ -850,13 +852,16 @@ end
 #     closed C and H, full profile): the continuation in the carbon budget, and no fallback: a trial it cannot close is
 #     reported failed and the outer solve backs off from it (near the merging the joined melt can leave a trial without a
 #     root; the nested fallback only spent the point's melt calls there). Otherwise the nested fallback; lean profile: deferral
-@inline function _fail(tr::InnerTrial{F}, tm, s::Settings, tol, ptol, it, dev::Device, nofb::Bool) where {F}
-    if !nofb
-        joined = _full(dev) && tr.hasC && tr.hasH && !aC_fixed(tr) && !n_fixed(tr) && !iszero(tm.melt.n_ox)
-        joined || return _from_fallback(tr, tm, s, tol, ptol, it, dev)
-        r = _continuation(tr, tm, s, dev)
-        r === nothing || return r
-    end
+@inline _fail(tr::InnerTrial, tm, ::Settings, tol, ptol, it, ::Device, ::Val{true}) = _failed(tr, it)
+@inline function _fail(tr::InnerTrial, tm, s::Settings, tol, ptol, it, dev::Device, ::Val{false})
+    joined = _full(dev) && tr.hasC && tr.hasH && !aC_fixed(tr) && !n_fixed(tr) && !iszero(tm.melt.n_ox)
+    joined || return _from_fallback(tr, tm, s, tol, ptol, it, dev)
+    r = _continuation(tr, tm, s, dev)
+    return r === nothing ? _failed(tr, it) : r
+end
+
+# --- A trial reported failed
+@inline function _failed(tr::InnerTrial{F}, it) where {F}
     nan = convert(F, NaN)
     return _assemble(tr, SVector(nan, nan, nan), SVector{N_SPECIES,F}(ntuple(_ -> nan, Val(N_SPECIES))), false, it,
                      _FAILED, false, false, false, false)
@@ -873,7 +878,7 @@ end
 #     takes the melt's water, the fluid thins out and the solution folds back); the answer lies past it: _jump
 function _continuation(tr::InnerTrial{F}, tm, s::Settings, dev::Device) where {F}
     (tr.hasC && !aC_fixed(tr) && !n_fixed(tr)) || return nothing
-    r = _cold(_scaled_C(tr, 1e-3), tm, s, 0, dev, true)
+    r = _cold(_scaled_C(tr, 1e-3), tm, s, 0, dev, Val(true))
     r.converged || return nothing
     λ = 1e-3; h = log(10.0)                                    # steps in ln λ
     for _ in 1:40

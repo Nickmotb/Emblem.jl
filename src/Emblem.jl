@@ -40,7 +40,4 @@ export solve_point, solve_at_fO2, solve_points, solve_points!, water_capacity, N
 # === Precompile workload (last: everything above defined)
 include("precompile.jl")
 
-# === Per-thread state of the joined melt, sized to this session's threads
-__init__() = _jm_init!()
-
 end # module Emblem

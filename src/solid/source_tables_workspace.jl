@@ -39,6 +39,8 @@ struct Workspace{F<:Real}
     wpPT::Base.RefValue{NTuple{2,F}}    # (P, T) of wp
     wp::Base.RefValue{WaterPT{F}}       # water_pt there
     wpm::Base.RefValue{UInt32}          # NAM slots wp holds (laws_needed)
+    # Melt: the joined melt's memory within the point
+    jm::HostMeltMemory{Float64}
 end
 
 Workspace(sp::TableSpec) = Workspace{Float64}(sp)
@@ -50,7 +52,7 @@ function Workspace{F}(sp::TableSpec) where {F<:Real}
                         copy(sp.Rw), Vector{NAMRecord{F}}(undef, nRw), Matrix{F}(undef, N_DEEP, nRw),
                         copy(sp.la), Vector{NAMRecord{F}}(undef, na), Vector{NAMRecord{F}}(undef, na), NAMRecord{F}[],
                         Float64[], Matrix{F}(undef, N_UMREC, na), Ref((n, n, :none, n)), Ref(UMPoint{F}((1, z, 1, z, 1, z))),
-                        WaterBuffers{F}(na), WaterBuffers{F}(na), Ref((n, n)), Ref(_wp_blank(F)), Ref(UInt32(0)))
+                        WaterBuffers{F}(na), WaterBuffers{F}(na), Ref((n, n)), Ref(_wp_blank(F)), Ref(UInt32(0)), MeltMemory())
 end
 
 # --- Workspace of a source: table mode only
@@ -73,6 +75,10 @@ _rec_type(::Type{T}) where {T<:Real} = promote_type(Float64, T)
 #     (one method, F === T folded at compile time: a diagonal Workspace{F}/Type{F} method is not reliably picked)
 @inline _ws_for(ws::Workspace{F}, src::TableSource, ::Type{T}) where {F,T} = F === T ? ws : Workspace{T}(src.ts.spec)
 @inline _ws_for(ws, ::RecordSource, ::Type) = ws
+
+# --- The joined melt's memory of a solve: the workspace's, or a new one (allocating path)
+@inline _melt_memory(ws::Workspace) = ws.jm
+@inline _melt_memory(::Nothing) = MeltMemory()
 
 
 # Record and curves in the workspace

@@ -6,7 +6,7 @@
 module EmblemKernelAbstractionsExt
 
 using Emblem
-using Emblem: GPUBatch, TableSource, Settings, GPUDevice, CPUDevice, workspace, _precision, _to, _pfloat,
+using Emblem: GPUBatch, TableSource, Settings, GPUDevice, CPUDevice, MeltMemory, workspace, _precision, _to, _pfloat,
               _threaded!, _stage_slot!, _write_slot!, _bulk_point!, _slot_solve, _cpu_redo, _fix_type
 import KernelAbstractions as KA
 using KernelAbstractions: @kernel, @index
@@ -18,10 +18,10 @@ using KernelAbstractions: @kernel, @index
 # --- Slot act[j], solved by _slot_solve (src/bulk/gpu_stage.jl: the same code runs on the host in the tests); Rs:
 #     the solid's Fe³⁺/ΣFe at the root, where the host finish takes the solubility
 @kernel function _fO2_kernel!(res, inn, Rs, @Const(act), @Const(pts), @Const(pcs), s, @Const(seedr), @Const(seedi),
-                              W, Fv, M, @Const(wfl), @Const(qfm), @Const(emog), LA, LC, @Const(nw), Rax, @Const(fix))
+                              W, Fv, M, @Const(wfl), @Const(qfm), @Const(emog), LA, LC, @Const(nw), Rax, @Const(fix), jm)
     j = @index(Global)
     k = act[j]
-    r, i, R = _slot_solve(k, pts, pcs, s, seedr, seedi, W, Fv, M, wfl, qfm, emog, LA, LC, nw, Rax, fix)
+    r, i, R = _slot_solve(k, pts, pcs, s, seedr, seedi, W, Fv, M, wfl, qfm, emog, LA, LC, nw, Rax, fix, jm)
     res[k] = r
     inn[k] = i
     Rs[k]  = R
@@ -121,11 +121,16 @@ function _bufset(backend, ::Type{T}, ::Type{F}, sT, sp, B, ::Type{FX}) where {T,
     al(a) = KA.allocate(backend, eltype(a), size(a))
     db = (res = al(hb.res), inn = al(hb.inn), Rs = al(hb.Rs), act = KA.allocate(backend, Int32, B), pts = al(hb.pts), pcs = al(hb.pcs),
           fix = al(hb.fix), seedr = al(hb.seedr), seedi = al(hb.seedi), W = al(hb.W), Fv = al(hb.Fv), M = al(hb.M),
-          wfl = al(hb.wfl), qfm = al(hb.qfm), emog = al(hb.emog), LA = al(hb.LA), LC = al(hb.LC), nw = al(hb.nw))
+          wfl = al(hb.wfl), qfm = al(hb.qfm), emog = al(hb.emog), LA = al(hb.LA), LC = al(hb.LC), nw = al(hb.nw),
+          jm = _device(backend, MeltMemory(T, B)))
     return _BufSet(hb, db, Vector{Int32}(undef, B), 1:0, 0, 0.0, 0.0)
 end
 
 _device(backend, a::Array) = (d = KA.allocate(backend, eltype(a), size(a)); copyto!(d, a); d)
+
+# --- The joined melt's memory on the device, one place per slot (never moved: the kernel resets a slot's place itself)
+_device(backend, m::MeltMemory) =
+    MeltMemory(_device(backend, m.calls), _device(backend, m.nc), _device(backend, m.warm), _device(backend, m.series), 1)
 
 # --- Reused across calls: buffer sets and device axes per backend, device and key (the batch size is in the key: the
 #     uploads copy whole buffers, so sizes are not shared), the POOL_MAX most recent kept (callers alternating sizes,
@@ -172,7 +177,7 @@ function _launch!(backend, set::_BufSet, ax, sT)
     _upload!(db, hb)
     copyto!(db.act, 1, set.act, 1, set.na)
     _fO2_kernel!(backend)(db.res, db.inn, db.Rs, db.act, db.pts, db.pcs, sT, db.seedr, db.seedi, db.W, db.Fv, db.M,
-                          db.wfl, db.qfm, db.emog, db.LA, db.LC, db.nw, ax.Rax, db.fix; ndrange = set.na)
+                          db.wfl, db.qfm, db.emog, db.LA, db.LC, db.nw, ax.Rax, db.fix, db.jm; ndrange = set.na)
     return nothing
 end
 

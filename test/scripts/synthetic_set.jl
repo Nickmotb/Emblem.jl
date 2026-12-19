@@ -56,11 +56,11 @@ function host_bulk(pts, src, s, ::Type{T}; state = nothing, fix = Emblem.Fix()) 
     errs = Emblem._BulkErrors()
     out = Vector{typeof(Emblem.Result{Float64}(s))}(undef, n)
     foreach(k -> Emblem._stage_slot!(hb, k, ws, k, out, state, pts, src, s, errs, fix), 1:n)
-    Rax = T.(sp.R)
+    Rax = T.(sp.R); jm = Emblem.MeltMemory(T, n)
     for k in 1:n
         hb.ok[k] || continue
         hb.res[k], hb.inn[k], hb.Rs[k] = Emblem._slot_solve(k, hb.pts, hb.pcs, sT, hb.seedr, hb.seedi, hb.W, hb.Fv, hb.M,
-                                                            hb.wfl, hb.qfm, hb.emog, hb.LA, hb.LC, hb.nw, Rax, hb.fix)
+                                                            hb.wfl, hb.qfm, hb.emog, hb.LA, hb.LC, hb.nw, Rax, hb.fix, jm)
     end
     for k in 1:n
         hb.ok[k] || continue
