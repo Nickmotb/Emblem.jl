@@ -34,8 +34,7 @@ function MeltIronTerm(p::Point, ::PointConstants, s::Settings)
     XSi, XMg, XCa = n[OX.SiO2] / N, n[OX.MgO] / N, n[OX.CaO] / N
     XAl, XNa      = 2n[OX.Al2O3] / N, 2n[OX.Na2O] / N
     Y   = h.y1 * XSi + h.y3 * XMg + h.y4 * XCa + h.y5 * XNa + h.y8 * XSi * XAl + h.y9 * XSi * XMg
-    IDV = no_melt(p) ? zero(float_type(Pbar, T, FeMg(melt))) :
-                       melt_iron_dV_integral(Pbar, T, FeMg(melt), s.melt_dV)  # J/mol Fe
+    IDV = no_melt(p) ? zero(float_type(Pbar, T)) : melt_iron_dV_integral(Pbar, T)  # J/mol Fe
     RL   = convert(Fw, R_GAS) * convert(Fw, LN10)
     logK = -h.b - h.c / T + h.ΔCp / RL * (1 - h.T0 / T - log(T / h.T0)) +
            IDV / (RL * T) - Y / T

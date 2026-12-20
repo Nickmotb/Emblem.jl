@@ -4,15 +4,13 @@
 # ======================================================================================================
 # ======================================================================================================
 
-# --- Two melt iron amounts [Fe/(Fe+Mg) = 12.5 % and 25 %]  for two oxidation states reduced (R) and oxidized (O)
-#     V0 [Å³/cell], K0 [GPa], Kp, Kpp [GPa⁻¹], nFe = Fe atoms per cell
+# --- Deng's melt with Fe/(Fe+Mg) = 12.5 % in its two oxidation states, reduced (R) and oxidized (O): the base of
+#     Zhang's refit. V0 [Å³/cell], K0 [GPa], Kp, Kpp [GPa⁻¹]
 #     Full precision, from Deng's fit as used by Hirschmann (2022, supplement mmc2: Deng20EOSparams.xlsx). ΔV is a
 #     small difference of two cell volumes far below the 3000 K reference: rounding R12 (a 35.70, K0 26.76) moved
 #     the 3 GPa / 1573 K pressure term by +0.12 log units.
 const DENG20_R12 = (V0 = 1180.11401, K0 = 26.9471386, Kp = 2.80253187, Kpp = 0.0123134724,  a = 35.7939748, b = 71.1031367, c = 36.5954523)   # Mg14Fe2Si16O48
 const DENG20_O12 = (V0 = 1204.76365, K0 = 23.1953006, Kp = 3.21608936, Kpp = 0.0093401831,  a = 34.5261639, b = 68.6442962, c = 35.2706912)   # Mg14Fe2Si16O49
-const DENG20_R25 = (V0 = 1192.01107, K0 = 23.9543576, Kp = 3.32104996, Kpp = -0.0089124970, a = 31.3471268, b = 62.4852001, c = 32.4675829)   # Mg12Fe4Si16O48
-const DENG20_O25 = (V0 = 1256.72718, K0 = 16.1261390, Kp = 4.58401190, Kpp = -0.1771529539, a = 30.3841426, b = 59.1095015, c = 29.6497139)   # Mg12Fe4Si16O50
 
 # --- Zhang et al. (2024, Sci. Adv. 10:eadp1752) 'fit 1' (Table S4): K0, K' of both oxidation states refit to glasses
 #     quenched from 1 bar to 71 GPa, on the Deng 12.5 % EoS. V0, K'' and the thermal pressure are Deng's, at full
@@ -128,10 +126,8 @@ _deng_with_leg(d) = merge(d, (leg = _deng_VdP_iso(DENG20_P1, DENG20_PR, DENG20_T
 # Volume term of the melt oxybarometer
 # ======================================================================================================
 
-# --- The fits: both oxidation states, Fe atoms per cell, Fe/(Fe+Mg)
-const DENG20_FE12_FIT = (red = _deng_with_leg(DENG20_R12),  ox = _deng_with_leg(DENG20_O12),  nFe = 2, FeMg = 0.125)
-const DENG20_FE25_FIT = (red = _deng_with_leg(DENG20_R25),  ox = _deng_with_leg(DENG20_O25),  nFe = 4, FeMg = 0.25)
-const ZHANG24_FIT     = (red = _deng_with_leg(ZHANG24_R12), ox = _deng_with_leg(ZHANG24_O12), nFe = 2, FeMg = 0.125)
+# --- Zhang's fit: both oxidation states, Fe atoms per cell
+const ZHANG24_FIT = (red = _deng_with_leg(ZHANG24_R12), ox = _deng_with_leg(ZHANG24_O12), nFe = 2)
 
 # --- ∫ bar ΔV dP of one fit [J per mole Fe]
 @inline function deng20_dV_integral(Pbar, T, fit)
@@ -143,15 +139,5 @@ const ZHANG24_FIT     = (red = _deng_with_leg(ZHANG24_R12), ox = _deng_with_leg(
     return (_deng_VdP(P, Tf, ox) - _deng_VdP(P, Tf, red)) * convert(F, DENG20_TO_J) / fit.nFe
 end
 
-# --- J per mole Fe of a melt with Fe/(Fe+Mg) = FeMg. ZHANG24 (default) and the single Deng fits ignore FeMg;
-#     DENG20_INTERP interpolates linearly between the two Deng fits.
-function melt_iron_dV_integral(Pbar, T, FeMg, model::MeltVolumeModel)
-    # One result type for every branch
-    F = float_type(Pbar, T, FeMg)
-    model == ZHANG24     && return convert(F, deng20_dV_integral(Pbar, T, ZHANG24_FIT))
-    model == DENG20_FE12 && return convert(F, deng20_dV_integral(Pbar, T, DENG20_FE12_FIT))
-    model == DENG20_FE25 && return convert(F, deng20_dV_integral(Pbar, T, DENG20_FE25_FIT))
-    lo, hi = convert(F, DENG20_FE12_FIT.FeMg), convert(F, DENG20_FE25_FIT.FeMg)
-    w = clamp((FeMg - lo) / (hi - lo), 0, 1)
-    return convert(F, (1 - w) * deng20_dV_integral(Pbar, T, DENG20_FE12_FIT) + w * deng20_dV_integral(Pbar, T, DENG20_FE25_FIT))
-end
+# --- J per mole Fe of the melt (Zhang et al. 2024)
+melt_iron_dV_integral(Pbar, T) = deng20_dV_integral(Pbar, T, ZHANG24_FIT)

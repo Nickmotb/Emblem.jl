@@ -234,7 +234,6 @@ _bulk_threaded(::RecordSource) = false
 _live_bulk_warn(::LiveSource) = @warn "solve_points! with a LiveSource solves the points one at a time (MAGEMin runs " *
     "each point's minimizations in parallel): ~0.1-0.3 s per point against ~0.1 ms in table mode. For bulk work use " *
     "TableSource(:default) or another generated set (list_tables())." maxlog = 1
-_live_bulk_warn(::RecordSource) = nothing
 
 
 # Errors

@@ -165,14 +165,14 @@ _R_guess(p::Point, pc, s::Settings, rec::SolidRecord, fe) =
 # Kernel side (generic: runs in the kernel, and on the host in tests)
 # ======================================================================================================
 
-# --- Slot k: its curves as views of the batch rows, terms with the slot's Fix (fix: one per slot; nothing: closed),
-#     warm-form solve (a NOT_SOLVED seed starts cold) or, at an imposed fO2, one inner solve; with the solid's
-#     Fe³⁺/ΣFe at the root (Rax: Fe scan nodes; NaN unless converged), where the host takes the solubility. Always the
-#     plain profile tag GPUDevice(): one compiled lean tree for every backend and seed, one per set of Fix modes.
-#     jm: the joined melt's memory of the batch, one place per slot (nothing: none); new = false: a later
+# --- Slot k of an imposed-intensive batch (the closed system runs the split solve): its curves as views of the batch
+#     rows, terms with the slot's Fix (one per slot), warm-form solve (a NOT_SOLVED seed starts cold) or, at an imposed
+#     fO2, one inner solve; with the solid's Fe³⁺/ΣFe at the root (Rax: Fe scan nodes; NaN unless converged), where the
+#     host takes the solubility. Always the plain profile tag GPUDevice(): one compiled lean tree for every backend and
+#     seed, one per set of Fix modes. jm: the joined melt's memory of the batch, one place per slot; new = false: a later
 #     consistency pass of the same point (the memory is kept, as between the CPU's passes)
-@inline function _slot_solve(k, pts, pcs, s, seedr, seedi, W, Fv, M, wfl, qfm, emog, LA, LC, nw, Rax, fix = nothing,
-                             jm = nothing, new::Bool = true)
+@inline function _slot_solve(k, pts, pcs, s, seedr, seedi, W, Fv, M, wfl, qfm, emog, LA, LC, nw, Rax, fix, jm,
+                             new::Bool = true)
     p, pc, fe, tm = _slot_terms(k, pts, pcs, s, W, Fv, M, wfl, qfm, emog, LA, LC, nw, fix, jm, new)
     o  = _slot_root(p, pc, s, tm, _fix(tm), (result = seedr[k], inner = seedi[k]))
     r  = o.result
@@ -190,10 +190,7 @@ end
     return p, pc, fe, _point_terms(p, pc, s, fe, wc, _slot_fix(fix, k), _slot_memory(jm, k), new)
 end
 
-@inline _slot_fix(::Nothing, _) = Fix()
 @inline _slot_fix(fix::AbstractVector{<:Fix}, k) = fix[k]
-
-@inline _slot_memory(::Nothing, _) = nothing
 @inline _slot_memory(jm::MeltMemory, k) = MeltMemory(jm, k)
 
 # --- The slot's root (the branch is on the Fix type: compile-time)

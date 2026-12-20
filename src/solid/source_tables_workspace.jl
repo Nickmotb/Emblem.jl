@@ -151,7 +151,7 @@ function solid_record!(ws::Workspace{F}, p::Point, ts::TableSet) where {F}
     wfl  = sb24_loads!(ws.w, p.solid, ws.R)
     scan = FeScan{F}(ws.R, ws.w, f, m, wfl, q, carb ? e : convert(F, NaN))
     um   = wd < 1 ? table_um!(ws.um1, ws.uacc, ts, _um_coords(ws, sp, P, T, db, pb, cs.Rsol), st) : ws.none
-    return SolidRecord{F}(P, T, scan, ws.Rw, ws.deep, db, pb, isempty(um) ? ws.nola : ws.la, um, cs.Rsol, ye,
+    return SolidRecord{F}(P, T, scan, ws.Rw, ws.deep, db, pb, isempty(um) ? ws.nola : ws.la, um, ye,
                           exo ? wd : convert(F, NaN))
 end
 
@@ -222,7 +222,7 @@ function um_refresh!(ws::Workspace, rec::SolidRecord, R, ts::TableSet)
     Ru  = clamp(R, 0.0, 1.0)
     buf = rec.um === ws.um1 ? ws.um2 : ws.um1
     return _with_um(rec, table_um!(buf, ws.uacc, ts, _um_coords(ws, ts.spec, rec.P, rec.T, rec.db, rec.p, Ru),
-                                   _exo_stencil(ts, rec.p, rec.y)), Ru)
+                                   _exo_stencil(ts, rec.p, rec.y)))
 end
 
 # --- _um_coords with the point's cell kept while (P, T, db, basalt fraction) is the same

@@ -17,8 +17,7 @@ ko_row(m, s, h, H, S, a, b, c, d, e, f, g, V0, Kp, KpT, β0, β1, β2, β3, α0,
      d = 1e-5d, e = float(e), f = float(f), g = float(g), V0 = float(V0), Kp = float(Kp), KpT = 1e-4KpT,
      β0 = 1e-7β0, β1 = 1e-10β1, β2 = 1e-15β2, β3 = 1e-17β3, α0 = 1e-5α0, α1 = 1e-9α1, α2 = float(α2), α3 = float(α3))
 
-const KO_NAME = ("phA", "cHu", "phE", "phD", "shB", "hyWad", "hyRin", "br", "fo", "hen", "wd", "rg", "aki", "pv",
-                 "per", "stv", "phH")
+# Rows of KO16: phA, cHu, phE, phD, shB, hyWad, hyRin, br, fo, hen, wd, rg, aki, pv, per, stv, phH
 const KO16 = (
     ko_row(7, 2, 3, -7139.989, 341, 648.79, 6869.1, -27008600, 0, 2347599591, -327, 9301.7, 15.44, 5.7, 0, 9.4816, 2.5538, -3.1507, 4.0619, 6.8482, -1.7420, -0.013093, 0.9623375),
     ko_row(9, 4, 1, -9608.049, 461.6, 782.53, 5471.7, -40286200, 0, 4695199864, -654, 19173.9, 19.785, 4, 0, 7.5706, 1.3905, 12.4692, 0.9887, 5.2104, -1.1913, -0.011055, 1.0429425),
@@ -142,8 +141,7 @@ struct MSHPairs{F<:Real}
     ci::Vector{F}; cj::Vector{F}                    # clamped at 0
     A::Vector{F}; H::Vector{F}; D::Vector{Bool}
 end
-MSHPairs(np::Integer = 136) = MSHPairs{Float64}(np)  # 17 phases: 136 pairs
-function MSHPairs{F}(np::Integer = 136) where {F<:Real}
+function MSHPairs{F}(np::Integer = 136) where {F<:Real}  # 17 phases: 136 pairs
     z() = zeros(F, np)
     return MSHPairs{F}(Ref(0), zeros(Int, np), zeros(Int, np), z(), z(), z(), z(), z(), z(), falses(np))
 end

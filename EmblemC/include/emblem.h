@@ -14,7 +14,7 @@ extern "C" {
 #define EMBLEM_NEXTRA            29
 #define EMBLEM_NTIMING           9
 #define EMBLEM_NDEVICE           8
-#define EMBLEM_NSET              3
+#define EMBLEM_NSET              2
 #define EMBLEM_NCIN              5
 #define EMBLEM_NCOUT             2
 #define EMBLEM_NIWIN             3
@@ -57,7 +57,7 @@ extern "C" {
 /* IN rows */
 #define EMBLEM_IN_P              0  /* pressure [GPa] */
 #define EMBLEM_IN_T              1  /* temperature [K] */
-#define EMBLEM_IN_phi            2  /* melt mass fraction [-] */
+#define EMBLEM_IN_phi            2  /* melt mass fraction [-]: silicate melt / rock, dissolved volatiles not counted */
 #define EMBLEM_IN_Oex            3  /* excess oxygen [-], signed */
 #define EMBLEM_IN_C              4  /* carbon [-] */
 #define EMBLEM_IN_H              5  /* hydrogen as H2O [-] */
@@ -136,8 +136,7 @@ extern "C" {
 
 /* SET rows */
 #define EMBLEM_SET_fluid_Pmax     0
-#define EMBLEM_SET_XCO2_max       1
-#define EMBLEM_SET_XH2_max        2
+#define EMBLEM_SET_XH2_max        1
 
 /* CIN rows */
 #define EMBLEM_CIN_P              0  /* pressure [GPa] */

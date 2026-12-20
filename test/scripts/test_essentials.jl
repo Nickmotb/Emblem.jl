@@ -49,7 +49,7 @@ Osum(r) = r.O_solid + r.O_melt + r.O_meltCO2 + r.O_carbonate + r.O_fluid + r.O_m
         st = [PointState{Float64}(s) for _ in pts]
         solve_points(pts, src, s; state = st); prev = copy(st)
         out2 = solve_points!(similar(out), moved, src, s; state = st, ntasks = 4)
-        @test all(same(a, solve_point(q, src, s, CPUDevice(), prev[i]).result) for (i, (a, q)) in enumerate(zip(out2, moved)))
+        @test all(same(a, solve_point(q, src, s, prev[i]).result) for (i, (a, q)) in enumerate(zip(out2, moved)))
         ws = workspace(src)
         cold(p) = _solve_point(ws, p, src, s, CPUDevice()).result
         seed(p, q) = PointState(_solve_point(ws, p, src, s, CPUDevice(), q))

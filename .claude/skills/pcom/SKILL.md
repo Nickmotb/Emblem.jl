@@ -43,26 +43,59 @@ Report these in chat, outside the message, and let the user decide:
 
 ## 3. Write the message
 
-Follow the repository's own history before any general convention. In EMBLEM the user writes plain sentences led by a
-dash, one per change, about what the code now does and why it matters for the model; no type prefixes, no file lists,
-no issue numbers. Keep to that:
+The message has a fixed layout. Sections are separated by one blank line; drop any section with nothing in it.
 
-- One dash-led sentence or short paragraph per change, the most important first. A reader who knows EMBLEM but did not
-  see the work should understand what changed and why.
-- Name files or functions only where the reader needs them to find the change.
-- Numbers (accuracy, speed, test counts) only if they come from the diff, the notes or a run in this conversation. Never
-  estimate one.
-- Known limits and things left undone belong in the message if a later reader would otherwise assume they were handled.
+```
+<Subject: one line, at most 72 characters, no dash, no final period>
+
+<Area>:
+- <change>: <effect or reason>
+- ...
+
+<Area>:
+- ...
+
+Callers:
+- <what a caller of the API, the C/F90 library or the table sets must change>
+```
+
+- **Subject:** the commit's main point, as git log and GitHub show it in one line (e.g. `Dead-code cleanup, round 1;
+  melt dV fixed to Zhang 2024`).
+- **Areas:** EMBLEM's own parts, most important first: Solver, Laws, Tables, GPU, C/F90 library, API, Tests, DevLog and
+  reports. One area per subject of the change, not per file. A small commit on one subject (up to about four items) skips
+  the areas: subject, blank line, then the dashes.
+- **Callers:** only when something outside EMBLEM must follow: an exported function's signature, a `Settings` field, the
+  C/F90 layout (`EMBLEM_SET_*`, `EMBLEM_NSET`), a table format. In EMBLEM, name the section of
+  `DevLog/StagYY_adjustments.md` that holds the StagYY side.
+- **Changes only:** no test results, checks or open items in the message. Those go in the chat report (step 4).
+
+Each item is one short line, dense in information:
+
+- One change per dash, ideally one line (about 100 characters), two at most. Lead with the thing changed (function,
+  setting, law, file), then a colon and the effect or the reason.
+- Every line states a change: removed, added, fixed, or old → new. A new signature or a state alone (`X: Y`, with
+  nothing to compare it to) tells the reader nothing.
+- Cut what carries no information: "this commit", "now", "in order to", "significantly", repeated subjects. Keep the
+  words a reader needs to understand the line without the diff.
+- Symbols and units where they shorten: →, =, ≤, ×, µs/pt, GPa.
+- Names go into the message without backticks: solve_point(p, src, s, prev), Settings.melt_dV.
+- Numbers only where they describe what a change does (speed, accuracy), and only if they come from the diff, the notes
+  or a run in this conversation. Never estimate one.
+- Examples of the density wanted:
+  - `- Settings.melt_dV, MeltVolumeModel removed: iron term uses Zhang 2024 fit 1 only (was the default)`
+  - `- Seeded call: solve_point(p, src, s, dev, prev) → solve_point(p, src, s, prev)`
+  - `- DEVICE_STAGE switch removed: Float64 backends always prepare on the device`
 - No line may begin with `#`: git and VS Code drop such lines.
 - No attribution or co-author line unless the user asks for one.
 
-If the user's notes ask for a detailed message, add a second part after the summary: what changed by file, and the
-checks with their results.
+If the user's notes ask for a detailed message, add a `Files:` section after the areas: one line per file or folder with
+what changed in it.
 
 ## 4. Show it in chat
 
 Give the message in a fenced block, then, briefly: what it covers (how many files, staged and unstaged together), what
-step 2 found, and anything you left out and why. If something in the diff looks wrong, say so here; that matters more
+step 2 found, the checks run on these changes and anything left open (both kept out of the message), and anything you
+left out and why. If something in the diff looks wrong, say so here; that matters more
 than the wording of the message.
 
 ## 5. Load it into the Source Control box

@@ -9,7 +9,7 @@ module EmblemKernelAbstractionsExt
 
 using Emblem
 using Emblem: GPUBatch, TableSource, Settings, GPUDevice, CPUDevice, MeltMemory, JointRun, CurveNumbers, workspace,
-              device_tables, device_stage, DEVICE_STAGE, _precision, _to, _pfloat, _fix_type, _staged, _threaded!,
+              device_tables, device_stage, _precision, _to, _pfloat, _fix_type, _staged, _threaded!,
               _stage_slot!, _write_slot!, _bulk_point!, _cpu_redo, _slot_solve, _slot_first, _slot_run, _slot_result,
               _slot_in_try!, _slot_prepare!, _slot_again!, _slot_capacity, _write_slot_dev!,
               GROUP_NONE, GROUP_PLAIN, GROUP_FLUID, GROUP_READY, SLOT_OFF, SLOT_CPU
@@ -123,7 +123,7 @@ function _driver!(backend, id, out, state, pts, src, s, sT::Settings{T}, B, nb, 
     sp    = src.ts.spec
     F     = _pfloat(eltype(pts))
     FX    = _fix_type(T, fix)                       # the slots' Fix type (modes: compile-time; here, not through the spawn)
-    dv    = DEVICE_STAGE[] && KA.supports_float64(backend) && device_stage(src.ts)   # the curves built on the device
+    dv    = KA.supports_float64(backend) && device_stage(src.ts)   # the curves built on the device
     key   = (T, F, typeof(sT), FX, B, sp.R, length(sp.cs.la), length(sp.Rw), dv)
     set() = _bufset(backend, T, F, sT, sp, B, FX, dv)
     pool  = _take(backend, id, key, () -> (set(), set(), (Rax = _device(backend, T.(sp.R)),)))

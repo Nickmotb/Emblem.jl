@@ -206,13 +206,13 @@ core(r) = (getfield(r, i) for i in 3:2+length(EmblemC.CORE_NAMES))
 
     @testset "Settings: before init, NaN = default, solves follow them" begin
         v(a...) = collect(Float64, a)
-        @test emblem_settings(pointer(v(-1.0, NaN, NaN))) == EmblemC.ERR_ARGUMENT     # Pmax > 0
-        @test emblem_settings(pointer(v(NaN, 1.0, NaN))) == EmblemC.ERR_ARGUMENT      # X ceilings in (0, 1)
-        @test emblem_settings(pointer(v(10.0, NaN, 0.2))) == OK
+        @test emblem_settings(pointer(v(-1.0, NaN))) == EmblemC.ERR_ARGUMENT     # Pmax > 0
+        @test emblem_settings(pointer(v(NaN, 1.0))) == EmblemC.ERR_ARGUMENT      # XH2 ceiling in (0, 1)
+        @test emblem_settings(pointer(v(10.0, 0.2))) == OK
         @test emblem_init(Base.unsafe_convert(Cstring, GEN), Base.unsafe_convert(Cstring, "coarse"), Cint(1), Cint(64)) == OK
         s = EmblemC.CTX[].settings
-        @test s.fluid_Pmax == 10.0 && s.XCO2_max == SETTINGS.XCO2_max && s.XH2_max == 0.2 && s.extras == SETTINGS.extras
-        @test emblem_settings(pointer(v(NaN, NaN, NaN))) == EmblemC.ERR_ARGUMENT      # after init: refused
+        @test s.fluid_Pmax == 10.0 && s.XH2_max == 0.2 && s.extras == SETTINGS.extras
+        @test emblem_settings(pointer(v(NaN, NaN))) == EmblemC.ERR_ARGUMENT      # after init: refused
         m = 60; xm = x[:, 1:m]; sm = zeros(NSTATE, m); om = zeros(NOUT, m); stm = zeros(Cint, m)
         emblem_reset_state(Cint(m), pointer(sm))
         @test emblem_solve_cells(Cint(m), pointer(xm), pointer(sm), Cint(1), pointer(om), pointer(stm)) == OK
@@ -225,7 +225,7 @@ core(r) = (getfield(r, i) for i in 3:2+length(EmblemC.CORE_NAMES))
         @test bad == Int[]
         @test nd > 0                                                  # cells above 10 GPa see the lower fluid_Pmax
         @test emblem_finalize() == OK
-        @test emblem_settings(pointer(v(NaN, NaN, NaN))) == OK && EmblemC.NEXT[] == SETTINGS
+        @test emblem_settings(pointer(v(NaN, NaN))) == OK && EmblemC.NEXT[] == SETTINGS
     end
 
     @testset "Exotic slices by name: setup, strides, solves and capacities = Julia" begin
@@ -334,7 +334,7 @@ core(r) = (getfield(r, i) for i in 3:2+length(EmblemC.CORE_NAMES))
         @test EmblemC.emblem_exotic_setup(Cint(2), pointer(b)) == OK
         @test emblem_init(Base.unsafe_convert(Cstring, dir), Base.unsafe_convert(Cstring, "coarse"), Cint(1), Cint(64)) == OK
         @test length(EmblemC.CTX[].src.ts.nodes) == 2 + 6
-        gsrc = TableSource("coarse"; dir); vsrc = TableSource("coarse"; dir, edges = false)
+        gsrc = TableSource("coarse"; dir, exotic = :all); vsrc = TableSource("coarse"; dir, exotic = :all, edges = false)
         emblem_reset_state(Cint(m), pointer(se))
         @test emblem_solve_cells(Cint(m), pointer(xe), pointer(se), Cint(1), pointer(oe), pointer(ste)) == OK
         same = 0; diff = 0

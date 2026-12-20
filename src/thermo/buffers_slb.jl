@@ -211,7 +211,3 @@ function delta_IW(P, T, logfO2)
     IW = logfO2_IW(P * GPA_TO_BAR, T)
     return (IW = IW, dIW = logfO2 - IW)
 end
-
-# --- The pair reported: FMQ from MAGEMin's own QFM (fO2 − dQFM off the solid scan)
-#     SLB Gibbs where it is NaN (the two agree to < 0.01 log units)
-reference_buffers(Pbar, T, qfm = NaN) = (FMQ = isfinite(qfm) ? qfm : logfO2_FMQ(Pbar, T), IW = logfO2_IW(Pbar, T))

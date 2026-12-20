@@ -143,9 +143,9 @@ _solve_type(::Point{F}, ::Fix{G}) where {F,G} = _rec_type(promote_type(F, G))
 _solve_type(p::Point, fix::Fix, prev) = promote_type(_solve_type(p, fix), typeof(prev.R))
 
 """
-    solve_point(p::Point, src::RecordSource, s = Settings(), dev = CPUDevice(); fix = Fix())
+    solve_point(p::Point, src::RecordSource, s = Settings(); fix = Fix())
 
-Solid curves from `src`, then `solve_fO2`. With `R_consistent`, the water curve is rebuilt at the solid's
+One point on the CPU (many points, on CPU threads or a GPU: `solve_points!`). Solid curves from `src`, then `solve_fO2`. With `R_consistent`, the water curve is rebuilt at the solid's
 Fe³⁺/ΣFe at the root and the point re-solved until it settles. Returns the `solve_fO2` output plus `curves`,
 `record`, the final `R`, `out_of_grid` and the inputs `point`, `settings` and `fix` (so `report(sol)` and
 `outputs(sol)` need nothing else).
@@ -153,42 +153,39 @@ Fe³⁺/ΣFe at the root and the point re-solved until it settles. Returns the `
 `fix` imposes intensive variables (`Fix`: fO2, a_C, fH2, fluid amount); each opens its budget, which becomes an
 output. Where O is opened (fO2 imposed, or fO2 from fluid saturation) `point` carries the implied `Oex`.
 """
-function solve_point(p::Point, src::RecordSource, s::Settings = Settings(), dev::Device = CPUDevice(); fix::Fix = Fix())
-    check_extras(s, dev)
-    return _solve_point(workspace(src), p, src, s, dev; fix)
+function solve_point(p::Point, src::RecordSource, s::Settings = Settings(); fix::Fix = Fix())
+    check_extras(s, CPUDevice())
+    return _solve_point(workspace(src), p, src, s, CPUDevice(); fix)
 end
 
 """
-    solve_point(p::Point, src::RecordSource, s, dev, prev; fix = Fix())
+    solve_point(p::Point, src::RecordSource, s, prev; fix = Fix())
 
-As `solve_point(p, src, s, dev)`, seeded with `prev`, the `solve_point` result of the same cell at the previous
+As `solve_point(p, src, s)`, seeded with `prev`, the `solve_point` result of the same cell at the previous
 step: the water curve is built at its Fe³⁺/ΣFe and the solve starts at its root and inner state. A `prev`
 that did not converge is ignored (cold solve).
 """
-function solve_point(p::Point, src::RecordSource, s::Settings, dev::Device, prev; fix::Fix = Fix())
-    check_extras(s, dev)
-    return _solve_point(workspace(src), p, src, s, dev, prev; fix)
+function solve_point(p::Point, src::RecordSource, s::Settings, prev; fix::Fix = Fix())
+    check_extras(s, CPUDevice())
+    return _solve_point(workspace(src), p, src, s, CPUDevice(), prev; fix)
 end
 
 """
-    solve_at_fO2(p::Point, src::RecordSource, s::Settings, logfO2[, dev = CPUDevice()]; fix = Fix())
+    solve_at_fO2(p::Point, src::RecordSource, s::Settings, logfO2; fix = Fix())
 
 State of the point `p` at an imposed log10 fO2 (buffered or sensor-measured experiments, buffered rocks): solid
 curves from `src`, the water curve at the solid's Fe³⁺/ΣFe at that fO2, the inner C–H–fluid closure there and the
-O / C / H partition. No outer root: `p.Oex` is not used. Same as `solve_point(p, src, s, dev; fix = Fix(fO2 =
+O / C / H partition. No outer root: `p.Oex` is not used. Same as `solve_point(p, src, s; fix = Fix(fO2 =
 logfO2, ...))`; `fix` adds other imposed variables (not fO2).
 
 Returns the `solve_point` output (`result.iters = 0`; status `CONVERGED` when C and H close at `logfO2`) plus `Oex`,
 the excess oxygen this fO2 implies: the budget at which `solve_point` finds this state. `point` carries that `Oex`,
 so `outputs(sol)` and `report(sol)` give the O shares of it.
 """
-function solve_at_fO2(p::Point, src::RecordSource, s::Settings, logfO2::Real, dev::Device = CPUDevice(); fix::Fix = Fix())
-    check_extras(s, dev)
-    return _solve_at_fO2(workspace(src), p, src, s, _with_fO2(fix, logfO2), dev)
+function solve_at_fO2(p::Point, src::RecordSource, s::Settings, logfO2::Real; fix::Fix = Fix())
+    check_extras(s, CPUDevice())
+    return _solve_at_fO2(workspace(src), p, src, s, _with_fO2(fix, logfO2), CPUDevice())
 end
-
-_solve_at_fO2(ws, p::Point, src::RecordSource, s::Settings, logfO2::Real, dev::Device) =
-    _solve_at_fO2(ws, p, src, s, _with_fO2(Fix(), logfO2), dev)
 
 _solve_at_fO2(ws, p::Point, src::RecordSource, s::Settings, fix::Fix, dev::Device) =
     _fO2_point(ws, p, src, s, fix, dev, settings(src).Rsol, nothing)
@@ -400,10 +397,6 @@ function nam_slot(name::Union{Symbol,AbstractString})
     return 0
 end
 
-# --- Slots whose weight is not a mass fraction: the pyroxene Al terms (mass × Al saturation for opxAl, mass × IV-Al p.f.u.
-#     for cpxAl, as the records build them)
-const NAM_AL_SLOTS = (NAM_SLOT.opxAl, NAM_SLOT.cpxAl)
-
 @inline nam_mask(W) = reduce(|, ntuple(k -> W[k] != 0 ? nam_bit(k) : zero(UInt32), Val(N_NAM)))
 
 # --- Weights a NAMModes takes: finite, ≥ 0, mass fractions summing to ≤ 1 (the rest: dry phases)
@@ -416,8 +409,9 @@ const NAM_AL_SLOTS = (NAM_SLOT.opxAl, NAM_SLOT.cpxAl)
 
 Nominally anhydrous minerals of a rock of fixed mineralogy: mass fractions [g g⁻¹] per law slot of `NAM_SLOTS`, by name
 (`nam_slot`: e.g. `NAMModes(pl = 0.9, opx = 0.05, di = 0.05)`, repeated slots add up) or as the full slot vector. The
-fractions sum to ≤ 1; the rest counts as dry phases. The Al-term slots (`opxAl`, `cpxAl`) are not mass fractions (see
-`NAM_AL_SLOTS`) and stay 0 unless given: plain `opx`/`di` take the Al-free laws. For `water_capacity(P, T, m)`.
+fractions sum to ≤ 1; the rest counts as dry phases. The Al-term slots are not mass fractions (`opxAl`: mass × Al
+saturation, `cpxAl`: mass × IV-Al p.f.u., as the records build them) and stay 0 unless given: plain `opx`/`di` take the
+Al-free laws. For `water_capacity(P, T, m)`.
 """
 struct NAMModes
     W::SVector{N_NAM,Float64}

@@ -216,7 +216,7 @@ function Emblem._solid_record(p::Point, cs::CurveSettings)
     es  = _carb_emog(out[findfirst(==(cs.Rsol), Rs)], :sb24, p.P, p.T)
     eu  = uo === nothing ? NaN : _carb_emog(uo[1], db, p.P, p.T)
     scan = FeScan(scan.R, scan.w, scan.f, scan.metal, scan.w_floor, scan.qfm, _blend_emog(eu, es, wd))
-    return SolidRecord(p.P, p.T, scan, copy(scan.R), deep, db, pb, isempty(um) ? Float64[] : copy(cs.la), um, cs.Rsol)
+    return SolidRecord(p.P, p.T, scan, copy(scan.R), deep, db, pb, isempty(um) ? Float64[] : copy(cs.la), um)
 end
 
 

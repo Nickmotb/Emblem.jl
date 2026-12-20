@@ -49,8 +49,8 @@ end
         for x in xs
             sd = solve_point(mk(x), src, sA)
             v  = dirs(x)[end]
-            @test check(z -> out(solve_point(mk(mv(z)), src, sA, CPUDevice(), sd)),
-                        z -> out(solve_point(mk(mv(z)), src, sF, CPUDevice(), sd)), x, v) == 0
+            @test check(z -> out(solve_point(mk(mv(z)), src, sA, sd)),
+                        z -> out(solve_point(mk(mv(z)), src, sF, sd)), x, v) == 0
             xf, vf = vcat(x, -7.0), vcat(v, 0.3)                           # + the imposed log10 fO2
             @test check(z -> out(solve_at_fO2(mk(z[1:8]), src, sA, z[9])), z -> out(solve_at_fO2(mk(z[1:8]), src, sF, z[9])),
                         xf, vf) == 0

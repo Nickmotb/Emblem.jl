@@ -62,7 +62,6 @@ function water_pt(P, T, m::UInt32 = NAM_ALL)
     μ0 = convert(F, dh ? mu_h2o(P, T) + R_GAS * T * ln_ah2o(P, T, AH2O_MAP) : NaN)
     return WaterPT{F}(P, T, L, Lslot, G, μ0)
 end
-const WaterPTF = WaterPT{Float64}                  # Float64 type (workspace cache, GPU host stage)
 
 # --- Placeholder (all NaN; no law evaluated): an empty workspace cache
 function _wp_blank(::Type{F}) where {F}
@@ -218,13 +217,9 @@ function deep_record(Rs, deep, R)
 end
 
 # --- Solid water capacity at a_H2O = 1 [wt%], the assemblage at Fe³⁺/ΣFe R: the top node of water_curve
-#     (um: the buffered record at a = 1 and R, unused above the hand-over); or from the record's parts (P, database,
-#     sb24 records deep on nodes Rs)
+#     (um: the buffered record at a = 1 and R, unused above the hand-over)
 top_capacity(rec::SolidRecord, um::NAMRecord, R, cs::CurveSettings, wp::WaterPT = water_pt(rec.P, rec.T)) =
     top_capacity(rec.P, deep_weight(rec, cs), rec.deepR, rec.deep, um, R, cs, wp)
-
-top_capacity(P, db::Symbol, Rs, deep, um::NAMRecord, R, cs::CurveSettings, wp::WaterPT) =
-    top_capacity(P, deep_weight(db, P, cs), Rs, deep, um, R, cs, wp)
 
 # --- Same with the hand-over weight wd given (an exotic mixture's)
 function top_capacity(P, wd::Real, Rs, deep, um::NAMRecord, R, cs::CurveSettings, wp::WaterPT)
@@ -330,7 +325,6 @@ struct WaterBuffers{F<:Real}
     ept::Vector{F}                  # envelope breakpoints (μ)
     eact::Vector{Int}               # line active from each
 end
-WaterBuffers(n::Integer) = WaterBuffers{Float64}(n)
 function WaterBuffers{F}(n::Integer) where {F<:Real}  # n activity nodes
     m = n + 2(n - 1)               # at most 2 ramp nodes per interval
     z = zero(F)

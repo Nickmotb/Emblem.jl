@@ -16,8 +16,8 @@
 #      A4 imposed fO2 and fH2                       C. Bulk, all CPU threads
 #      A5 imposed carbon activity                      C1 closed system, cold
 #      A6 graphite + fH2 + fluid, fO2 from S = 1       C2 closed system, seeded
-#      A7 lean (GPU) profile on the CPU                C3 imposed fO2 -> implied budgets
-#      A8 live MAGEMin records                      D. Bulk, GPU (CUDA)
+#      A7 live MAGEMin records                         C3 imposed fO2 -> implied budgets
+#                                                   D. Bulk, GPU (CUDA)
 #                                                      D1 cold, Float32   D2 seeded, Float32   D3 cold, Float64
 
 
@@ -51,7 +51,7 @@ p    = Point(P = 5.0, T = 1600.0, phi = 0.05, Oex = 1e-4, C = 1e-4, H = 5e-2,
              solid = Composition(HARZBURGITE), melt = Composition(BASALT))
 prev = solve_point(p, src, s)                                 # the cell's solution at the previous step
 q    = Point(P = 1.002p.P, T = p.T + 2, phi = p.phi, Oex = p.Oex, C = p.C, H = p.H, solid = p.solid, melt = p.melt)
-b = @benchmark solve_point($q, $src, $s, CPUDevice(), $prev)
+b = @benchmark solve_point($q, $src, $s, $prev)
 display(b)
 println("A2 closed, seeded: median $(round(median(b).time / 1e3; digits = 1)) µs, mean $(round(mean(b).time / 1e3; digits = 1)) µs, ",
         "$(round(Int, 1e9 / median(b).time)) calls/s")
@@ -134,24 +134,7 @@ println("A6 fO2 from S = 1: median $(round(median(b).time / 1e3; digits = 1)) µ
 
 
 # ╔════════════════════════════════════════════════════════════════════════════════════════════════════════════╗
-# ║  A7. ONE POINT, lean (GPU-kernel) solver profile run on the CPU: hard points come back DEFERRED             ║
-# ╚════════════════════════════════════════════════════════════════════════════════════════════════════════════╝
-# Measured: median 92.2 µs, mean 96.9 µs -> 10 800 calls/s on one thread
-using Emblem, BenchmarkTools, Statistics
-using Emblem: HARZBURGITE, BASALT
-@isdefined(src) || (src = TableSource(:default))
-s = Settings()
-p = Point(P = 5.0, T = 1600.0, phi = 0.05, Oex = 1e-4, C = 1e-4, H = 5e-2,
-          solid = Composition(HARZBURGITE), melt = Composition(BASALT))
-b = @benchmark solve_point($p, $src, $s, GPUDevice())         # profile tag only: no backend needed
-display(b)
-println("A7 lean profile: median $(round(median(b).time / 1e3; digits = 1)) µs, mean $(round(mean(b).time / 1e3; digits = 1)) µs, ",
-        "$(round(Int, 1e9 / median(b).time)) calls/s")
-
-
-
-# ╔════════════════════════════════════════════════════════════════════════════════════════════════════════════╗
-# ║  A8. ONE POINT, live MAGEMin records (any bulk, any CurveSettings; MAGEMin_C loaded on first use)           ║
+# ║  A7. ONE POINT, live MAGEMin records (any bulk, any CurveSettings; MAGEMin_C loaded on first use)           ║
 # ╚════════════════════════════════════════════════════════════════════════════════════════════════════════════╝
 # Measured: median 78.7 ms, mean 77.7 ms -> 12.7 calls/s (MAGEMin on all threads)
 using Emblem, BenchmarkTools, Statistics
@@ -162,7 +145,7 @@ p    = Point(P = 5.0, T = 1600.0, phi = 0.05, Oex = 1e-4, C = 1e-4, H = 5e-2,
              solid = Composition(HARZBURGITE), melt = Composition(BASALT))
 b = @benchmark solve_point($p, $live, $s) samples = 20 seconds = 60
 display(b)
-println("A8 live MAGEMin: median $(round(median(b).time / 1e6; digits = 1)) ms, mean $(round(mean(b).time / 1e6; digits = 1)) ms, ",
+println("A7 live MAGEMin: median $(round(median(b).time / 1e6; digits = 1)) ms, mean $(round(mean(b).time / 1e6; digits = 1)) ms, ",
         "$(round(1e9 / median(b).time; digits = 1)) calls/s")
 
 

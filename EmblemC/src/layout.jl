@@ -37,7 +37,6 @@ const OUTPUT_NAMES = (CORE_NAMES..., EXTRA_NAMES..., :Oex)
 
 # --- Settings the caller may set (emblem_settings, before emblem_init); NaN keeps EMBLEM's default
 const SETTING_NAMES = (:fluid_Pmax,   # GPa; above it the fluid is ideal pure water
-                       :XCO2_max,     # melt CO2 mole-fraction ceiling, (0, 1)
                        :XH2_max)      # melt H2 mole-fraction ceiling, (0, 1)
 
 # --- Capacity-only call (emblem_capacity_cells), per item, no solve: the solid's water capacity at a_H2O = 1 at Fe³⁺/ΣFe

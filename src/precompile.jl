@@ -1,5 +1,4 @@
-# Precompile workload: the calls a session makes first (table-mode point, cold and seeded, both profiles, bulk,
-# report), on a tiny in-memory table set (no files, no MAGEMin). Compiled into the package image, so the first
+# Precompile workload: the calls a session makes first (table-mode point, cold and seeded, bulk, report), on a tiny in-memory table set (no files, no MAGEMin). Compiled into the package image, so the first
 # solve_point after `using Emblem` no longer pays the compilation of the solver.
 # ======================================================================================================
 # ======================================================================================================
@@ -26,8 +25,7 @@ using PrecompileTools: @setup_workload, @compile_workload
         s = Settings()
         for p in pts
             o = solve_point(p, src, s)
-            solve_point(p, src, s, CPUDevice(), o)
-            solve_point(p, src, s, GPUDevice())
+            solve_point(p, src, s, o)
             solve_at_fO2(p, src, s, o.result.logfO2 - 1)
             p.P <= s.fluid_Pmax && solve_point(p, src, s; fix = Fix(aC = :saturated, fH2 = 100.0))
             outputs(p, o, s)

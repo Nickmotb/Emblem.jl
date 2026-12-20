@@ -12,7 +12,7 @@ module emblem_api
   integer(c_int), parameter :: EMB_NEXTRA            = 29
   integer(c_int), parameter :: EMB_NTIMING           = 9
   integer(c_int), parameter :: EMB_NDEVICE           = 8
-  integer(c_int), parameter :: EMB_NSET              = 3
+  integer(c_int), parameter :: EMB_NSET              = 2
   integer(c_int), parameter :: EMB_NCIN              = 5
   integer(c_int), parameter :: EMB_NCOUT             = 2
   integer(c_int), parameter :: EMB_NIWIN             = 3
@@ -128,8 +128,7 @@ module emblem_api
   integer(c_int), parameter :: EMB_DEVICE_precision  = 8
   ! SET rows
   integer(c_int), parameter :: EMB_SET_fluid_Pmax    = 1
-  integer(c_int), parameter :: EMB_SET_XCO2_max      = 2
-  integer(c_int), parameter :: EMB_SET_XH2_max       = 3
+  integer(c_int), parameter :: EMB_SET_XH2_max       = 2
   ! CIN rows
   integer(c_int), parameter :: EMB_CIN_P             = 1
   integer(c_int), parameter :: EMB_CIN_T             = 2

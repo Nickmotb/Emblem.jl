@@ -295,14 +295,6 @@ As `solve_fO2(p, pc, s, tm, dev)`, restarted from `from`, a converged solve of t
 solve_fO2(p::Point, pc::PointConstants, s::Settings, tm, dev::Device, from) =
     _solve_fO2(p, pc, s, tm, true, true, dev, from)
 
-"""
-    resolve_deferred(o, p::Point, pc::PointConstants, s::Settings, tm)
-
-`o` (from `solve_fO2`), or the full CPU solve of the point if `o` was `DEFERRED` by the GPU profile.
-"""
-resolve_deferred(o, p::Point, pc::PointConstants, s::Settings, tm) =
-    o.result.status == DEFERRED ? solve_fO2(p, pc, s, tm, CPUDevice()) : o
-
 function _solve_fO2(p::Point, pc::PointConstants, s::Settings, tm, newton::Bool, warm::Bool, dev::Device = CPUDevice(),
                     from = nothing)
     opened_budget(_fix(tm)) === :O && return _solve_saturation(p, pc, s, tm, newton, warm, dev, from)

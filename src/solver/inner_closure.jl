@@ -74,7 +74,6 @@ end
 # --- Modes of a trial (compile-time), as for a Fix
 @inline fix_modes(::InnerTrial{F,M}) where {F,M} = M
 @inline aC_fixed(tr::InnerTrial)      = fix_modes(tr)[2] !== :free
-@inline aC_saturated(tr::InnerTrial)  = fix_modes(tr)[2] === :sat
 @inline fH2_fixed(tr::InnerTrial)     = fix_modes(tr)[3]
 @inline n_fixed(tr::InnerTrial)       = fix_modes(tr)[4] === :fixed    # S = 1 moves to the opened budget's row
 @inline fluid_off(tr::InnerTrial)     = fix_modes(tr)[4] === :none

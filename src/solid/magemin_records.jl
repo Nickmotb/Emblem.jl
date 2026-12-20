@@ -155,17 +155,16 @@ struct SolidRecord{F<:Real}
     p::F                            # basalt fraction of the solid [-]
     la::Vector{Float64}             # ln a_H2O of the buffered runs (empty if not needed)
     um::Vector{NAMRecord{F}}        # one per activity node (aligned with la)
-    um_R::F                         # Fe³⁺/ΣFe of the buffered runs [-]
     # Exotic slices (table sets with slices): the solid's fractions in them, and the hand-over weight of the mixture
     y::NTuple{MAX_EXOTIC,F}         # fraction of the solid in each slice of the set (set order; 0: none) [-]
     wd::F                           # sb24 weight of the mixture at P (NaN: from db alone, as without slices) [-]
 end
-SolidRecord(P, T, scan::FeScan{F}, deepR, deep, db, p, la, um, um_R, y = NOEXO, wd = NaN) where {F} =
-    SolidRecord{F}(P, T, scan, deepR, deep, db, p, la, um, um_R, y, wd)
+SolidRecord(P, T, scan::FeScan{F}, deepR, deep, db, p, la, um, y = NOEXO, wd = NaN) where {F} =
+    SolidRecord{F}(P, T, scan, deepR, deep, db, p, la, um, y, wd)
 
-# --- A record with other buffered records (Fe³⁺/ΣFe R), its position kept
-_with_um(rec::SolidRecord{F}, um, R) where {F} =
-    SolidRecord{F}(rec.P, rec.T, rec.scan, rec.deepR, rec.deep, rec.db, rec.p, rec.la, um, R, rec.y, rec.wd)
+# --- A record with other buffered records, its position kept
+_with_um(rec::SolidRecord{F}, um) where {F} =
+    SolidRecord{F}(rec.P, rec.T, rec.scan, rec.deepR, rec.deep, rec.db, rec.p, rec.la, um, rec.y, rec.wd)
 
 # --- Whether the record holds exotic material
 @inline has_exotic(rec::SolidRecord) = !isnan(rec.wd)

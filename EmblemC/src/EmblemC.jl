@@ -333,9 +333,9 @@ Base.@ccallable function emblem_settings(values::Ptr{Float64})::Cint
     (values == C_NULL || _ready()) && return ERR_ARGUMENT
     try
         v = ntuple(j -> unsafe_load(values, j), Val(NSET))
-        Pmax, XC, XH = ntuple(j -> isnan(v[j]) ? Float64(getfield(SETTINGS, SETTING_NAMES[j])) : v[j], Val(NSET))
-        (isfinite(Pmax) && Pmax > 0 && 0 < XC < 1 && 0 < XH < 1) || return ERR_ARGUMENT
-        NEXT[] = Settings(; extras = SETTINGS.extras, fluid_Pmax = Pmax, XCO2_max = XC, XH2_max = XH)
+        Pmax, XH = ntuple(j -> isnan(v[j]) ? Float64(getfield(SETTINGS, SETTING_NAMES[j])) : v[j], Val(NSET))
+        (isfinite(Pmax) && Pmax > 0 && 0 < XH < 1) || return ERR_ARGUMENT
+        NEXT[] = Settings(; extras = SETTINGS.extras, fluid_Pmax = Pmax, XH2_max = XH)
         return OK
     catch
         return ERR_INTERNAL

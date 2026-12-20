@@ -133,9 +133,6 @@ function CurveNumbers(ts::TableSet)
                         H, B, ts.span_tol, !isempty(ts.emog), ExoNumbers(ts))
 end
 
-# --- Switch (tests and timings): false keeps the curve stage on the host
-const DEVICE_STAGE = Ref(true)
-
 # --- Whether the curve stage of a set can run on a device: the curve's nodes those of the records, its one-node sets
 #     (exotic and edge slices) within the fixed counts and on the set's axes
 device_stage(ts::TableSet) =
@@ -332,7 +329,7 @@ end
     out = !(cn.sectors[1][1] <= P <= cn.sectors[3][2] && sec[3] <= T <= sec[4])
     wd < 1 && (out |= !(cn.um[1] <= P <= cn.um[2] && cn.um[3] <= T <= cn.um[4]))
     bad = off || (wd < 1 && x0 == 0)
-    return (P = P, T = T, Tp = Tp, low = low, s = s, wd = wd, iP = iP, tP = tP, iT = iT, tT = tT, iX = iX, tX = tX,
+    return (P = P, T = T, Tp = Tp, s = s, wd = wd, iP = iP, tP = tP, iT = iT, tT = tT, iX = iX, tX = tX,
             uP = uP, vP = vP, uT = uT, vT = vT, uX = uX, vX = vX, out = out | low, bad = bad, st = st)
 end
 

@@ -43,7 +43,7 @@ struct JoinedMeltTerm{F<:Real,M}
     mol::Bool                   # CO2 and CO as molecules too
     κs::F                       # the matrix's merging: κL = Lc(κK2) (2: none, the melt mixes with water at every κ)
     lab::F                      # lowest ln a at which two liquids coexist, over κ (Inf: none)
-    mem::M                      # its memory within the point (MeltMemory; nothing: none, every call cold and no budget)
+    mem::M                      # its memory within the point (MeltMemory)
 end
 
 
@@ -86,14 +86,12 @@ Adapt.@adapt_structure MeltMemory
 @inline _jm_put(m::MeltMemory, v) = convert(_jm_type(m), primal(v))
 
 # --- A new point: no warm state, no calls (the series stays: it belongs to its L and K2)
-@inline jm_reset!(::Nothing) = nothing
 @inline function jm_reset!(m::MeltMemory)
     m.calls[m.k] = 0; m.nc[m.k] = NaN; m.warm[m.k] = _jm_cold(_jm_type(m))
     return nothing
 end
 
 # --- One more call: is the point's budget spent?
-@inline jm_spent!(::Nothing) = false
 @inline jm_spent!(m::MeltMemory) = (m.calls[m.k] += 1) > JM_BUDGET
 
 
@@ -213,19 +211,17 @@ end
 end
 
 # --- Is la more than 1e-3 below the coexistence ln a at κ? Below the lowest one: no series needed (most dry points never
-#     solve it); else the series (without a memory: the two liquids themselves)
+#     solve it); else the series
 @inline function jm_below(t::JoinedMeltTerm, κ, la)
     δ = oftype(la, 1e-3)
     la < t.lab - δ && return true
-    m = t.mem
-    return la < (m === nothing ? jm_coex_node(t, κ)[1] : jm_cheb(t, jm_series(t, m), 0, κ)) - δ
+    return la < jm_cheb(t, jm_series(t, t.mem), 0, κ) - δ
 end
 
-# --- The two liquids at κ: Newton from the series (the merging's expansion close to it, or without a memory)
+# --- The two liquids at κ: Newton from the series (the merging's expansion close to it)
 @inline function jm_coexist_at(t::JoinedMeltTerm, κ, L, K2, cr)
-    m = t.mem
-    (m === nothing || L / cr[1] - 1 < oftype(L, 1e-4)) && return mw_coexist_fast(L, K2, t.A, cr...)
-    q = jm_series(t, m)
+    L / cr[1] - 1 < oftype(L, 1e-4) && return mw_coexist_fast(L, K2, t.A, cr...)
+    q = jm_series(t, t.mem)
     ok, u1, v1, la = mw_coex_newton(L, K2, t.A, cr[2], jm_cheb(t, q, JM_NCH, κ), jm_cheb(t, q, 2JM_NCH, κ))
     ok && return (poor = exp(u1), rich = 1 - exp(v1), la = la)
     return mw_coexist_fast(L, K2, t.A, cr...)
@@ -425,7 +421,6 @@ end
     jm_spent!(m) && return (v = convert(F, NaN) + zero(x + f + la); (v, v, v, v))
     lw = min(la, zero(la)); a = F(primal(lw)); b = F(primal(x + convert(F, LN10) * f))
     (isnan(a) || isnan(b)) && return (v = convert(F, NaN) + zero(x + f + la); (v, v, v, v))    # a NaN trial: NaN, no root search
-    m === nothing && (r = jm_root(t, a, b, oftype(a, NaN)); return jm_step(t, x, f, la, r...))
     k = m.k; L, lR = _jm_put(m, t.L), _jm_put(m, t.lR)
     c = m.warm[k]; same = c[1] && c[2] == L && c[3] == lR; nmax = oftype(a, MW_NMAX)
     if same && -80 < a <= -oftype(a, 1e-9)

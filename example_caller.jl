@@ -85,8 +85,8 @@ moon_basalt = Composition([:SiO2, :MgO, :FeO, :CaO, :Al2O3, :Na2O], [50.47, 7.58
 # --- Settings: solver knobs (defaults shown in src/types.jl) and extra Outputs fields carried in Result.extras
 s = Settings(extras = select_outputs(:dFMQ, :FeR_solid, :aH2O));
 
-# --- Solve (CPUDevice: full profile; GPUDevice: lean profile, as inside a kernel, hard points DEFERRED)
-sol = solve_point(p, src, s, CPUDevice());
+# --- Solve (one point on the CPU; many points, on CPU threads or a GPU: sections 6 and 7)
+sol = solve_point(p, src, s);
 r   = sol.result
 r.status == CONVERGED || @warn "not converged: $(r.status)"   # also OVER_/UNDER_BUDGET, BRACKET_FAILED, ...
 dFMQ, FeR, aH2O = r.extras                                    # Settings.extras order
@@ -101,7 +101,7 @@ report(p, sol, s, extras=true)
 # ╚════════════════════════════════════════════════════════════════════════════════════╝
 
 q    = Point(P = p.P * 1.002, T = p.T + 2, phi = p.phi, Oex = p.Oex, C = p.C, H = p.H, solid = p.solid, melt = p.melt)
-next = solve_point(q, src, s, CPUDevice(), sol)
+next = solve_point(q, src, s, sol)
 println("seeded: $(next.result.status), log10 fO2 = $(round(next.result.logfO2; digits = 3)), ",
         "$(next.result.iters) outer iterations")
 

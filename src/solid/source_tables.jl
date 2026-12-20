@@ -198,7 +198,6 @@ function _axes_diff(a::TableSpec, b::TableSpec)
     a.cs.hydrous == b.cs.hydrous || return :hydrous
     return nothing
 end
-_same_axes(a::TableSpec, b::TableSpec) = _axes_diff(a, b) === nothing
 
 # --- Folder of a set: the resolution tag, prefixed by the scenario unless Earth (Earth sets keep bare tags)
 set_tag(res, scenario = :earth) = Symbol(scenario) === :earth ? string(res) : string(scenario, "_", res)
@@ -1217,10 +1216,6 @@ function table_um!(buf::Vector{<:NAMRecord}, U::Matrix{F}, ts::TableSet, c, st::
     return buf
 end
 
-# --- The buffered record at the top activity node alone (a_H2O = 1)
-table_um_top(ts::TableSet, P, T, db::Symbol, pb, R, ye::NTuple{MAX_EXOTIC,Real} = NOEXO) =
-    _um_node(ts, length(ts.spec.la), _um_coords(ts.spec, P, T, db, pb, R), _exo_stencil(ts, pb, ye))
-
 # --- Cell and weights in the UM grid: of (P, T, basalt fraction), and of Fe³⁺/ΣFe on the Ru axis
 const UMPoint{F} = NamedTuple{(:iP, :tP, :iT, :tT, :iX, :tX),Tuple{Int,F,Int,F,Int,F}}
 
@@ -1476,5 +1471,5 @@ solid_record(p::Point{F}, ts::TableSet) where {F} = solid_record!(Workspace{_rec
 function um_refresh(rec::SolidRecord, ::Point, R, ts::TableSet)
     isempty(rec.um) && return rec
     Ru = clamp(R, 0.0, 1.0)
-    return _with_um(rec, table_um(ts, rec.P, rec.T, rec.db, rec.p, Ru, rec.y), Ru)
+    return _with_um(rec, table_um(ts, rec.P, rec.T, rec.db, rec.p, Ru, rec.y))
 end

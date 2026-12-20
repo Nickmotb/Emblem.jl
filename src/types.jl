@@ -72,12 +72,6 @@ const OX_CATIONS = SVector(1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0)
 # --- Moles of Fe per gram of phase [mol g⁻¹]
 @inline iron_moles(c::Composition{F}) where {F} = c[OX.FeO] / convert(F, OX_MASS[OX.FeO])
 
-# --- Oxide normalization in molar space
-@inline function oxide_fractions(c::Composition)
-    n = oxide_moles(c)
-    return n ./ sum(n)
-end
-
 # --- Molar Fe/(Fe+Mg)
 @inline function FeMg(c::Composition)
     n = oxide_moles(c)
@@ -92,8 +86,7 @@ end
 const SP        = (CH4 = 1, H2O = 2, CO2 = 3, H2 = 4, CO = 5, O2 = 6, C2H6 = 7)
 const N_SPECIES = length(SP)
 
-# --- Fluid species masks, in SP order (false = species held at zero)
-const ALL_SPECIES     = ntuple(_ -> true, N_SPECIES)
+# --- Fluid species mask, in SP order (false = species held at zero)
 const DEFAULT_SPECIES = ntuple(i -> i != SP.O2, N_SPECIES)   # O2 off: X_O2 ≤ 1e-10 at mantle fO2 (O2-rich fluids untested)
 
 # --- Stoichiometry, in SP order: ν_C C + ν_H2 H2 + ν_O2 O2 → species
@@ -144,11 +137,6 @@ Adapt.@adapt_structure SolidWaterCurve
 
 # Melt
 # ======================================================================================================
-
-# --- Melt volume term selector of the Hirschmann (2022) oxybarometer
-#       ZHANG24:  Zhang et al. (2024) fit 1 on the Deng 12.5 % EoS (default)
-#       DENG20_*: Deng et al. (2020) as published
-@enum MeltVolumeModel::UInt8 DENG20_INTERP DENG20_FE12 DENG20_FE25 ZHANG24
 
 # --- Melt H2 solubility constants selector (Hirschmann et al. 2012)
 @enum MeltH2Model::UInt8 H2_BASALT H2_ANDESITE H2_PERIDOTITE
@@ -223,9 +211,7 @@ Solver settings. Calling `Settings()` yields the defaults everywhere.
 """
 Base.@kwdef struct Settings{F<:AbstractFloat,X<:Tuple}
     species::NTuple{N_SPECIES,Bool} = DEFAULT_SPECIES   # active fluid species
-    melt_dV::MeltVolumeModel        = ZHANG24           # melt oxybarometer volume term
     melt_H2::MeltH2Model            = H2_BASALT         # melt H2 solubility constants
-    XCO2_max::F                     = 0.5               # melt carbon (CO2 + CO) mole-fraction ceiling (clamped to [1e-6, 0.95])
     C_ramp::F                       = 0.01              # solid-carbon ramp width below saturation [log10 aC]
     carbonate_width::F              = 0.05              # graphite ⇄ carbonate switch width around EMOG(D) [log10 fO2]
     XH2_max::F                      = 0.3               # melt H2 mole-fraction ceiling
@@ -243,7 +229,6 @@ Base.@kwdef struct Settings{F<:AbstractFloat,X<:Tuple}
     f_tol::F                        = 1e-8              # outer stop once the predicted Newton step is below this [log10 fO2]
     logfO2_lo::F                    = -120.0            # outer bracket, lower end
     logfO2_hi::F                    = 40.0              # outer bracket, upper end
-    T_floor::F                      = 298.15            # K, lowest temperature solved
     carbonate::Bool                 = true              # silicate carbonate cap (EMOG/D); false: pure C-O-H, graphite at any fO2, no carbonate
     extras::X                       = ()                # outputs carried in Result.extras (select_outputs); none by default
 end

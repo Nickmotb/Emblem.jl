@@ -44,7 +44,7 @@ julia --project=EmblemC EmblemC/test/smoke.jl --flavour=cuda                  # 
 | Call | Purpose |
 |---|---|
 | `emblem_start(n)` | start the runtime once per rank; returns the thread count |
-| `emblem_settings(values)` | before `emblem_init`: EMBLEM settings (`SET` rows: `fluid_Pmax`, `XCO2_max`, `XH2_max`), NaN = default |
+| `emblem_settings(values)` | before `emblem_init`: EMBLEM settings (`SET` rows: `fluid_Pmax`, `XH2_max`), NaN = default |
 | `emblem_init(dir, tag, device, precision)` | load the tables, one workspace per thread |
 | `emblem_layout_ok()` (Fortran) | compiled constants match the library |
 | `emblem_reset_state(n, state)` | blank warm-start states (allocation, restart) |

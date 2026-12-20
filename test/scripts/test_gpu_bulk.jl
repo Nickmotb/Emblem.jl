@@ -283,8 +283,9 @@ _alloc_csat(hb, k, ts) = @allocated _slot_csat(hb, k, ts)
             # EMBLEM code only: the Point constructor's error message (throw path) dispatches inside Base's show
             JET.@test_opt target_modules = (Emblem,) _stage!(hb, 1, ws, 1, pts[1], src, s, nothing)
             JET.@test_opt target_modules = (Emblem,) _stage!(hb, 2, ws, 2, moved[2], src, s, prev)
-            JET.@test_opt _slot_solve(1, hb.pts, hb.pcs, s32, hb.seedr, hb.seedi, hb.W, hb.Fv, hb.M, hb.wfl, hb.qfm, hb.emog,
-                                      hb.LA, hb.LC, hb.nw, Float32.(sp.R), nothing, Emblem.MeltMemory(Float32, length(hb.pts)))
+            hf = GPUBatch(Float32, Float64, s32, sp, 2, _fix_type(Float32, Fix(fO2 = -8.0)))   # _slot_solve: Fix modes only
+            JET.@test_opt _slot_solve(1, hf.pts, hf.pcs, s32, hf.seedr, hf.seedi, hf.W, hf.Fv, hf.M, hf.wfl, hf.qfm, hf.emog,
+                                      hf.LA, hf.LC, hf.nw, Float32.(sp.R), hf.fix, Emblem.MeltMemory(Float32, length(hf.pts)))
             JET.@test_opt _slot_csat(hb, 1, src.ts)
         end
     end
