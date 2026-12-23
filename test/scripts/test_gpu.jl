@@ -23,7 +23,7 @@ gpu_emu(backend) = KernelAbstractions.supports_float64(backend) ? device_bulk : 
     h64, _ = device_bulk(pts, src, s, Float64)
     g64 = solve_points(pts, src, s, GPUDevice(KernelAbstractions.CPU(); precision = Float64); batch = 32)
     @test all(k -> g64[k].status == h64[k].status, eachindex(pts))
-    # same code, compiled as a kernel: equal to roundoff (amplified where the outer stops on its step, f_tol 1e-8)
+    # same code, compiled as a kernel: equal to roundoff
     @test all(k -> isequal(g64[k], h64[k]) || isapprox(g64[k].logfO2, h64[k].logfO2; atol = 1e-10), eachindex(pts))
 
     # The GPU in Float32: several batches (double buffering), = the host run in Float32 to Float32 resolution

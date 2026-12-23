@@ -14,7 +14,7 @@ function root_R(sol)
     q  = sol.point
     tm = Emblem.point_terms(q, Emblem.point_constants(q.P * Emblem.GPA_TO_BAR, q.T), Settings(), sol.curves.fe,
                             sol.curves.water, sol.fix)
-    return Emblem.solid_R(sol.record.scan, tm.iron_solid, sol.result.logfO2)
+    return Emblem.solid_R(sol.record.scan, tm.iron_solid, sol.result.O_solid)
 end
 fields(r) = ntuple(i -> getfield(r, i), fieldcount(typeof(r)) - 1)       # a Result's values (extras last, skipped)
 Osum(r) = r.O_solid + r.O_melt + r.O_meltCO2 + r.O_carbonate + r.O_fluid + r.O_meltH2
@@ -148,15 +148,12 @@ Osum(r) = r.O_solid + r.O_melt + r.O_meltCO2 + r.O_carbonate + r.O_fluid + r.O_m
             o = try solve_point(p, src, s) catch err; push!(bad, (p, err)); continue end
             r = o.result
             r.status isa Status || push!(bad, (p, r.status))
-            r.status in (OVER_BUDGET, UNDER_BUDGET) && r.logfO2 != (r.status == OVER_BUDGET ? s.logfO2_hi : s.logfO2_lo) &&
+            r.status in (OVER_BUDGET, UNDER_BUDGET) && !(r.logfO2 ≈ (r.status == OVER_BUDGET ? s.logfO2_hi : s.logfO2_lo)) &&
                 push!(bad, (p, :bound))
             r.status == CONVERGED || continue
             isapprox(r.C_graphite + r.C_carbonate + r.C_melt + r.C_fluid, p.C; rtol = 1e-10, atol = 1e-14) || push!(bad, (p, :C))
             isapprox(r.H_solid + r.H_melt + r.H_meltH2 + r.H_fluid, p.H; rtol = 1e-10, atol = 1e-14) || push!(bad, (p, :H))
-            if !isapprox(Osum(r), p.Oex; atol = 1e-8 + 1e-8abs(p.Oex))           # O closes to f_tol × the demand slope
-                d = 1e-6; sl = abs(solve_at_fO2(p, src, s, r.logfO2 + d).Oex - solve_at_fO2(p, src, s, r.logfO2 - d).Oex) / 2d
-                abs(Osum(r) - p.Oex) <= 1e-8 + 1e-8abs(p.Oex) + 2s.f_tol * sl || push!(bad, (p, :O))
-            end
+            isapprox(Osum(r), p.Oex; atol = 1e-8 * (abs(p.Oex) + p.C + p.H) + 1e-13) || push!(bad, (p, :O))
         end
         isempty(bad) || @info "Robustness: $(length(bad)) of $(length(ps))" first = first(bad)
         @test isempty(bad)

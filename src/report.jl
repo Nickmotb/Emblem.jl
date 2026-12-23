@@ -48,30 +48,30 @@ report(r::Result) = report(stdout, r)
 function report(io::IO, p::Point, sol, s::Settings = Settings(); extras::Bool = true)
     r = sol.result
     o = extras ? outputs(p, sol, s) : nothing
-    _report(io, p, r, o, s, sol.inner_iters, get(sol, :out_of_grid, false), get(sol, :fix, nothing))
+    _report(io, p, r, o, s, get(sol, :out_of_grid, false), get(sol, :fix, nothing))
     return nothing
 end
 
 function report(io::IO, r::Result)
-    _report(io, nothing, r, nothing, nothing, nothing, false)
+    _report(io, nothing, r, nothing, nothing, nothing)
     return nothing
 end
 
 # --- One entry of a bulk solve with its point: the lean sections with the inputs (extras: no post-hoc state here)
 function report(io::IO, p::Point, r::Result, s::Settings = Settings(); extras::Bool = true)
-    _report(io, p, r, nothing, s, nothing, false)
+    _report(io, p, r, nothing, s, nothing)
     return nothing
 end
 
 function Base.show(io::IO, ::MIME"text/plain", o::Outputs)
-    _report(io, nothing, o.result, o, nothing, o.inner_iters, o.out_of_grid)
+    _report(io, nothing, o.result, o, nothing, o.out_of_grid)
     return nothing
 end
 
-# --- All sections; p, o, s may be nothing (no inputs / no post-hoc pass / no extras names), inner nothing for a
+# --- All sections; p, o, s may be nothing (no inputs / no post-hoc pass / no extras names), oog nothing for a
 #     bare Result (no post-hoc pass possible)
-function _report(io::IO, p, r::Result, o, s, inner, oog, fix = nothing)
-    _report_head(io, p, r, inner, fix, o)
+function _report(io::IO, p, r::Result, o, s, oog, fix = nothing)
+    _report_head(io, p, r, fix, o)
     isfinite(primal(r.logfO2)) || return nothing
     melt = _has_melt(p, r)
     _report_redox(io, r, o, melt)
@@ -80,9 +80,9 @@ function _report(io::IO, p, r::Result, o, s, inner, oog, fix = nothing)
     _report_volatile(io, "Excess oxygen", _O_ROWS, r, p === nothing ? nothing : p.Oex, melt)
     o === nothing || _report_fluid(io, o)
     _report_water(io, r, o, melt)
-    _report_notes(io, o, melt, oog)
+    _report_notes(io, o, melt, oog === true)
     _report_selected(io, r, s)
-    o === nothing && println(io, "\npost-hoc fields: ", inner === nothing ?
+    o === nothing && println(io, "\npost-hoc fields: ", oog === nothing ?
                              "re-solve the point, report(solve_point(p, src, s))" : "report(sol) or outputs(sol)")
     _rule(io, '═')
     return nothing
@@ -130,20 +130,16 @@ _line(io, label, text) = println(io, "  ", rpad(label, 12), text)
 
 const _STATUS_TEXT = Dict(
     NOT_SOLVED      => "not solved",
-    BRACKET_FAILED  => "no root of the oxygen balance inside the fO2 window",
-    MAXITER_REACHED => "outer iteration limit reached",
-    CLOSURE_FAILED  => "C / H / O closure check failed at the root",
+    CLOSURE_FAILED  => "no state that closes the C / H / O balances was found",
     DEFERRED        => "handed back by the GPU profile: re-solve on the CPU",
     OVER_BUDGET     => "Oex above what all hosts hold at the upper fO2 bound: state at that bound",
     UNDER_BUDGET    => "Oex below what all hosts hold at the lower fO2 bound: state at that bound",
     C_UNDERSATURATED => "saturated a_C imposed, but melt and fluid hold more carbon than the budget C",
     INVALID_INPUT   => "input rejected (non-finite, P < 0, T ≤ 0, phi outside [0, 1], C or H < 0): not solved")
 
-function _report_head(io, p, r, inner, fix = nothing, o = nothing)
+function _report_head(io, p, r, fix = nothing, o = nothing)
     _rule(io, '═')
-    imposed = r.iters == 0 && r.status != NOT_SOLVED                          # solve_at_fO2: no outer root
-    println(io, "Emblem solution: ", r.status, "  (", imposed ? "fO2 imposed" : string(r.iters, " outer"),
-            inner === nothing ? "" : string(imposed ? ", " : " / ", inner, " inner"), " iterations)")
+    println(io, "Emblem solution: ", r.status, "  (", r.iters, " iterations)")
     r.status == CONVERGED || println(io, "  ", _STATUS_TEXT[r.status])
     _rule(io, '═')
     p === nothing && return nothing
@@ -199,11 +195,11 @@ end
 
 # --- Volatile tables: (phase, part, Result field); the phase name on its first row only
 const _C_ROWS = (("solid", "graphite/diamond", :C_graphite), ("", "carbonate", :C_carbonate),
-                 ("melt", "CO2 + CO", :C_melt), ("fluid", "", :C_fluid))
+                 ("melt", "all species", :C_melt), ("fluid", "", :C_fluid))
 const _H_ROWS = (("solid", "water (NAM + hydrous)", :H_solid), ("melt", "H2O + OH", :H_melt),
-                 ("", "H2", :H_meltH2), ("fluid", "", :H_fluid))
+                 ("", "H2 + CH4 + C2H6", :H_meltH2), ("fluid", "", :H_fluid))
 const _O_ROWS = (("solid", "iron", :O_solid), ("", "carbonate", :O_carbonate), ("melt", "iron", :O_melt),
-                 ("", "CO2 + CO", :O_meltCO2), ("", "H2", :O_meltH2), ("fluid", "", :O_fluid))
+                 ("", "CO2 + CO", :O_meltCO2), ("", "H2 + CH4 + C2H6", :O_meltH2), ("fluid", "", :O_fluid))
 
 _row(io, a, b, x, y) = println(io, "  ", rpad(a, 8), rpad(b, 23), lpad(x, 12), " ", lpad(y, 10))
 
@@ -249,7 +245,7 @@ function _report_water(io, r, o, melt)
     if o.aH2O == 0
         _line(io, "a_H2O", "0 (no hydrogen)")
     else
-        fH2 = isfinite(primal(o.fH2)) ? _g(o.fH2) * " bar" : o.deep ? "n/a (above fluid_Pmax: pure ideal water)" : "n/a"
+        fH2 = isfinite(primal(o.fH2)) ? _g(o.fH2) * " bar" : "n/a"
         _line(io, "a_H2O", string(_g(o.aH2O), " · fH2 ", fH2))
     end
     _line(io, "solid", string(_g(o.Cw_solid), " wt% of the solid (saturation ", _g(r.Csat_solid), ")"))
@@ -265,10 +261,8 @@ function _report_notes(io, o, melt, oog)
         o.pinned && melt && o.redox_regime == IRON_BUFFERED &&
             push!(notes, "an iron sink is absent: no solid–melt fO2 equality")
         o.pinned && o.redox_regime != IRON_BUFFERED && push!(notes, "an iron sink is at an end: the solid–melt fO2 equality may not hold")
-        o.deep       && push!(notes, "above fluid_Pmax: the fluid is ideal pure water")
+        o.deep       && push!(notes, "above fluid_Pmax: the liquids hold water, carbonate and silicate alone")
         o.hfloor     && push!(notes, "hydrogen floor: the solid holds the whole budget at vanishing a_H2O")
-        o.escalated  && push!(notes, "coupled (z, ln φ) Newton used in the inner solve")
-        o.fallback   && push!(notes, "nested fallback used in the inner solve")
         o.fe_clipped && push!(notes, "disproportionated metal clipped to the iron balance")
     end
     oog && push!(notes, "P or T outside the table grid: solid records taken at its edge")

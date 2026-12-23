@@ -44,7 +44,7 @@ julia --project=EmblemC EmblemC/test/smoke.jl --flavour=cuda                  # 
 | Call | Purpose |
 |---|---|
 | `emblem_start(n)` | start the runtime once per rank; returns the thread count |
-| `emblem_settings(values)` | before `emblem_init`: EMBLEM settings (`SET` rows: `fluid_Pmax`, `XH2_max`), NaN = default |
+| `emblem_settings(values)` | before `emblem_init`: EMBLEM settings (`SET` rows: `fluid_Pmax`, `silicate`, `slopes`), NaN = default |
 | `emblem_init(dir, tag, device, precision)` | load the tables, one workspace per thread |
 | `emblem_layout_ok()` (Fortran) | compiled constants match the library |
 | `emblem_reset_state(n, state)` | blank warm-start states (allocation, restart) |
@@ -59,6 +59,20 @@ julia --project=EmblemC EmblemC/test/smoke.jl --flavour=cuda                  # 
 | `emblem_finalize()`, `emblem_stop()` | release workspaces, shut the runtime down |
 
 Pass `seeded = 1` always: a cell is warm-started only when its previous solve converged, and a seeded failure is retried cold.
+
+## Melting
+
+EMBLEM does not change the melt fraction. A solve partitions at the cell's `phi` and reports how far the cell is from
+its melting temperature; the caller finds `phi` with its own melting model and solves again.
+
+| Row | Meaning |
+|---|---|
+| in `Tdry` | the caller's dry melting temperature of the cell at its `phi` [K]; NaN or ≤ 0: EMBLEM's default dry solidus |
+| out `dT` | depression of that temperature by the volatiles in the melt [K] (no melt: the incipient one). The cell melts further where T > Tdry − dT |
+| out `ddT_dphi`, `ddT_dT` | its slopes at fixed budgets and `Tdry`; setting `slopes` = 1 (two more seeded solves per cell, three without melt, CPU), else NaN. Without melt `ddT_dphi` is the first melt's, NaN where `S_eq` > 0 |
+| out `S_eq`, `w_silicate` | melt-free cell with a free liquid: the silicate that liquid holds beside the solid [g / g cell], at most the whole rock (1; so near and above `Tdry`), and its mass fraction in the liquid. A cell that melts starts from `phi` = `S_eq`: with less melt than that the melt is this liquid with too little silicate. `dT` is that of the liquid without its silicate, hence large |
+
+Setting `silicate` = 0 restores a pure C-O-H fluid (a_H2O = 1 beside free water; `S_eq` = 0).
 
 ## Devices
 
@@ -86,8 +100,8 @@ statuses and states are the same on every device: states move freely between dev
 - **When the GPU pays.** Only the root solve runs on the device; curve assembly (staging) stays on the rank's CPU
   threads (~6 µs per cell on one thread; a whole CPU solve ~11 µs). On StagYY cells with an RTX 4070 SUPER (consumer
   card, Float64 at 1/64 rate), 49152 cells per call and about a time step between calls, the GPU is ~1.3× the CPU
-  on 1 thread and ~0.4× on 16 in Float64, ~1.8× and ~1.1× in Float32; smaller calls favour the CPU
-  (benchmark/TimingBenchmark.pdf, section 5). Each GPU process holds ~3.1 GB (Float64; ~1.7 GB Float32) of device
+  on 1 thread and ~0.4× on 16 in Float64, ~1.8× and ~1.1× in Float32; smaller calls favour the CPU.
+  Each GPU process holds ~3.1 GB (Float64; ~1.7 GB Float32) of device
   memory, mostly the kernel's reserved local memory: count ranks per GPU accordingly. Data-centre GPUs (Float64 at
   half rate) and large calls per rank (3D, or one rank gathering its node's cells) are where it is meant to pay; AUTO
   measures it per rank.

@@ -3,8 +3,8 @@
 #   - Curve stage (_slot_prepare!): the point's place in the set (exotic slices included), P-T constants, Fe curve,
 #     water curve. A cold slot's water curve starts at Rsol, as in the CPU solve (the host stage starts at an estimate).
 #   - Consistency passes (_slot_again!): the CPU's decision after each solve; the slots that go again get their water
-#     curve at the root's Fe³⁺/ΣFe. With them the device gives the CPU's answer.
-#   - Solubility at the root (_slot_capacity).
+#     curve at the solution's Fe³⁺/ΣFe. With them the device gives the CPU's answer.
+#   - Solubility of the solution (_slot_capacity).
 # Records, laws and every Fe³⁺/ΣFe are in Float64 whatever the batch's precision: backends with Float64 only.
 # ======================================================================================================
 # ======================================================================================================
@@ -354,7 +354,7 @@ end
     Composition{T}(Val(:unchecked), SVector{N_OXIDES,T}(c.w ./ sum(c.w)))
 @inline _point_to(::Type{T}, p::Point, Tp) where {T} =
     Point{T}(Val(:unchecked), convert(T, p.P), convert(T, Tp), convert(T, p.phi), convert(T, p.Oex), convert(T, p.C),
-             convert(T, p.H), _comp_to(T, p.solid), _comp_to(T, p.melt))
+             convert(T, p.H), _comp_to(T, p.solid), _comp_to(T, p.melt), convert(T, p.Tdry))
 
 
 # Fe curve
@@ -450,21 +450,11 @@ end
     return y
 end
 
-# --- Solid Fe³⁺/ΣFe where the water curve of a cold slot is first built, as the CPU solve: Rsol (the passes after
-#     the solve move it: _slot_again!); at an imposed fO2, there (exact; Rsol within R_tol, as solve_at_fO2).
-#     Rax: the scan nodes
-@inline function _slot_R0(p::Point, pc, s::Settings, cn::CurveNumbers, Rax, fe::SolidFeCurve, fix::Fix)
-    fO2_fixed(fix) || return cn.Rsol
-    f  = convert(float_type(p.P, p.Oex, pc.lnK[1], fix.logfO2), fix.logfO2)
-    Rn = Float64(solid_R(Rax, fe.w, SolidIronTerm(p, pc, s, fe), f))
-    return cn.R_consistent && abs(Rn - cn.Rsol) > cn.R_tol ? Rn : cn.Rsol
-end
-
-# --- Solid Fe³⁺/ΣFe of slot k at log10 fO2 f, on the Fe curve's Float64 rows (sc: the row's last place holds the
-#     all-metal load); p: the point on the grid, pc: its constants (any precision: the iron term reads none)
-@inline function _slot_root_R(k, wk, sc, p::Point, pc, s::Settings, f, tb::DeviceTables)
+# --- Solid Fe³⁺/ΣFe of slot k whose iron holds the oxygen O, on the Fe curve's Float64 rows (sc: the row's last place
+#     holds the all-metal load); p: the point on the grid
+@inline function _slot_R(k, wk, sc, p::Point, O, tb::DeviceTables)
     fe = @inbounds SolidFeCurve(view(wk.W, k, :), view(wk.Fv, k, :), view(wk.M, k, :), sc[k, size(sc, 2)])
-    return Float64(solid_R(tb.R, fe.w, SolidIronTerm(p, pc, s, fe), convert(Float64, f)))
+    return Float64(solid_R(tb.R, fe.w, SolidIronTerm(p, fe), convert(Float64, O)))
 end
 
 
@@ -725,11 +715,10 @@ end
 
 # --- Slot k from its point raw[k]: what _stage! writes (o: the batch rows pts, pcs, W, Fv, M, wfl, qfm, emog, LA,
 #     LC, nw in the kernel precision; R: in, the seed's Fe³⁺/ΣFe (NaN: cold), out, the one the water curve is built
-#     at; flag: in, SLOT_OFF skips the slot, out, its state; grp: GROUP_READY when built; sc, paw: scratch rows).
+#     at; flag: in, SLOT_OFF skips the slot, out, its state; due: true when built; sc, paw: scratch rows).
 #     wk: the Fe curve's rows W, Fv, M in Float64, where the stage builds them and every Fe³⁺/ΣFe is taken (a load
-#     on a flat stretch of the curve is not resolved in Float32); o's own rows in a Float64 batch. s: the call's
-#     settings
-@inline function _slot_prepare!(k, o, wk, raw, fix, tb::DeviceTables, cn::CurveNumbers, s::Settings)
+#     on a flat stretch of the curve is not resolved in Float32); o's own rows in a Float64 batch
+@inline function _slot_prepare!(k, o, wk, raw, tb::DeviceTables, cn::CurveNumbers)
     T = eltype(o.wfl)
     @inbounds begin
         o.flag[k] == SLOT_OFF && return nothing
@@ -739,8 +728,6 @@ end
             o.flag[k] = SLOT_CPU
             return nothing
         end
-        p  = _floored(p0, pl.Tp)
-        pc = point_constants(p0.P * GPA_TO_BAR, pl.Tp)
 
         # Fe curve, in the Float64 rows
         q, e = _fe_rows!(wk.Fv, wk.M, k, tb, pl, cn.carb)
@@ -748,31 +735,24 @@ end
         _row_sorted(wk.Fv, k) || _isotonic_row!(view(wk.Fv, k, :), view(o.paw, k, :))
         fe = SolidFeCurve(view(wk.W, k, :), view(wk.Fv, k, :), view(wk.M, k, :), wfl, q, cn.carb ? e : NaN)
 
-        # Fe³⁺/ΣFe of the water curve: the seed's, or the cold start
-        Rk = o.R[k]
-        R  = isnan(Rk) ? _slot_R0(p, pc, s, cn, tb.R, fe, _slot_fix(fix, k)) : Rk
-        if isnan(R)
-            o.flag[k] = SLOT_CPU
-            return nothing
-        end
-
-        # The batch rows
+        # The batch rows; the water curve at the seed's Fe³⁺/ΣFe, or the cold start's
+        R = isnan(o.R[k]) ? cn.Rsol : o.R[k]
         _rows_to!(o, wk, k)
-        o.sc[k, size(o.sc, 2)] = wfl                                    # kept for _slot_root_R
+        o.sc[k, size(o.sc, 2)] = wfl                                    # kept for _slot_R
         o.wfl[k], o.qfm[k], o.emog[k] = fe.w_floor, fe.qfm, fe.emog
         o.nw[k]   = _water_rows!(o.LA, o.LC, o.sc, k, pl, R, tb, cn)
         o.pts[k]  = _point_to(T, p0, pl.Tp)
-        o.pcs[k]  = _to(T, pc)
+        o.pcs[k]  = _to(T, point_constants(p0.P * GPA_TO_BAR, pl.Tp))
         o.R[k]    = R
         o.flag[k] = pl.out ? SLOT_EDGE : SLOT_OK
-        o.grp[k]  = GROUP_READY
+        o.due[k]  = true
     end
     return nothing
 end
 
 # --- The point at the grid's lowest T (_T_floor)
 @inline _floored(p::Point{F}, Tp::F) where {F} =
-    Point{F}(Val(:unchecked), p.P, Tp, p.phi, p.Oex, p.C, p.H, p.solid, p.melt)
+    Point{F}(Val(:unchecked), p.P, Tp, p.phi, p.Oex, p.C, p.H, p.solid, p.melt, p.Tdry)
 
 # --- The Fe curve's rows of slot k into the batch's (nothing to do where they are the batch's own: a Float64 batch)
 @inline function _rows_to!(o, wk, k)
@@ -784,36 +764,28 @@ end
 end
 
 
-# The slot: consistency passes and the solubility at the root
+# The slot: consistency passes and the solubility
 # ======================================================================================================
 
-# --- One consistency decision of slot k after its solve (the CPU's _R_step): where the solid's Fe³⁺/ΣFe at the root
-#     is further than R_tol from the one the water curve was built at, the curve there (rows LA2, LC2); where that
-#     moves the solid's water capacity at the solution's a_H2O by more than R_skip, the slot goes again: the new
-#     curve, its Fe³⁺/ΣFe, the solve just made as the seed, grp = GROUP_READY. sT: the settings in the kernel
-#     precision
-@inline function _slot_again!(k, o, wk, raw, res, inn, seedr, seedi, fix, tb::DeviceTables, cn::CurveNumbers,
-                              s::Settings, sT::Settings)
+# --- One consistency decision of slot k after its solve (the CPU's _R_step): where the solid's Fe³⁺/ΣFe of the
+#     solution is further than R_tol from the one the water curve was built at, the curve there (rows LA2, LC2); where
+#     that moves the solid's water capacity at the solution's a_H2O by more than R_skip, the slot goes again: the new
+#     curve, its Fe³⁺/ΣFe, the solve just made as the seed, due = true
+@inline function _slot_again!(k, o, wk, raw, res, eq, seed, tb::DeviceTables, cn::CurveNumbers)
     @inbounds begin
-        r = res[k]
-        (r.status == CONVERGED && !fO2_fixed(_slot_fix(fix, k))) || return nothing
+        r, la = res[k], eq[k].la
+        r.status == CONVERGED && isfinite(la) || return nothing         # no hydrogen: nothing depends on the water curve
 
-        # The solid's Fe³⁺/ΣFe at the root against the curve's
+        # The solid's Fe³⁺/ΣFe against the curve's
         p0 = raw[k]
         pl = _slot_place(p0, cn, tb)
-        p, pc = o.pts[k], o.pcs[k]
-        Rn = _slot_root_R(k, wk, o.sc, _floored(p0, pl.Tp), pc, s, r.logfO2, tb)
+        Rn = _slot_R(k, wk, o.sc, _floored(p0, pl.Tp), r.O_solid, tb)
         abs(Rn - o.R[k]) <= cn.R_tol && return nothing
-        y = inn[k].y
-        isfinite(y) || return nothing                       # no hydrogen: nothing depends on the water curve
 
         # The curve there, and what it changes of the capacity at the solution's a_H2O
         n1 = Int(o.nw[k])
         n2 = _water_rows!(o.LA2, o.LC2, o.sc, k, pl, Rn, tb, cn)
-        la = p.P > sT.fluid_Pmax ? min(y, zero(y)) : ln_aw(WaterActivity(p, pc, sT), y, r.logfO2)
-        c1 = _curve_capacity(p, pc, sT, o.LA, o.LC, k, n1, la)
-        c2 = _curve_capacity(p, pc, sT, o.LA2, o.LC2, k, n2, la)
-        abs(c2 / c1 - 1) <= cn.R_skip && return nothing
+        abs(_curve_capacity(o.LA2, o.LC2, k, n2, la) / _curve_capacity(o.LA, o.LC, k, n1, la) - 1) <= cn.R_skip && return nothing
 
         # The slot goes again: the new curve, seeded with this solve
         for i in 1:n2
@@ -822,26 +794,24 @@ end
         end
         o.nw[k]  = n2
         o.R[k]   = Rn
-        seedr[k] = r
-        seedi[k] = inn[k]
-        o.grp[k] = GROUP_READY
+        seed[k]  = eq[k]
+        o.due[k] = true
     end
     return nothing
 end
 
 # --- Solid water capacity at ln a_H2O la on the water curve in the first n places of row k of LA, LC
-@inline _curve_capacity(p, pc, s, LA, LC, k, n, la) =
-    capacity(SolidWaterTerm(p, pc, s, SolidWaterCurve(view(LA, k, 1:n), view(LC, k, 1:n))), la)
+@inline _curve_capacity(LA, LC, k, n, la) =
+    first(capacity(SolidWaterTerm(SolidWaterCurve(view(LA, k, 1:n), view(LC, k, 1:n)), one(la)), la))
 
-# --- Solid solubility at a_H2O = 1 [wt%] of slot k at the solid's Fe³⁺/ΣFe at its root (NaN: not converged), as
-#     _csat_at_root on the CPU; pcs: the slots' constants
-@inline function _slot_capacity(k, raw, res, pcs, wk, sc, tb::DeviceTables, cn::CurveNumbers, s::Settings)
+# --- Solid solubility at a_H2O = 1 [wt%] of slot k at the solid's Fe³⁺/ΣFe of the solution (NaN: not converged), as
+#     _csat_at_root on the CPU
+@inline function _slot_capacity(k, raw, res, wk, sc, tb::DeviceTables, cn::CurveNumbers)
     r = @inbounds res[k]
     r.status == CONVERGED || return NaN
     p0 = @inbounds raw[k]
     pl = _slot_place(p0, cn, tb)
-    R  = _slot_root_R(k, wk, sc, _floored(p0, pl.Tp), @inbounds(pcs[k]), s, r.logfO2, tb)
-    return _capacity_at(pl, R, tb, cn)
+    return _capacity_at(pl, _slot_R(k, wk, sc, _floored(p0, pl.Tp), r.O_solid, tb), tb, cn)
 end
 
 # --- Same at the Fe³⁺/ΣFe R, for the point at pl (_slot_csat's arithmetic)
@@ -867,10 +837,10 @@ end
 # --- Slot k ← point i: the point as given, its imposed intensives, the seed and its Fe³⁺/ΣFe (NaN: cold)
 function _slot_in!(b::GPUBatch{T,F,RT,FX}, k, i, p::Point, s::Settings, prev, fix::Fix = Fix()) where {T,F,RT,FX}
     _check_point_fix(p, s, fix)
-    seeded = !fO2_fixed(fix) && prev !== nothing && prev.result.status == CONVERGED
+    seeded = prev !== nothing && prev.result.status == CONVERGED
     b.idx[k], b.raw[k], b.fix[k] = i, p, convert(FX, fix)
-    b.R[k] = seeded ? Float64(prev.R) : NaN
-    b.seedr[k], b.seedi[k] = seeded ? (_to(T, prev.result), _to(T, prev.inner)) : (b.coldr, b.coldi)
+    b.R[k]    = seeded ? Float64(prev.R) : NaN
+    b.seed[k] = seeded ? _to(T, prev.eq) : Equilibrium{T}()
     b.flag[k] = SLOT_OK
     return nothing
 end
@@ -897,6 +867,6 @@ function _write_slot_dev!(out, state, b::GPUBatch{T,F}, k, tags::Tuple) where {T
     r.status == CONVERGED && (r = _with_csat(r, b.csat[k]))
     r = _set_extra(r, tags, Extra{:out_of_grid}(), b.flag[k] == SLOT_EDGE)
     out[i] = r
-    state === nothing || (state[i] = PointState(r, _to(F, b.inn[k]), b.R[k]))
+    state === nothing || (state[i] = PointState(r, _to(F, b.eq[k]), b.R[k]))
     return nothing
 end

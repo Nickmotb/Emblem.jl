@@ -54,8 +54,7 @@ end
     # include("scripts/test_laws.jl")         # each law against a reference or an identity
     # include("scripts/test_solver.jl")       # planted roots, limit cases, allocations, outputs
     # include("scripts/test_gpu_bulk.jl")     # host side of GPU bulk (launches: test_gpu.jl)
-    # include("scripts/test_ad.jl")           # ForwardDiff through every table-mode entry point vs FD (dual compile: minutes)
-    # benchmark/test/runtests.jl              # benchmark helpers: own env (julia --project=benchmark ...)
+    # include("scripts/test_ad.jl")           # ForwardDiff through every table-mode entry point vs FD (30 s)
 
     # Real GPU (local: Metal / CUDA / AMDGPU; never on CI)
     gpu = _detect_gpu() # loads the GPU package (after JET)

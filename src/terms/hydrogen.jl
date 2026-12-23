@@ -1,99 +1,40 @@
-# At a trial f = log10 fO2 and y = ln fH2 each returns the hydrogen it demands [mol H / g point].
-#   Water activity: a_H2O = K_H2O fH2 √fO2 / (φ°_H2O P), capped at 1 (pure water).
-#   Melt H2:        Henry's law of Hirschmann et al. (2012), an O-source (H2O − O).
-#   Melt water:     melt_water.jl (the water law), melt_joined.jl (with the melt's carbon).
-#   Solid water:    capacity curve C(a_H2O), power law between nodes.
+# The solid's water at ln a_H2O = la: its capacity curve, a power law between nodes.
 # ======================================================================================================
-# ======================================================================================================
-
-# --- ln(X_H2/f_H2) at 1 bar, ΔV [cm³/mol] (Table 2 / Fig. 4)
-const HIRSCHMANN12_H2 = (basalt     = (lnK0 = -11.403, ΔV = 10.6),
-                         andesite   = (lnK0 = -10.591, ΔV = 11.3),
-                         peridotite = (lnK0 = -12.5,   ΔV = 10.6))
-
-# --- wt% H2O → mol H per g: 2 H per H2O
-@inline _wt_to_molH(::Type{F}) where {F} = 2 / (100 * convert(F, SPECIES_MASS.H2O))
-
-
-# Water activity
-# ======================================================================================================
-
-struct WaterActivity{F<:Real}
-    c::F            #  aH2O = fH2O / phi / P --> ln aH2O = ln K_H2O − ln φ°_H2O − ln P_bar + ln fH2 + 0.5 ln fO2
-                    #                                                                           |             |
-                    #                                                     iterating variable:   y             f
-end
-
-WaterActivity(p::Point, pc::PointConstants, ::Settings) =
-    WaterActivity(pc.lnK[SP.H2O] - pc.lnphi_H2O - log(p.P * convert(float_type(p.P), GPA_TO_BAR)))
-
-# --- ln a_H2O at (y, f), at most 0
-@inline function ln_aw(t::WaterActivity{F}, y, f) where {F}
-    v = t.c + y + convert(F, LN10) * f / 2
-    # at the cap: slope from below, also within rounding of it
-    pv = primal(v)
-    pv > 8eps(F) * (1 + abs(t.c)) && return zero(v)
-    return pv > 0 ? v - pv : v
-end
-
-
-# Melt
-# ======================================================================================================
-
-# --- Melt H2
-struct MeltH2Term{F<:Real}
-    n_ox::F         # melt oxide moles [mol / g point]
-    lnK::F          # ln(X_H2/f_H2) at (P, T)
-    Xmax::F         # melt H2 mole-fraction ceiling
-end
-
-function MeltH2Term(p::Point, ::PointConstants, s::Settings)
-    F    = float_type(p.P, p.T)
-    d    = s.melt_H2 == H2_ANDESITE   ? to_type(F, HIRSCHMANN12_H2.andesite)   :
-           s.melt_H2 == H2_PERIDOTITE ? to_type(F, HIRSCHMANN12_H2.peridotite) :
-                                        to_type(F, HIRSCHMANN12_H2.basalt)
-    Pbar = p.P * convert(F, GPA_TO_BAR)
-    lnK  = d.lnK0 - d.ΔV * (Pbar - 1) / (10 * convert(F, R_GAS) * p.T)      # ΔV·P in cm³ bar = 0.1 J
-    n_ox = p.phi * sum(oxide_moles(p.melt))
-    G    = promote_type(typeof(n_ox), typeof(lnK), typeof(s.XH2_max))
-    return MeltH2Term{G}(n_ox, lnK, s.XH2_max)
-end
-
-# --- Melt H2 mole fraction
-@inline XH2(t::MeltH2Term, y) = softcap(exp(min(t.lnK + y, oftype(y, 50))), t.Xmax)
-
-# --- Hydrogen dissolved as H2 [mol H / g point]
-@inline function hydrogen(t::MeltH2Term, y)
-    X = XH2(t, y)
-    return 2t.n_ox * X / (1 - X)
-end
-
-# --- Excess oxygen, −1 O per H2 [g O / g point]
-@inline oxygen(t::MeltH2Term{F}, y) where {F} = -convert(F, ATOMIC_MASS.O) * hydrogen(t, y) / 2
-
-
-# Solid
 # ======================================================================================================
 
 struct SolidWaterTerm{F<:Real,C<:SolidWaterCurve}
     curve::C
-    scale::F        # wt% → mol H / g point
+    scale::F        # wt% of the solid → mol H2O / g point
 end
 
-function SolidWaterTerm(p::Point, ::PointConstants, ::Settings, curve::SolidWaterCurve)
-    scale = (1 - p.phi) * _wt_to_molH(float_type(p.phi))
+function SolidWaterTerm(p::Point, curve::SolidWaterCurve)
+    F     = float_type(p.phi)
+    scale = (1 - p.phi) / (100 * convert(F, SPECIES_MASS.H2O))
     return SolidWaterTerm{typeof(scale),typeof(curve)}(curve, scale)
 end
 
-# --- Water capacity at ln a_H2O = la in [wt%]. Interpolation between nodes is a power law
+# --- Water capacity at ln a_H2O = la [wt%], and its slope in la. The end segments go on outside the nodes: above a_H2O = 1 the
+#     solid is supersaturated, a state the solver only passes through
 @inline function capacity(t::SolidWaterTerm, la)
     xs, ys = t.curve.la, t.curve.lC
     n = length(xs)
-    l = primal(la)                                             # at a node: slope from below
-    l > xs[n] && return oftype(la * ys[n], exp(ys[n]))
-    k = l <= xs[2] ? 1 : min(searchsortedlast(xs, l), n - 1)
-    return exp(ys[k] + (ys[k+1] - ys[k]) * (la - xs[k]) / (xs[k+1] - xs[k]))
+    k = la <= xs[2] ? 1 : min(searchsortedlast(xs, la), n - 1)
+    s = (ys[k+1] - ys[k]) / (xs[k+1] - xs[k])
+    c = exp(ys[k] + s * (la - xs[k]))
+    return c, c * s
 end
 
-# --- Hydrogen held as solid water [mol H / g point]
-@inline hydrogen(t::SolidWaterTerm, la) = t.scale * capacity(t, la)
+# --- Water held [mol H2O / g point], and its slope in la
+@inline hydrogen(t::SolidWaterTerm, la) = t.scale .* capacity(t, la)
+
+# --- ln a_H2O at which the solid holds `n` [mol H2O / g point], at most 0
+@inline function hydrogen_la(t::SolidWaterTerm, n)
+    xs, ys = t.curve.la, t.curve.lC
+    l = log(n / t.scale)
+    l >= ys[end] && return zero(l)
+    for k in length(xs)-1:-1:1
+        s = (ys[k+1] - ys[k]) / (xs[k+1] - xs[k])
+        (k == 1 || l >= ys[k]) && return s > 0 ? xs[k] + (l - ys[k]) / s : oftype(l, xs[k])
+    end
+    return zero(l)
+end

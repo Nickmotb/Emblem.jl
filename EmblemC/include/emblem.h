@@ -8,13 +8,13 @@
 extern "C" {
 #endif
 
-#define EMBLEM_NIN               8
-#define EMBLEM_NOUT              47
-#define EMBLEM_NSTATE            68
-#define EMBLEM_NEXTRA            29
+#define EMBLEM_NIN               9
+#define EMBLEM_NOUT              52
+#define EMBLEM_NSTATE            82
+#define EMBLEM_NEXTRA            34
 #define EMBLEM_NTIMING           9
 #define EMBLEM_NDEVICE           8
-#define EMBLEM_NSET              2
+#define EMBLEM_NSET              3
 #define EMBLEM_NCIN              5
 #define EMBLEM_NCOUT             2
 #define EMBLEM_NIWIN             3
@@ -45,8 +45,6 @@ extern "C" {
 /* Cell status (EMBLEM Status) */
 #define EMBLEM_STATUS_NOT_SOLVED      0
 #define EMBLEM_STATUS_CONVERGED       1
-#define EMBLEM_STATUS_BRACKET_FAILED  2
-#define EMBLEM_STATUS_MAXITER_REACHED 3
 #define EMBLEM_STATUS_CLOSURE_FAILED  4
 #define EMBLEM_STATUS_DEFERRED        5
 #define EMBLEM_STATUS_OVER_BUDGET     6
@@ -63,6 +61,7 @@ extern "C" {
 #define EMBLEM_IN_H              5  /* hydrogen as H2O [-] */
 #define EMBLEM_IN_x_solid        6  /* basalt fraction of the solid's line part [-], 0..1 */
 #define EMBLEM_IN_x_melt         7  /* basalt fraction of the melt's line part [-], 0..1 */
+#define EMBLEM_IN_Tdry           8  /* dry melting temperature of the cell at its melt fraction [K]; NaN or <= 0: EMBLEM's default dry solidus */
 
 /* OUT rows */
 #define EMBLEM_OUT_logfO2         0
@@ -111,7 +110,12 @@ extern "C" {
 #define EMBLEM_OUT_XH2_melt       43
 #define EMBLEM_OUT_Cw_solid       44
 #define EMBLEM_OUT_solve_us       45
-#define EMBLEM_OUT_Oex            46
+#define EMBLEM_OUT_dT             46
+#define EMBLEM_OUT_ddT_dphi       47
+#define EMBLEM_OUT_ddT_dT         48
+#define EMBLEM_OUT_S_eq           49
+#define EMBLEM_OUT_w_silicate     50
+#define EMBLEM_OUT_Oex            51
 
 /* TIMING rows */
 #define EMBLEM_TIMING_wall_s         0
@@ -136,7 +140,8 @@ extern "C" {
 
 /* SET rows */
 #define EMBLEM_SET_fluid_Pmax     0
-#define EMBLEM_SET_XH2_max        1
+#define EMBLEM_SET_silicate       1
+#define EMBLEM_SET_slopes         2
 
 /* CIN rows */
 #define EMBLEM_CIN_P              0  /* pressure [GPa] */

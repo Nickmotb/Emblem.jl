@@ -80,8 +80,6 @@ end
 """
     solve_live(p::Point, s = Settings(), cs = CurveSettings())
 
-Live MAGEMin curves for the point, then `solve_fO2`. With `cs.R_consistent`, the water curve is rebuilt at the
-solid's Fe³⁺/ΣFe at the root and the point re-solved until it settles. Returns the `solve_fO2` output plus
-`curves`, `record` and the final `R`.
+`solve_point` with live MAGEMin curves for the point.
 """
 solve_live(p::Point, s::Settings = Settings(), cs::CurveSettings = CurveSettings()) = solve_point(p, LiveSource(cs), s)

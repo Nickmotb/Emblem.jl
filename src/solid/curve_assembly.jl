@@ -14,17 +14,17 @@ Oxybarometer curve per gram of solid; log10 fO2 repaired to non-decreasing (isot
 fe_curve(s::FeScan) = SolidFeCurve(copy(s.w), issorted(s.f) ? copy(s.f) : isotonic(s.f), copy(s.metal), s.w_floor, s.qfm, s.emog)
 
 """
-    solid_R(scan::FeScan, t::SolidIronTerm, f) -> R
+    solid_R(scan::FeScan, t::SolidIronTerm, O) -> R
 
-Signed Fe³⁺/ΣFe of the solid at log10 fO2 `f`: inverse of the scan inside it, O/stoich on the continuation above.
+Signed Fe³⁺/ΣFe of the solid whose iron holds `O` of excess oxygen [g O / g point] (`Result.O_solid`): inverse of the scan inside
+it, O/stoich on the continuation above.
 """
-solid_R(scan::FeScan, t::SolidIronTerm, f) = solid_R(scan.R, scan.w, t, f)
+solid_R(scan::FeScan, t::SolidIronTerm, O) = solid_R(scan.R, scan.w, t, O)
 
 # --- On the scan's nodes R and loads w (any vectors: also a GPU batch's host copy of the curve)
-function solid_R(Rn::AbstractVector, wn::AbstractVector, t::SolidIronTerm, f)
-    s = oxygen(t, f)                                     # [g O g⁻¹ point]
-    w = s / t.Ms
-    w > wn[end] && return clamp(s / t.stoich, Rn[end], one(w))       # no Float64 literal: also runs in kernels
+function solid_R(Rn::AbstractVector, wn::AbstractVector, t::SolidIronTerm, O)
+    w = t.Ms > 0 ? O / t.Ms : zero(O)
+    w > wn[end] && return clamp(O / t.stoich, Rn[end], one(w))       # no Float64 literal: also runs in kernels
     w <= wn[1] && return Rn[1]
     k = searchsortedlast(wn, w)
     return Rn[k] + (Rn[k+1] - Rn[k]) * (w - wn[k]) / (wn[k+1] - wn[k])
@@ -333,13 +333,17 @@ function WaterBuffers{F}(n::Integer) where {F<:Real}  # n activity nodes
                            fill((0, 0, z, z), n), sizehint!(F[], 138), sizehint!(Int[], 137))
 end
 
-# --- a .^ NAM_N at the activity nodes la, rebuilt only when la changes (the same for every point)
+# --- a .^ NAM_N at the activity nodes la, rebuilt only when la changes (the same for every point). The last set built is
+#     kept for all buffers: a new workspace copies it (a tuple swapped whole: safe across tasks)
+const _NODE_POWERS = Ref{Tuple{Vector{Float64},Vector{SVector{N_NAM,Float64}}}}((Float64[], SVector{N_NAM,Float64}[]))
 function _node_powers!(wb::WaterBuffers, la)
     wb.anla == la && return wb.an
-    resize!(wb.an, length(la))
-    for k in eachindex(la)
-        wb.an[k] = exp(la[k]) .^ NAM_N
+    c = _NODE_POWERS[]
+    if c[1] != la
+        c = (collect(Float64, la), [exp(l) .^ NAM_N for l in la])
+        _NODE_POWERS[] = c
     end
+    copyto!(resize!(wb.an, length(la)), c[2])
     copyto!(resize!(wb.anla, length(la)), la)
     return wb.an
 end

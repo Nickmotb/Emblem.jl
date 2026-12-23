@@ -15,7 +15,8 @@ const INPUT_NAMES = (:P,        # pressure [GPa]
                      :C,        # carbon [-]
                      :H,        # hydrogen as H2O [-]
                      :x_solid,  # basalt fraction of the solid's line part [-], 0..1
-                     :x_melt)   # basalt fraction of the melt's line part [-], 0..1
+                     :x_melt,   # basalt fraction of the melt's line part [-], 0..1
+                     :Tdry)     # dry melting temperature of the cell at its melt fraction [K]; NaN or <= 0: EMBLEM's default dry solidus
 const NEXO     = Emblem.MAX_EXOTIC        # most exotic slices a caller can name
 const EXO_NLEN = 16                       # characters per slice name (emblem_exotic_setup; blank-padded)
 const NOX      = Emblem.N_OXIDES          # oxides of a slice composition (emblem_exotic_oxides: SiO2 MgO FeO CaO Al2O3 Na2O Cr2O3)
@@ -32,12 +33,19 @@ const EXTRA_NAMES = (:FeR_solid, :FeR_melt, :metal_wt, :dFMQ, :n_fluid,
                      :has_fluid, :graphite, :carbonate, :redox_regime, :carbon_regime, :out_of_grid,
                      :FeM_solid, :FeR_bulk, :XCO2_melt, :XH2_melt,
                      :Cw_solid,   # solid water capacity at the solved a_H2O [wt%], with S_H2O_melt + S_OH_melt the D for Katz
-                     :solve_us)   # wall time spent on the cell [µs]: its predicted cost at the next step
+                     :solve_us,   # wall time spent on the cell [µs]: its predicted cost at the next step
+                     # Melting: the cell melts further where T > Tdry - dT; the melt fraction is the caller's to change
+                     :dT,         # depression of the melting temperature by the volatiles in the melt [K] (no melt: the incipient one)
+                     :ddT_dphi,   # its slope in the melt fraction at fixed budgets, T and Tdry [K] (setting slopes; else NaN; NaN too where S_eq > 0: start from S_eq)
+                     :ddT_dT,     # its slope in temperature at fixed budgets and Tdry [-] (setting slopes; else NaN)
+                     :S_eq,       # silicate the liquid of a melt-free cell holds beside the solid [g / g cell], at most 1 (0: no liquid, or melt present)
+                     :w_silicate) # silicate mass fraction of that liquid [-] (0: none)
 const OUTPUT_NAMES = (CORE_NAMES..., EXTRA_NAMES..., :Oex)
 
 # --- Settings the caller may set (emblem_settings, before emblem_init); NaN keeps EMBLEM's default
-const SETTING_NAMES = (:fluid_Pmax,   # GPa; above it the fluid is ideal pure water
-                       :XH2_max)      # melt H2 mole-fraction ceiling, (0, 1)
+const SETTING_NAMES = (:fluid_Pmax,   # GPa; above it the liquids hold water, carbonate and silicate alone
+                       :silicate,     # 1: the free fluid holds silicate (default); 0: pure C-O-H fluid
+                       :slopes)       # 1: ddT_dphi and ddT_dT are computed (two more seeded solves per cell, three without melt; CPU); 0 (default): NaN
 
 # --- Capacity-only call (emblem_capacity_cells), per item, no solve: the solid's water capacity at a_H2O = 1 at Fe³⁺/ΣFe
 #     FeR and the melt's water solubility at a_H2O = 1, wt% (as the outputs Csat_solid, Csat_melt of a solve at that FeR)

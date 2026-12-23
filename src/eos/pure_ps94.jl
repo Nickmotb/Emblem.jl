@@ -1,6 +1,6 @@
 # Pure-fluid equations of state: Pitzer & Sterner (1994) for H2O and CO2 (ln φ, volume) and Brodholt & Wood (1993)
 # water volume. PS94 water gives f_H2O to the solid water laws; PS94 H2O and CO2 are the fluid's pure-species
-# references (fluid_pure.jl).
+# references (pure_fluids.jl).
 # ======================================================================================================
 # ======================================================================================================
 

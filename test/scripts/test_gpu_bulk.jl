@@ -1,13 +1,13 @@
 # GPU bulk solves, host side (no KernelAbstractions: runs in CI). The kernel's code is run on the host
 # (host_bulk: curves from the host stage, one pass; device_bulk: curves and consistency passes in the kernels' code,
 # what a backend with Float64 runs); the launches themselves are checked in test_gpu.jl on a real backend.
-using Emblem: GPUDevice, CPUDevice, GPUBatch, _precision, _full, _to, _stage!, _R_guess, _record,
-              _fe_curve, _refresh, _curves, workspace, point_constants, point_terms, solve_fO2, _csat_at_root,
+using Emblem: GPUDevice, CPUDevice, GPUBatch, _precision, _full, _to, _stage!, _R_stage, _record,
+              _fe_curve, _refresh, _curves, workspace, point_constants, point_terms, solve_balances, _csat_at_root,
               top_capacity, _um_top, water_pt, _slot_csat, _slot_solve, _cpu_redo, solve_point, solve_points, PointState,
-              Result, InnerResult, Settings, LiveSource, TableSource, Point, CONVERGED, DEFERRED, CLOSURE_FAILED,
+              Result, Equilibrium, Settings, LiveSource, TableSource, Point, CONVERGED, DEFERRED, CLOSURE_FAILED,
               OVER_BUDGET, NOT_SOLVED, GPA_TO_BAR, select_outputs, Fix, fO2_fixed, _fix_at, _fix_type, device_stage,
-              device_tables, CurveNumbers, _slot_in!, _slot_prepare!, _slot_place, _capacity_at, GROUP_NONE,
-              GROUP_READY, SLOT_OK, SLOT_EDGE, SLOT_CPU
+              device_tables, CurveNumbers, _slot_in!, _slot_prepare!, _slot_place, _capacity_at, SLOT_OK, SLOT_EDGE,
+              SLOT_CPU
 @isdefined(synthetic_set) || include("synthetic_set.jl")
 @isdefined(fake_slice!) || include("exotic_fixture.jl")
 
@@ -47,9 +47,9 @@ _alloc_csat(hb, k, ts) = @allocated _slot_csat(hb, k, ts)
         o   = ref[1]
         p32 = _to(Float32, pts[1])
         @test p32 isa Point{Float32} && p32.P ≈ pts[1].P && p32.solid.w ≈ pts[1].solid.w
-        r32, i32 = _to(Float32, o.result), _to(Float32, o.inner)
+        r32, e32 = _to(Float32, o.result), _to(Float32, o.eq)
         @test r32 isa Result{Float32} && r32.status == o.result.status && r32.logfO2 ≈ o.result.logfO2
-        @test i32 isa InnerResult{Float32} && i32.converged == o.inner.converged
+        @test e32 isa Equilibrium{Float32} && e32.converged == o.eq.converged && e32.h ≈ o.eq.h
         sx  = Settings(extras = select_outputs(:aH2O, :dFMQ)); s32 = _to(Float32, sx)
         @test s32 isa Settings{Float32} && s32.extras === sx.extras && s32.maxiter == sx.maxiter && s32.tol == Float32(sx.tol)
         @test _to(Float64, o.result) === o.result
@@ -71,7 +71,7 @@ _alloc_csat(hb, k, ts) = @allocated _slot_csat(hb, k, ts)
             seeded = prev !== nothing && prev.result.status == CONVERGED
             pc  = point_constants(p.P * GPA_TO_BAR, p.T)
             rec = _record(ws2, p, src); fe = _fe_curve(ws2, rec.scan)
-            R   = seeded ? prev.R : _R_guess(p, pc, s, rec, fe)
+            R   = seeded ? prev.R : _R_stage(p, pc, s, rec, fe, Fix())
             hb.ok[k] && hb.idx[k] == k && hb.R[k] == R || push!(bR, k)
             hb.W[k, :] == fe.w && hb.Fv[k, :] == fe.f && hb.M[k, :] == fe.metal && hb.wfl[k] == fe.w_floor ||
                 push!(bfe, k)
@@ -85,7 +85,7 @@ _alloc_csat(hb, k, ts) = @allocated _slot_csat(hb, k, ts)
                 hb.Rs[k] = R
                 _slot_csat(hb, k, src.ts) === top_capacity(rec, _um_top(ws2, rec, p, R, src), R, cs, wp)
             end || push!(bcs, k)
-            (seeded ? hb.seedr[k] === prev.result : hb.seedr[k].status == NOT_SOLVED) || push!(bsd, k)
+            (seeded ? hb.seed[k] === prev.eq : !hb.seed[k].converged) || push!(bsd, k)
         end
         @test bR == Int[]                                                     # staged, R guess or previous R
         @test bfe == Int[]                                                    # Fe curve
@@ -118,16 +118,16 @@ _alloc_csat(hb, k, ts) = @allocated _slot_csat(hb, k, ts)
                     prev = isodd(k) ? nothing : PointState(rf[k])
                     _stage!(hb, k, ws, k, p, S, s, prev, fx)
                     _slot_in!(hd, k, k, p, s, prev, fx)
-                    if isnan(hd.R[k]) && !fO2_fixed(fx)                       # cold: Rsol, then at the host's estimate
-                        _slot_prepare!(k, o, wk, hd.raw, hd.fix, tb, cn, s)
+                    if isnan(hd.R[k])                                         # cold: Rsol, then at the host's estimate
+                        _slot_prepare!(k, o, wk, hd.raw, tb, cn)
                         hd.R[k] == cn.Rsol || push!(bR0, k)
-                        hd.R[k] = hb.R[k]; hd.flag[k] = SLOT_OK; o.grp[k] = GROUP_NONE
+                        hd.R[k] = hb.R[k]; hd.flag[k] = SLOT_OK; o.due[k] = false
                     end
-                    _slot_prepare!(k, o, wk, hd.raw, hd.fix, tb, cn, s)
-                    o.grp[k] == GROUP_READY && (hd.flag[k] == SLOT_EDGE) == hb.oog[k] && hd.R[k] == hb.R[k] &&
+                    _slot_prepare!(k, o, wk, hd.raw, tb, cn)
+                    o.due[k] && (hd.flag[k] == SLOT_EDGE) == hb.oog[k] && hd.R[k] == hb.R[k] &&
                         same(hd.pts[k], hb.pts[k]) && same(hd.pcs[k], hb.pcs[k]) && hd.W[k, :] == hb.W[k, :] &&
                         hd.Fv[k, :] == hb.Fv[k, :] && hd.M[k, :] == hb.M[k, :] && hd.wfl[k] == hb.wfl[k] &&
-                        hd.qfm[k] == hb.qfm[k] && isequal(hd.emog[k], hb.emog[k]) && hd.seedr[k] === hb.seedr[k] ||
+                        hd.qfm[k] == hb.qfm[k] && isequal(hd.emog[k], hb.emog[k]) && isequal(hd.seed[k], hb.seed[k]) ||
                         push!(brow, k)
                     pl = _slot_place(hd.raw[k], cn, tb)
                     pl.st === hb.st[k] || push!(bst, k)
@@ -149,8 +149,8 @@ _alloc_csat(hb, k, ts) = @allocated _slot_csat(hb, k, ts)
 
     # The device scheme (device_bulk: the curves and the CPU's consistency passes in the kernels' code) = the CPU
     # solve: same statuses, roots, solubilities and state to roundoff in Float64, to Float32 resolution in Float32;
-    # cold, seeded, with exotic slices (line points bitwise the line's set alone). What the joint solve leaves =
-    # CPU full solve
+    # cold, seeded, with exotic slices (line points bitwise the line's set alone). What the kernel leaves = CPU full
+    # solve
     @testset "Device scheme = CPU solve" begin
         cpu = [r.result for r in ref]; n = length(pts)
         ok  = [k for k in eachindex(pts) if cpu[k].status == CONVERGED]
@@ -169,8 +169,8 @@ _alloc_csat(hb, k, ts) = @allocated _slot_csat(hb, k, ts)
         ok2 = [k for k in eachindex(pts) if c2[k].status == CONVERGED]
         @test maximum(k -> abs(o2[k].logfO2 - c2[k].logfO2), ok2) < 1e-9
         @test all(k -> abs(st[k].R - sc[k].R) <= 1e-12, ok2)
-        # Forced hand-back (the joint solve cannot converge in 4 iterations a run): those re-solved on the CPU
-        hard = Settings(inner_maxiter = 2)
+        # Forced hand-back (too few Newton steps to converge): those re-solved on the CPU
+        hard = Settings(maxiter = 3)
         oh, hh, _ = device_bulk(pts[1:20], src, hard, Float64)
         redo = filter(k -> _cpu_redo(hh.res[k].status), 1:20)
         @test length(redo) >= 5
@@ -213,9 +213,8 @@ _alloc_csat(hb, k, ts) = @allocated _slot_csat(hb, k, ts)
         end
     end
 
-    # The kernels' code (Float64, on the host; closed system: the joint solve in stages) = an independent single pass
-    # of the full profile at the slot's R: same root and hosts, the solubility looked up on the table = its exact value
-    # at the root's Fe³⁺/ΣFe; re-solves (what the joint solve leaves) = CPU full solve
+    # The kernel's code (Float64, on the host) = an independent single pass at the slot's R: same state and hosts, the
+    # solubility looked up on the table = its exact value at the solution's Fe³⁺/ΣFe; re-solves = CPU full solve
     @testset "Kernel code = single corrected pass" begin
         out, hb = host_bulk(pts, src, s, Float64)
         ws = workspace(src); nk = 0; nsame = 0; nbit = 0
@@ -228,7 +227,7 @@ _alloc_csat(hb, k, ts) = @allocated _slot_csat(hb, k, ts)
             end
             pc = point_constants(p.P * GPA_TO_BAR, p.T)
             rec, fe, wc = _curves(ws, p, src, hb.R[k]); tm = point_terms(p, pc, s, fe, wc)
-            r  = _csat_at_root(ws, p, src, cs, rec, tm, solve_fO2(p, pc, s, tm, CPUDevice()).result)
+            r  = _csat_at_root(ws, p, src, cs, rec, tm, solve_balances(p, pc, s, tm).result)
             out[k].status == r.status && isapprox(out[k].logfO2, r.logfO2; atol = 1e-12) &&
                 isapprox(out[k].H_solid, r.H_solid; rtol = 1e-10) || push!(bres, k)  # views vs vectors: round-off
             isapprox(out[k].Csat_solid, r.Csat_solid; rtol = 1e-9) || push!(bcs, k)    # exact at the root
@@ -239,8 +238,8 @@ _alloc_csat(hb, k, ts) = @allocated _slot_csat(hb, k, ts)
         @test bres == Int[]
         @test bcs == Int[]
         @test nk >= 70 && nsame >= 50 && nbit == nsame                                    # same root: same solubility
-        # Forced hand-back (the joint solve cannot converge in 4 iterations a run): those re-solved on the CPU
-        hard = Settings(inner_maxiter = 2)
+        # Forced hand-back (too few Newton steps to converge): those re-solved on the CPU
+        hard = Settings(maxiter = 3)
         oh, hh = host_bulk(pts[1:20], src, hard, Float64)
         redo = filter(k -> _cpu_redo(hh.res[k].status), 1:20)
         @test length(redo) >= 5
@@ -284,8 +283,7 @@ _alloc_csat(hb, k, ts) = @allocated _slot_csat(hb, k, ts)
             JET.@test_opt target_modules = (Emblem,) _stage!(hb, 1, ws, 1, pts[1], src, s, nothing)
             JET.@test_opt target_modules = (Emblem,) _stage!(hb, 2, ws, 2, moved[2], src, s, prev)
             hf = GPUBatch(Float32, Float64, s32, sp, 2, _fix_type(Float32, Fix(fO2 = -8.0)))   # _slot_solve: Fix modes only
-            JET.@test_opt _slot_solve(1, hf.pts, hf.pcs, s32, hf.seedr, hf.seedi, hf.W, hf.Fv, hf.M, hf.wfl, hf.qfm, hf.emog,
-                                      hf.LA, hf.LC, hf.nw, Float32.(sp.R), hf.fix, Emblem.MeltMemory(Float32, length(hf.pts)))
+            JET.@test_opt _slot_solve(slot_args(hf, 1, s32, Float32.(sp.R))...)
             JET.@test_opt _slot_csat(hb, 1, src.ts)
         end
     end
@@ -307,8 +305,8 @@ _alloc_csat(hb, k, ts) = @allocated _slot_csat(hb, k, ts)
             ok = [k for k in eachindex(P) if cpu[k].status == CONVERGED]
             !isempty(ok) || push!(bok, m)
             # Fixed fO2: the slot's water curve is built at that fO2, as solve_at_fO2 does (one exact R step)
-            fO2_fixed(_fix_at(fx, 1)) && (all(k -> isequal(hb.R[k], solve_point(P[k], src, s; fix = _fix_at(fx, k)).R),
-                                              eachindex(P)) || push!(bR, m))
+            fO2_fixed(_fix_at(fx, 1)) && (all(k -> abs(hb.R[k] - solve_point(P[k], src, s; fix = _fix_at(fx, k)).R) <= 1e-12,
+                                              ok) || push!(bR, m))
             maximum(k -> abs(out[k].logfO2 - cpu[k].logfO2), ok) < 5e-2 || push!(bf, m)
             o32, _ = host_bulk(P, src, s, Float32; fix = fx)
             ok32 = [k for k in ok if o32[k].status == CONVERGED]
@@ -322,11 +320,10 @@ _alloc_csat(hb, k, ts) = @allocated _slot_csat(hb, k, ts)
                 _alloc_stage_fix(hb1, ws, P[1], src, s, prev, f1)
                 _alloc_stage_fix(hb1, ws, P[1], src, s, nothing, f1) == 0 || push!(ba0, (m, T))
                 _alloc_stage_fix(hb1, ws, P[1], src, s, prev, f1) == 0 || push!(ba1, (m, T))
-                args = (1, hb1.pts, hb1.pcs, sT, hb1.seedr, hb1.seedi, hb1.W, hb1.Fv, hb1.M, hb1.wfl, hb1.qfm, hb1.emog,
-                        hb1.LA, hb1.LC, hb1.nw, Rax, hb1.fix, Emblem.MeltMemory(T, 1))
+                args = slot_args(hb1, 1, sT, Rax)
                 _alloc_slot(args)
                 _alloc_slot(args) == 0 || push!(bas, (m, T))
-                @test (@inferred _slot_solve(args...)) isa Tuple{Result{T},InnerResult{T},T}
+                @test (@inferred _slot_solve(args...)) isa Tuple{Result{T},Equilibrium{T},T}
                 @static if RUN_JET
                     JET.@test_opt target_modules = (Emblem,) _stage!(hb1, 1, ws, 1, P[1], src, s, nothing, f1)
                     JET.@test_opt _slot_solve(args...)

@@ -87,7 +87,7 @@ s   = Settings()
 p   = Point(P = 5.0, T = 1600.0, phi = 0.05, Oex = 1e-4, C = 1e-4, H = 5e-2,
             solid = Composition(HARZBURGITE), melt = Composition(BASALT))
 ref = solve_point(p, src, s)                                  # a closed solution supplies consistent intensives
-fix = Fix(fO2 = ref.result.logfO2, fH2 = exp(ref.inner.y))    # fH2 [bar]
+fix = Fix(fO2 = ref.result.logfO2, fH2 = outputs(ref).fH2)    # fH2 [bar]
 b = @benchmark solve_point($p, $src, $s; fix = $fix)          # outputs(sol).H_exchange: H given to the outside
 display(b)
 println("A4 imposed fO2 + fH2: median $(round(median(b).time / 1e3; digits = 1)) µs, mean $(round(mean(b).time / 1e3; digits = 1)) µs, ",
@@ -106,7 +106,7 @@ s   = Settings()
 p   = Point(P = 5.0, T = 1600.0, phi = 0.05, Oex = 1e-4, C = 1e-4, H = 5e-2,
             solid = Composition(HARZBURGITE), melt = Composition(BASALT))
 ref = solve_point(p, src, s)
-fix = Fix(aC = exp(ref.inner.x))                              # or Fix(aC = :saturated): graphite/carbonate capsule
+fix = Fix(aC = exp(ref.eq.x))                                 # or Fix(aC = :saturated): graphite/carbonate capsule
 b = @benchmark solve_point($p, $src, $s; fix = $fix)          # outputs(sol).C_exchange: C given to the outside
 display(b)
 println("A5 imposed a_C: median $(round(median(b).time / 1e3; digits = 1)) µs, mean $(round(mean(b).time / 1e3; digits = 1)) µs, ",
@@ -125,7 +125,8 @@ s   = Settings()
 p   = Point(P = 5.0, T = 1600.0, phi = 0.05, Oex = 1e-4, C = 1e-4, H = 5e-2,
             solid = Composition(HARZBURGITE), melt = Composition(BASALT))
 ref = solve_point(p, src, s)
-fix = Fix(aC = exp(ref.inner.x), fH2 = exp(ref.inner.y), n = ref.inner.n, open = :O)   # n: mol fluid / g point
+o   = outputs(ref)
+fix = Fix(aC = exp(ref.eq.x), fH2 = o.fH2, n = o.n_fluid, open = :O)                   # n: mol fluid / g point
 b = @benchmark solve_point($p, $src, $s; fix = $fix)          # sol.point.Oex: the implied budget
 display(b)
 println("A6 fO2 from S = 1: median $(round(median(b).time / 1e3; digits = 1)) µs, mean $(round(mean(b).time / 1e3; digits = 1)) µs, ",

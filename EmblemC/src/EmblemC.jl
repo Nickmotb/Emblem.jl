@@ -7,7 +7,7 @@ module EmblemC
 using Emblem
 using Emblem: Point, Settings, TableSource, Workspace, PointState, Result, Fix, CPUDevice, CONVERGED, INVALID_INPUT,
               select_outputs, workspace, table_solid, checked_point, settings, logfO2_FMQ, logfO2_IW, GPA_TO_BAR,
-              _solve_point, _solve_at_fO2, _with_fO2, _record, _fe_curve, _water_capacity, _threaded!,
+              _solve_point, _record, _fe_curve, _water_capacity, _threaded!,
               MAX_EXOTIC
 
 include("layout.jl")
@@ -36,7 +36,6 @@ struct ExoMap
     nin::Int                                  # cell input stride: NIN + 2K
     ncin::Int                                 # capacity input stride: NCIN + 2K
 end
-const NOEXOMAP = ExoMap(0, ntuple(_ -> 0, Val(NEXO)), NIN, NCIN)
 
 # --- The map of the caller's names on the set src; nothing if a name is not one of its slices
 function _exomap(names::Vector{String}, src::TableSource)
@@ -101,12 +100,12 @@ end
 #     false if rejected
 @inline function _point(inp::Ptr{Float64}, k, src::TableSource, ex::ExoMap)
     n  = ex.nin
-    P, T, phi, Oex, C, H, xs, xm = ntuple(j -> _in(inp, k, j, n), Val(NIN))
+    P, T, phi, Oex, C, H, xs, xm, Td = ntuple(j -> _in(inp, k, j, n), Val(NIN))
     ys = _exo_rows(inp, k, n, NIN, ex); ym = _exo_rows(inp, k, n, NIN + ex.K, ex)
     okx = isfinite(xs) & isfinite(xm) & (0 <= xs <= 1) & (0 <= xm <= 1) & _exo_ok(ys) & _exo_ok(ym)
     cs = settings(src)
     ok, p = checked_point(P, T, phi, Oex, C, H, okx ? table_solid(xs, ys, src) : table_solid(0.0, cs),
-                          okx ? table_solid(xm, ym, src) : table_solid(1.0, cs))
+                          okx ? table_solid(xm, ym, src) : table_solid(1.0, cs), Td > 0 ? Td : NaN)     # none given: the default
     return ok & okx, p
 end
 
@@ -169,14 +168,13 @@ end
         return (0, 0, 0, 0)
     end
     lf = frame == FRAME_ABS ? fk : frame == FRAME_DFMQ ? fk + _fmq(ws, p, src) : fk + logfO2_IW(p.P * GPA_TO_BAR, p.T)
-    fix  = _with_fO2(Fix(), lf)
+    fix  = Fix(fO2 = lf)
     sp   = _statep(state, k)
     prev = unsafe_load(sp)
     warm = seeded && prev.result.status == CONVERGED
-    sol  = warm ? _solve_at_fO2(ws, p, src, s, fix, CPUDevice(), prev) :
-                  _solve_at_fO2(ws, p, src, s, fix, CPUDevice())
+    sol  = warm ? _solve_point(ws, p, src, s, CPUDevice(), prev; fix) : _solve_point(ws, p, src, s, CPUDevice(); fix)
     unsafe_store!(sp, PointState(sol))
-    _write!(out, k, sol.result, Float64(sol.Oex))
+    _write!(out, k, sol.result, sol.result.status == CONVERGED ? sol.point.Oex : NaN)
     unsafe_store!(out, (time_ns() - t0) / 1e3, (k - 1) * NOUT + OUT_US)
     unsafe_store!(status, Cint(sol.result.status), k)
     return (Int(warm), Int(!warm), 0, Int(sol.result.iters))
@@ -273,7 +271,7 @@ end
 function _bulk!(cell::C, ctx::Context, n::Int, out::Ptr{Float64}, status::Ptr{Cint}) where {C}
     t0 = time_ns()
     nt = n <= CHUNK ? 1 : min(length(ctx.ws), cld(n, CHUNK))
-    ch = clamp(n ÷ (8nt), 1, CHUNK)
+    ch = 1                                    # one cell at a time: slow neighbours do not queue on one task
     next = Threads.Atomic{Int}(1)
     if nt == 1
         _run!(cell, ctx, 1, next, n, n, out, status)
@@ -333,9 +331,9 @@ Base.@ccallable function emblem_settings(values::Ptr{Float64})::Cint
     (values == C_NULL || _ready()) && return ERR_ARGUMENT
     try
         v = ntuple(j -> unsafe_load(values, j), Val(NSET))
-        Pmax, XH = ntuple(j -> isnan(v[j]) ? Float64(getfield(SETTINGS, SETTING_NAMES[j])) : v[j], Val(NSET))
-        (isfinite(Pmax) && Pmax > 0 && 0 < XH < 1) || return ERR_ARGUMENT
-        NEXT[] = Settings(; extras = SETTINGS.extras, fluid_Pmax = Pmax, XH2_max = XH)
+        Pmax, sil, slo = ntuple(j -> isnan(v[j]) ? Float64(getfield(SETTINGS, SETTING_NAMES[j])) : v[j], Val(NSET))
+        (isfinite(Pmax) && Pmax > 0 && sil in (0.0, 1.0) && slo in (0.0, 1.0)) || return ERR_ARGUMENT
+        NEXT[] = Settings(; extras = SETTINGS.extras, fluid_Pmax = Pmax, silicate = sil == 1, slopes = slo == 1)
         return OK
     catch
         return ERR_INTERNAL

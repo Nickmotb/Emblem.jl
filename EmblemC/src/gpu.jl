@@ -116,8 +116,8 @@ _precision(::GPUDevice{B,T}) where {B,T} = T
 function _slot_bytes(::Type{T}, src::TableSource) where {T}
     sp = src.ts.spec
     hb = GPUBatch(T, Float64, _to(T, SETTINGS), sp, 1, _fix_type(T, Fix()))
-    return sum(sizeof, (hb.res, hb.inn, hb.pts, hb.pcs, hb.fix, hb.seedr, hb.seedi, hb.W, hb.Fv, hb.M, hb.wfl, hb.qfm,
-                        hb.emog, hb.LA, hb.LC, hb.nw, hb.Rs)) + sizeof(Int32)
+    return sum(sizeof, (hb.res, hb.eq, hb.pts, hb.pcs, hb.fix, hb.seed, hb.W, hb.Fv, hb.M, hb.wfl, hb.qfm, hb.emog,
+                        hb.LA, hb.LC, hb.nw, hb.Rs)) + sizeof(Int32)
 end
 
 # --- Node-local rank from the launcher (Slurm, Open MPI, MPICH/Intel MPI, PMI); 0 when not under one
@@ -141,6 +141,7 @@ function _calib_cells(n::Int, nin::Int = NIN)                   # nin: the conte
         x[4, k] = 10.0^(-4 + 2r()) * (r() < 0.5 ? -1 : 1)
         x[5, k], x[6, k] = 10.0^(-4 + 1.5r()), 10.0^(-3.5 + 2r())
         x[7, k], x[8, k] = r()^2, 1.0
+        x[9, k] = NaN                                           # Tdry: the default dry solidus
     end
     return x
 end

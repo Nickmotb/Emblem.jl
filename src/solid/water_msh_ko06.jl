@@ -92,7 +92,9 @@ function ah2o_fit(extra = (); Pmax = 35.0, λ = 0.0)
     x = [q[1] / 5 for q in Q]; y = [q[2] / 200 for q in Q]
     φ(r) = r > 0 ? r^2 * log(r) : 0.0
     A = [[φ(hypot(x[i] - x[j], y[i] - y[j])) + (i == j) * n * λ for i in 1:n, j in 1:n] [ones(n) x y]; [ones(n) x y]' zeros(3, 3)]
-    c = dense_solve(A, [[log(q[3]) for q in Q]; zeros(3)])
+    # Q's values are what the water-saturated runs need in all; the liquid beside them has its own a_H2O (liquid_aH2O),
+    # the correction is the rest
+    c = dense_solve(A, [[min(log(q[3]) - log(liquid_aH2O(Float64(q[1]), q[2] + T_ZERO_C)), 0.0) for q in Q]; zeros(3)])
     return _ah2o_pack(Val(n), x, y, c, Float64(Pmax))
 end
 

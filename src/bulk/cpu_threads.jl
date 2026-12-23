@@ -16,18 +16,15 @@ Accepted as `prev` by `solve_point` and as `state` entries by `solve_points!`.
 """
 struct PointState{F<:Real,E<:Tuple,G<:Real}
     result::Result{F,E}             # last solve
-    inner::InnerResult{F}           # inner state at its root (warm start)
+    eq::Equilibrium{F}              # its state (warm start)
     R::G                            # Fe³⁺/ΣFe the water curve was built at [-] (Float64; a dual solve's dual type)
 end
 
-PointState(o) = PointState(o.result, o.inner, convert(_rec_type(typeof(o.R)), o.R))
+PointState(o) = PointState(o.result, o.eq, convert(_rec_type(typeof(o.R)), o.R))
 
 # --- Unsolved placeholder (the next solve of the cell is cold)
-function PointState{F}(s::Settings = Settings()) where {F<:Real}
-    n = convert(F, NaN); v = SVector(ntuple(_ -> n, Val(N_SPECIES)))
-    return PointState(Result{F}(s), InnerResult{F}(n, n, n, n, v, v, Int32(0), false, false, false, false, false),
-                      convert(_rec_type(F), NaN))
-end
+PointState{F}(s::Settings = Settings()) where {F<:Real} =
+    PointState(Result{F}(s), Equilibrium{F}(), convert(_rec_type(F), NaN))
 
 
 # Bulk solve
@@ -38,7 +35,7 @@ end
                   ntasks = Threads.nthreads(), chunk = 0, batch = 2^16) -> out
 
 Solves every point of `pts` with the solid curves of `src`, writing `out[i]` (`Result`). Table sources run on
-`ntasks` tasks that take chunks of `chunk` points (0: automatic) as they finish; live sources solve one point at a
+`ntasks` tasks that take `chunk` points at a time (0: one) as they finish; live sources solve one point at a
 time. With `state` (one `PointState` per point), each point is seeded from its entry when that converged and the
 entry is overwritten. A point that throws is reported `NOT_SOLVED` (one warning per call). Element types:
 `typeof(Result{F}(s))` and `typeof(PointState{F}(s))`, with `F` the points' float type.
@@ -50,7 +47,7 @@ passes of the CPU solve run there: the results are the CPU's to the kernel preci
 `ntasks` CPU tasks, at an estimate of the solid's Fe³⁺/ΣFe (one pass).
 
 `fix`: imposed intensive variables (`Fix`), one for all points or a vector of one per point (same modes). On the GPU,
-each set of modes compiles its own kernel; a fixed fO2 is one inner solve per point (no outer root).
+each set of modes compiles its own kernel.
 """
 function solve_points!(out::AbstractVector{<:Result}, pts::AbstractVector{<:Point}, src::RecordSource,
                        s::Settings = Settings(), dev::Device = CPUDevice(); state = nothing, fix = Fix(),
@@ -68,7 +65,7 @@ function solve_points!(out::AbstractVector{<:Result}, pts::AbstractVector{<:Poin
     dev isa GPUDevice && return _gpu_points!(out, pts, src, s, dev, state, ntasks, batch, fix)
     errs = _BulkErrors()
     if _bulk_threaded(src) && ntasks > 1 && n > 1
-        ch   = chunk > 0 ? Int(chunk) : clamp(n ÷ (8ntasks), 1, 64)
+        ch   = chunk > 0 ? Int(chunk) : 1                # one at a time: the few costly points sit together and would queue in a chunk
         next = Threads.Atomic{Int}(1)
         tasks = [Threads.@spawn(_bulk_worker!(out, state, pts, src, s, dev, next, ch, errs, fix))
                  for _ in 1:min(Int(ntasks), cld(n, ch))]

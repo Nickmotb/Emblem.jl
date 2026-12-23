@@ -50,6 +50,12 @@ const CACL_PB = (P0 = 25.0, T0 = 2900.0, dTdP = 76.0)
 # --- Keppler form, f [GPa]; A [ppm bar⁻ⁿ], ΔH [J mol⁻¹], ΔV [m³ mol⁻¹] → wt%
 @inline _keppler(f, P, T, A, n, ΔH, ΔV) = 1e-4A * (1e4f)^n * exp(-(ΔH + ΔV * 1e9P) / (R_GAS * T))
 
+# --- The same within the data's box, (Plo, Phi) [GPa] and (Tlo, Thi) [K]
+@inline function _keppler(P, T, Pb::NTuple{2}, Tb::NTuple{2}, A, n, ΔH, ΔV)
+    Pc, Tc = clamp(P, Pb...), clamp(T, Tb...)
+    return _keppler(fh2o_ps94(Pc, Tc), Pc, Tc, A, n, ΔH, ΔV)
+end
+
 # --- In-house fit within its calibration box
 @inline function _nam_fit(fit, P, T, n)
     Pc = clamp(P, fit.box[1]...); Tc = clamp(T, fit.box[2]...)
@@ -75,30 +81,35 @@ function nam_laws(P, T, m::UInt32 = NAM_ALL)
     F = NAM_FIT
     z = zero(promote_type(typeof(P), typeof(T), Float64))
     h(s) = nam_has(m, getfield(NAM_SLOT, s))
-    # olivine: Dong et al. (2021) water-saturated fit, ln C = (n/2) ln fH2O + b/T, n 0.6647, b 4905.54 K (Guimond et al.
-    # 2022, Table 1: A 4.6838e-2 ppm bar^-n/2 = 1e-4^(n/2)), on the Withers et al. (2012) FTIR scale (0.633 x Bell 2003)
-    ol = h(:ol) ? (Po = clamp(P, 0.01, 14.2); To = clamp(T, 1200.0, 2400.0);
-                   1e-4exp(0.5 * 0.6647 * log(fh2o_ps94(Po, To)) + 4905.5403 / To)) : z
-    Px, Tx = clamp(P, 0.01, 14.0), clamp(T, 500.0, 1500.0)
-    Ta = max(Tx, 1073.0)                                                                        # Al term: data from 800 °C
-    fx = h(:opx) || (h(:opxAl) && Ta == Tx) ? fh2o_ps94(Px, Tx) : z
-    opx   = h(:opx) ? _keppler(fx, Px, Tx, 0.01354, 1.0, -4563.0, 12.1e-6) : z                     # Mierdel et al. 2007, En
-    opxAl = h(:opxAl) ? _keppler(Ta == Tx ? fx : fh2o_ps94(Px, Ta), Px, Ta, 0.042, 0.5, -79685.0, 11.3e-6) : z  # ... Al
-    # cpx: pure diopside and its Al term (per IV-Al p.f.u., the CaTs fraction), Gavrilenko (2008, thesis; Bell et al.
-    # 1995 IR calibration) Tables 3.1-5 (2-10 GPa, 700-1100 °C) and 3.1-6 (Di-CaTs, 1.5-2.5 GPa, 900-1100 °C),
-    # refitted on PS94 fH2O with n = 1/2 (her fit: n = 1 on Holland & Powell 1998 fH2O); the Al term shares ΔV
-    di = h(:di) ? (Pd = clamp(P, 0.01, 10.0); Td = clamp(T, 973.15, 1373.15);
-                   _keppler(fh2o_ps94(Pd, Td), Pd, Td, 5.556, 0.5, 1005.0, 8.033e-6)) : z
-    cpxAl = h(:cpxAl) ? (Pk = clamp(P, 0.01, 2.5); Tk = clamp(T, 1173.15, 1373.15);
-                         _keppler(fh2o_ps94(Pk, Tk), Pk, Tk, 0.1134, 0.5, -75381.0, 8.033e-6)) : z
-    jd = h(:jd) ? (Pc = clamp(P, 1e-4, 10.0); Tc = clamp(T, 873.0, 973.0);
-                   _keppler(fh2o_ps94(Pc, Tc), Pc, Tc, 7.144, 0.5, 0.0, 8.019e-6)) : z                # Bromiley & Keppler 2004
-    grt = h(:grt) ? _nam_fit(F.grt, P, T, 0.5) : z                       # pyrope, Bell-scale studies (NAMfits)
+    # Olivine, pyroxenes, garnet, high-P clinoenstatite, wadsleyite, ringwoodite: Keppler form fitted in ln C, studies
+    # weighted alike, every run at the a_H2O EMBLEM gives it (beside excess water: the silicate-bearing liquid's, default
+    # dry solidus; beside a melt of measured water: the melt law's). Boxes: the data's P and T.
+    # olivine: 179 runs, 0.3-14.5 GPa, on the Withers et al. (2012) FTIR scale (0.633 x Bell 2003)
+    ol = h(:ol) ? _keppler(P, T, (0.01, 14.5), (983.15, 2273.15), 0.00866424, 1.0, 10472.3, 8.959e-6) : z
+    # opx: 49 runs, 0.2-7.5 GPa (Rauch & Keppler 2002, Mierdel & Keppler 2004, Mierdel et al. 2007, Kovács et al. 2012,
+    # Férot & Bolfan-Casanova 2012, Tenner et al. 2009, Novella et al. 2014); the Al term on the record's Al weight
+    Px, Tx = clamp(P, 0.01, 7.5), clamp(T, 973.15, 1708.15)
+    fx = h(:opx) || h(:opxAl) ? fh2o_ps94(Px, Tx) : z
+    opx   = h(:opx) ? _keppler(fx, Px, Tx, 0.00228328, 1.0, -23334.2, 13.27e-6) : z
+    opxAl = h(:opxAl) ? _keppler(fx, Px, Tx, 320.692, 0.5, 6567.9, 10.17e-6) : z
+    # cpx: diopside and its Al term (per IV-Al p.f.u., the CaTs fraction), 45 runs, 1.5-10 GPa: Gavrilenko (2008, thesis;
+    # Bell et al. 1995 IR calibration), Kovács et al. 2012, and beside melt Aubaud et al. 2008, Tenner et al. 2009,
+    # Novella et al. 2014
+    Pd, Td = clamp(P, 0.01, 10.0), clamp(T, 973.15, 1713.15)
+    fd = h(:di) || h(:cpxAl) ? fh2o_ps94(Pd, Td) : z
+    di    = h(:di) ? _keppler(fd, Pd, Td, 180.119, 0.5, 35283.7, 7.832e-6) : z
+    cpxAl = h(:cpxAl) ? _keppler(fd, Pd, Td, 2.4877, 0.5, -33423.8, 3.32e-6) : z
+    jd = h(:jd) ? _keppler(P, T, (1e-4, 10.0), (873.0, 973.0), 7.144, 0.5, 0.0, 8.019e-6) : z         # Bromiley & Keppler 2004
+    # garnet: 48 runs, 1.5-12 GPa (pyrope, Bell scale: Lu & Keppler 1997, Withers et al. 1998, Mookherjee & Karato 2010,
+    # Chen et al. 2025; beside melt Hauri et al. 2006, Adam et al. 2016, Aubaud, Tenner, Novella)
+    grt = h(:grt) ? _keppler(P, T, (0.01, 12.0), (1273.0, 1713.15), 0.75666, 0.5, -7536.4, 4.763e-6) : z
     coe = h(:coe) ? 1e-4max(-49.0 + 6.0clamp(P, 1e-4, 10.0) + 0.06clamp(T, 800.0, 1073.0), 0.0) : z
-    wa  = h(:wa) ? _nam_fit(F.wa, P, T, 1.0) : z
-    ri  = h(:ri) || h(:ak) ? _nam_fit(F.ri, P, T, 1.0) : z
-    hpx = h(:hpx) ? (hp = F.hpx; Ph = clamp(P, hp.box[1]...); Th = clamp(T, hp.box[2]...);
-                     1e-4hp.p[1] * fh2o_ps94(Ph, Th)^0.5 * exp(-(hp.p[2] + 1e9hp.p[3] * Ph) / (R_GAS * Th))) : z
+    # wadsleyite: 55 runs (Dong et al. 2021's table, Fei & Katsura 2021, Litasov et al. 2011 with its melts' measured water)
+    wa  = h(:wa) ? _keppler(P, T, (13.5, 21.0), (1473.15, 2373.15), 82.4386, 1.0, 67994.8, 11.9e-6) : z
+    # ringwoodite: 21 runs (Dong et al. 2021's table)
+    ri  = h(:ri) || h(:ak) ? _keppler(P, T, (16.5, 23.2), (1673.15, 2073.15), 0.00638893, 1.0, -22285.2, 9.601e-6) : z
+    # high-P clinoenstatite: 13 runs (Withers & Hirschmann 2007, Tenner et al. 2012)
+    hpx = h(:hpx) ? _keppler(P, T, (8.0, 13.4), (1373.15, 1723.15), 0.108704, 0.5, -27033.0, 3.123e-6) : z
     # stishovite: Chen et al. 2024 (Al term left out) below the CaCl2-type transition, CaCl2-type fit at and above it
     st = h(:st) ? (Ps = clamp(P, 0.01, 60.01); Ts = clamp(T, 800.0, 1500.0);
                    P < cacl_boundary(T) ? 1e-4 * 24.0 * fh2o_ps94(Ps, Ts)^0.5 * exp(-(-3065.0 + 4.29e-6 * 1e9Ps) / (R_GAS * Ts)) :

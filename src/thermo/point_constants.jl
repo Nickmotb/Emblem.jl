@@ -24,22 +24,5 @@ function logfO2_EMOG(Pbar, T)
     return -ΔG / (2convert(F, R_GAS) * T * convert(F, LN10))
 end
 
-# --- ln φ of pure water (ZD09; point_constants adds Δ_H2O, PS94); 0 (ideal) where the EoS has no root
-function lnphi_H2O_pure(Pbar, T)
-    F  = float_type(Pbar, T)
-    x  = SVector{N_SPECIES,F}(ntuple(i -> i == SP.H2O ? one(F) : zero(F), N_SPECIES))
-    lp = zd09(x, Pbar, T).lnφ[SP.H2O]
-    return isfinite(lp) ? lp : zero(lp)
-end
-
-# --- Point constants constructor; the water activity's reference is the fluid's pure water (ZD09 + Δ_H2O). Up to
-#     PURE_PCAP the pure-water ZD09 solve of the shift is at this (P, T): used for both (the same call)
-function point_constants(Pbar, T)
-    d  = _pure_shift(Pbar, T)
-    lz = d.lnφ_H2O_zd09
-    lp = d.held ? lnphi_H2O_pure(Pbar, T) : (isfinite(lz) ? lz : zero(lz))
-    lnK = lnK_formation(Pbar, T)
-    fE  = logfO2_EMOG(Pbar, T)
-    return PointConstants(lnK, fE, lnK[SP.CO2] + lnK_melt(Pbar, T, MELT_C.CO2), lnB_carbonate_liquid(Pbar, T, fE, MELT_C.ΔHf),
-                          lnK[SP.CO] + lnK_melt(Pbar, T, MELT_C.CO), lp + d.dlnφ[SP.H2O], d.dlnφ, d.dV)
-end
+# --- Constants of a point
+point_constants(Pbar, T) = PointConstants(lnK_formation(Pbar, T), logfO2_EMOG(Pbar, T))

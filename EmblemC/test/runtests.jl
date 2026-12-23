@@ -1,7 +1,7 @@
 # EmblemC entry points called as Julia functions on the :coarse tables identical to EMBLEM's own point solves,
 # warm starts, imposed fO2 in each frame, invalid input, timing counters, per-call allocation.
 using EmblemC, Emblem, Test
-using Emblem: _solve_point, _solve_at_fO2, _with_fO2, Fix, PointState, CPUDevice, CONVERGED, INVALID_INPUT, table_solid,
+using Emblem: _solve_point, solve_at_fO2, PointState, CPUDevice, CONVERGED, INVALID_INPUT, table_solid,
               workspace, logfO2_IW, GPA_TO_BAR, water_capacity, delta_IW
 using EmblemC: NIN, NOUT, NSTATE, SETTINGS, OK, FRAME_ABS, FRAME_DFMQ, FRAME_DIW, emblem_init, emblem_layout,
                emblem_reset_state, emblem_solve_cells, emblem_solve_cell, emblem_solve_cells_at_fO2, emblem_last_timing,
@@ -95,8 +95,8 @@ core(r) = (getfield(r, i) for i in 3:2+length(EmblemC.CORE_NAMES))
             @test emblem_solve_cells_at_fO2(Cint(m), pointer(xs), pointer(fo), frame, pointer(sf), Cint(0),
                                             pointer(of), pointer(stf)) == OK
             @test filter(1:m) do k
-                ref = _solve_at_fO2(ws, point(xs, k), src, SETTINGS, _with_fO2(Fix(), fo[k] + shift(k)), CPUDevice())
-                !(isequal(ref.result.logfO2, of[1, k]) && isequal(Float64(ref.Oex), of[end, k]))
+                ref = solve_at_fO2(point(xs, k), src, SETTINGS, fo[k] + shift(k))
+                !(isequal(ref.result.logfO2, of[1, k]) && isequal(ref.Oex, of[end, k]))
             end == Int[]
         end
         fo .= 0.0                                                     # ΔFMQ = 0
@@ -144,7 +144,7 @@ core(r) = (getfield(r, i) for i in 3:2+length(EmblemC.CORE_NAMES))
         sol = _solve_point(ws, point(x, k), src, SETTINGS, CPUDevice())
         q  = sol.point
         tm = Emblem.point_terms(q, Emblem.point_constants(q.P * GPA_TO_BAR, q.T), SETTINGS, sol.curves.fe, sol.curves.water, sol.fix)
-        x1 = [x[1, k], x[2, k], x[7, k], x[8, k], Emblem.solid_R(sol.record.scan, tm.iron_solid, sol.result.logfO2)]
+        x1 = [x[1, k], x[2, k], x[7, k], x[8, k], Emblem.solid_R(sol.record.scan, tm.iron_solid, sol.result.O_solid)]
         o1 = zeros(2); s1 = zeros(Cint, 1)
         @test EmblemC.emblem_capacity_cells(Cint(1), pointer(x1), pointer(o1), pointer(s1)) == OK
         @test o1[1] == sol.result.Csat_solid && o1[2] == sol.result.Csat_melt
@@ -205,13 +205,14 @@ core(r) = (getfield(r, i) for i in 3:2+length(EmblemC.CORE_NAMES))
     end
 
     @testset "Settings: before init, NaN = default, solves follow them" begin
-        v(a...) = collect(Float64, a)
-        @test emblem_settings(pointer(v(-1.0, NaN))) == EmblemC.ERR_ARGUMENT     # Pmax > 0
-        @test emblem_settings(pointer(v(NaN, 1.0))) == EmblemC.ERR_ARGUMENT      # XH2 ceiling in (0, 1)
-        @test emblem_settings(pointer(v(10.0, 0.2))) == OK
+        v(a...) = (w = fill(NaN, EmblemC.NSET); w[1:length(a)] .= a; w)       # the rest NaN: defaults
+        @test emblem_settings(pointer(v(-1.0))) == EmblemC.ERR_ARGUMENT          # Pmax > 0
+        @test emblem_settings(pointer(v(NaN, 0.5, NaN))) == EmblemC.ERR_ARGUMENT # silicate, slopes: 0 or 1
+        @test emblem_settings(pointer(v(NaN, 0.0, 1.0))) == OK && !EmblemC.NEXT[].silicate && EmblemC.NEXT[].slopes
+        @test emblem_settings(pointer(v(10.0))) == OK
         @test emblem_init(Base.unsafe_convert(Cstring, GEN), Base.unsafe_convert(Cstring, "coarse"), Cint(1), Cint(64)) == OK
         s = EmblemC.CTX[].settings
-        @test s.fluid_Pmax == 10.0 && s.XH2_max == 0.2 && s.extras == SETTINGS.extras
+        @test s.fluid_Pmax == 10.0 && s.extras == SETTINGS.extras && s.silicate && !s.slopes
         @test emblem_settings(pointer(v(NaN, NaN))) == EmblemC.ERR_ARGUMENT      # after init: refused
         m = 60; xm = x[:, 1:m]; sm = zeros(NSTATE, m); om = zeros(NOUT, m); stm = zeros(Cint, m)
         emblem_reset_state(Cint(m), pointer(sm))
@@ -226,6 +227,23 @@ core(r) = (getfield(r, i) for i in 3:2+length(EmblemC.CORE_NAMES))
         @test nd > 0                                                  # cells above 10 GPa see the lower fluid_Pmax
         @test emblem_finalize() == OK
         @test emblem_settings(pointer(v(NaN, NaN))) == OK && EmblemC.NEXT[] == SETTINGS
+    end
+
+    @testset "Slope of dT in the melt fraction = the difference of two solves, without melt from the first melt on" begin
+        s = Settings(; extras = SETTINGS.extras, slopes = true)
+        idT, idF = findfirst(==(:dT), EmblemC.EXTRA_NAMES), findfirst(==(:ddT_dphi), EmblemC.EXTRA_NAMES)
+        ex(phi, H; T = 1300.0) = _solve_point(ws, Point(P = 2.0, T = T, phi = phi, Oex = 1e-4, C = 1e-4, H = H, solid = table_solid(0.2),
+                                                        melt = table_solid(1.0)), src, s, CPUDevice()).result.extras
+
+        # Without melt below the carbonated solidus, and with melt
+        for (phi, F1, H, T) in ((0.0, 1e-7, 1e-6, 1100.0), (0.02, 0.02, 2e-3, 1300.0))
+            h = max(1e-6, 1e-3F1)
+            d = (ex(F1 + h, H; T)[idT] - ex(F1, H; T)[idT]) / h
+            @test d < -100 && isapprox(ex(phi, H; T)[idF], d; rtol = 1e-2)
+        end
+
+        wet = ex(0.0, 5e-2)                                           # a liquid with silicate: no slope, S_eq to start from
+        @test isnan(wet[idF]) && wet[findfirst(==(:S_eq), EmblemC.EXTRA_NAMES)] > 0
     end
 
     @testset "Exotic slices by name: setup, strides, solves and capacities = Julia" begin

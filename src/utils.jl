@@ -18,14 +18,10 @@
 # --- Logistic smoother, used to remove step discontinuities for solver terms.
 @inline logistic(z) = z >= 0 ? 1 / (1 + exp(-z)) : exp(z) / (1 + exp(z))
 
-# --- Smooth maximum of a and b (log-sum-exp with sharpness β)
-@inline function softmax2(a, b, β)
-    m = max(a, b)
-    return m + log(exp(β * (a - m)) + exp(β * (b - m))) / β
-end
-
-# --- Smooth ceiling
-@inline softcap(v, cap; sharpness = 30) = max(zero(v), -softmax2(-v, -cap, sharpness / cap))
+# --- The struct x with some fields changed: altered(x; name = value, ...)
+@inline altered(x; kw...) = _altered(x, values(kw))
+@generated _altered(x::T, kw::NamedTuple{K}) where {T,K} =
+    Expr(:call, T, (k in K ? :(kw.$k) : :(x.$k) for k in fieldnames(T))...)
 
 # --- A x = b solve by Gaussian elimination with partial pivoting (used on the host stage when quick)
 function dense_solve(A::AbstractMatrix, b::AbstractVector)

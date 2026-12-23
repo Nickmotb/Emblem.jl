@@ -7,13 +7,13 @@ module emblem_api
   implicit none
 
   logical, parameter :: EMB_LIB_PRESENT = .false.
-  integer(c_int), parameter :: EMB_NIN               = 8
-  integer(c_int), parameter :: EMB_NOUT              = 47
-  integer(c_int), parameter :: EMB_NSTATE            = 68
-  integer(c_int), parameter :: EMB_NEXTRA            = 29
+  integer(c_int), parameter :: EMB_NIN               = 9
+  integer(c_int), parameter :: EMB_NOUT              = 52
+  integer(c_int), parameter :: EMB_NSTATE            = 82
+  integer(c_int), parameter :: EMB_NEXTRA            = 34
   integer(c_int), parameter :: EMB_NTIMING           = 9
   integer(c_int), parameter :: EMB_NDEVICE           = 8
-  integer(c_int), parameter :: EMB_NSET              = 2
+  integer(c_int), parameter :: EMB_NSET              = 3
   integer(c_int), parameter :: EMB_NCIN              = 5
   integer(c_int), parameter :: EMB_NCOUT             = 2
   integer(c_int), parameter :: EMB_NIWIN             = 3
@@ -43,8 +43,6 @@ module emblem_api
   ! Cell status (EMBLEM Status)
   integer(c_int), parameter :: EMB_ST_NOT_SOLVED     = 0
   integer(c_int), parameter :: EMB_ST_CONVERGED      = 1
-  integer(c_int), parameter :: EMB_ST_BRACKET_FAILED = 2
-  integer(c_int), parameter :: EMB_ST_MAXITER_REACHED = 3
   integer(c_int), parameter :: EMB_ST_CLOSURE_FAILED = 4
   integer(c_int), parameter :: EMB_ST_DEFERRED       = 5
   integer(c_int), parameter :: EMB_ST_OVER_BUDGET    = 6
@@ -60,6 +58,7 @@ module emblem_api
   integer(c_int), parameter :: EMB_IN_H              = 6
   integer(c_int), parameter :: EMB_IN_x_solid        = 7
   integer(c_int), parameter :: EMB_IN_x_melt         = 8
+  integer(c_int), parameter :: EMB_IN_Tdry           = 9
   ! OUT rows
   integer(c_int), parameter :: EMB_OUT_logfO2        = 1
   integer(c_int), parameter :: EMB_OUT_O_solid       = 2
@@ -107,7 +106,12 @@ module emblem_api
   integer(c_int), parameter :: EMB_OUT_XH2_melt      = 44
   integer(c_int), parameter :: EMB_OUT_Cw_solid      = 45
   integer(c_int), parameter :: EMB_OUT_solve_us      = 46
-  integer(c_int), parameter :: EMB_OUT_Oex           = 47
+  integer(c_int), parameter :: EMB_OUT_dT            = 47
+  integer(c_int), parameter :: EMB_OUT_ddT_dphi      = 48
+  integer(c_int), parameter :: EMB_OUT_ddT_dT        = 49
+  integer(c_int), parameter :: EMB_OUT_S_eq          = 50
+  integer(c_int), parameter :: EMB_OUT_w_silicate    = 51
+  integer(c_int), parameter :: EMB_OUT_Oex           = 52
   ! TIMING rows
   integer(c_int), parameter :: EMB_TIMING_wall_s     = 1
   integer(c_int), parameter :: EMB_TIMING_busy_max_s = 2
@@ -129,7 +133,8 @@ module emblem_api
   integer(c_int), parameter :: EMB_DEVICE_precision  = 8
   ! SET rows
   integer(c_int), parameter :: EMB_SET_fluid_Pmax    = 1
-  integer(c_int), parameter :: EMB_SET_XH2_max       = 2
+  integer(c_int), parameter :: EMB_SET_silicate      = 2
+  integer(c_int), parameter :: EMB_SET_slopes        = 3
   ! CIN rows
   integer(c_int), parameter :: EMB_CIN_P             = 1
   integer(c_int), parameter :: EMB_CIN_T             = 2

@@ -1,7 +1,9 @@
-# Solver: inner C-H-fluid closure at a trial fO2, joint Newton with fO2, outer fO2 root
+# Solver: carbon, hydrogen, oxygen and silicate balances of a point with its liquids, in one Newton
 # ======================================================================================================
 # ======================================================================================================
 
-include("inner_closure.jl")
-include("joint.jl")
-include("outer_fO2.jl")
+include("system.jl")
+include("newton.jl")
+include("start.jl")
+include("equilibrate.jl")
+include("partition.jl")

@@ -28,8 +28,7 @@ end
     real = isdir(joinpath(GEN_DIR, "default"))
     src  = real ? TableSource(:default) : TableSource(synthetic_set(mktempdir()))
     sA   = Settings()
-    sF   = Settings(tol = 1e-14, tol_floor = 1e-18, f_tol = 1e-14, inner_tol = 1e-14, phi_tol = 1e-14, maxiter = 300,
-                    inner_maxiter = 200)
+    sF   = Settings(tol = 1e-11, tol_floor = 1e-15, closure_tol = 1e-13)
     mk(v) = Point(P = v[1], T = v[2], phi = v[3], Oex = v[4], C = v[5], H = v[6], solid = table_solid(v[7], src),
                   melt = table_solid(v[8], src))
     out(sol) = (r = sol.result; [r.logfO2, r.Csat_solid, r.Csat_melt, r.H_solid, r.O_solid])

@@ -72,12 +72,6 @@ const OX_CATIONS = SVector(1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0)
 # --- Moles of Fe per gram of phase [mol g⁻¹]
 @inline iron_moles(c::Composition{F}) where {F} = c[OX.FeO] / convert(F, OX_MASS[OX.FeO])
 
-# --- Molar Fe/(Fe+Mg)
-@inline function FeMg(c::Composition)
-    n = oxide_moles(c)
-    return n[OX.FeO] / (n[OX.FeO] + n[OX.MgO])
-end
-
 
 # Fluid
 # ======================================================================================================
@@ -100,12 +94,6 @@ const NU_EXO = 2 .* NU_O2 .- NU_H2                                      # excess
 struct PointConstants{F<:Real}
     lnK::SVector{N_SPECIES,F}     # Pointwise formation constant lnK at given P-T per species
     logfO2_EMOG::F                # log10 fO2 of the EMOG(D) buffer
-    lnB_CO2::F                    # ln(K f) of CO2 in the melt at a_C = fO2 = 1: gas + incorporation (thermo/melt_solubility.jl)
-    lnB_liq::F                    # ln of f_CO2 over the carbonate liquid's, at a_C = fO2 = 1
-    lnB_CO::F                     # ln(K f) of CO in the melt at a_C = fO2 = 1
-    lnphi_H2O::F                  # ln φ of pure water (reference of the water activity; PS94 to 10 GPa)
-    dlnφ::SVector{N_SPECIES,F}    # pure-species references on ZD09's ln φ (pure_shift: PS94 H2O and CO2)
-    dV::SVector{N_SPECIES,F}      # and on its molar volume [cm³ mol⁻¹], × x_i
 end
 
 
@@ -153,7 +141,8 @@ Contained structure for a pointwise solve. Budgets are defined as mass fractions
 of its rock (solid + silicate melt, volatiles not counted); so is the melt fraction `phi`.
 Excess oxygen `Oex` (signed; relative to FeO, elemental C and H₂O), carbon `C` and
 hydrogen `H` (as H₂O-equivalent). "Solid" and "melt" are composition fields for their
-respective phase.
+respective phase. `Tdry` (optional): the dry melting temperature of the parcel at its melt fraction [K], for the
+silicate in the liquid (`Settings.silicate`); the default dry solidus when left out.
 """
 struct Point{F<:Real}
     P::F                    # pressure [GPa]
@@ -164,7 +153,8 @@ struct Point{F<:Real}
     H::F                    # hydrogen budget as H2O-equivalent mass fraction [-]
     solid::Composition{F}   # solid oxide composition
     melt::Composition{F}    # melt oxide composition
-    function Point{F}(P, T, phi, Oex, C, H, solid::Composition, melt::Composition) where {F<:Real}
+    Tdry::F                 # dry melting temperature of the parcel at its melt fraction [K]; NaN: the default dry solidus
+    function Point{F}(P, T, phi, Oex, C, H, solid::Composition, melt::Composition, Tdry = NaN) where {F<:Real}
         all(isfinite, (P, T, phi, Oex, C, H)) ||
             throw(ArgumentError("Point: P, T, phi, Oex, C, H must be finite, got $((P, T, phi, Oex, C, H))"))
         P >= 0        || throw(ArgumentError("Point: P must be ≥ 0 GPa, got $P"))
@@ -172,30 +162,31 @@ struct Point{F<:Real}
         0 <= phi <= 1 || throw(ArgumentError("Point: phi must be in [0, 1], got $phi"))
         C >= 0        || throw(ArgumentError("Point: C must be ≥ 0, got $C"))
         H >= 0        || throw(ArgumentError("Point: H must be ≥ 0, got $H"))
-        return new{F}(P, T, phi, Oex, C, H, Composition{F}(solid.w), Composition{F}(melt.w))
+        (isnan(Tdry) || (isfinite(Tdry) && Tdry > 0)) || throw(ArgumentError("Point: Tdry must be > 0 K or NaN, got $Tdry"))
+        return new{F}(P, T, phi, Oex, C, H, Composition{F}(solid.w), Composition{F}(melt.w), Tdry)
     end
     # Unchecked constructor for internal (GPU) use. Avoids throwing so kernel-safe.
     Point{F}(::Val{:unchecked}, P::F, T::F, phi::F, Oex::F, C::F, H::F, solid::Composition{F},
-             melt::Composition{F}) where {F<:Real} = new{F}(P, T, phi, Oex, C, H, solid, melt)
+             melt::Composition{F}, Tdry::F) where {F<:Real} = new{F}(P, T, phi, Oex, C, H, solid, melt, Tdry)
 end
 
 # --- Helper routine that validates a point. Validation exits on a boolean so that it does not throw crashing the julia session.
 #     (used mostly by EmblemC and its wrappers)
 @inline function checked_point(P::F, T::F, phi::F, Oex::F, C::F, H::F, solid::Composition{F},
-                               melt::Composition{F}) where {F<:Real}
+                               melt::Composition{F}, Tdry::F = convert(F, NaN)) where {F<:Real}
     ok = isfinite(P) & isfinite(T) & isfinite(phi) & isfinite(Oex) & isfinite(C) & isfinite(H) &
-         (P >= 0) & (T > 0) & (0 <= phi <= 1) & (C >= 0) & (H >= 0)
+         (P >= 0) & (T > 0) & (0 <= phi <= 1) & (C >= 0) & (H >= 0) & (isnan(Tdry) | (isfinite(Tdry) & (Tdry > 0)))
     z, o = zero(F), one(F)
     # renormalised as the constructor does
-    return ok ? (true, Point{F}(Val(:unchecked), P, T, phi, Oex, C, H, Composition{F}(solid.w), Composition{F}(melt.w))) :
-                (false, Point{F}(Val(:unchecked), o, o, z, z, z, z, solid, melt))
+    return ok ? (true, Point{F}(Val(:unchecked), P, T, phi, Oex, C, H, Composition{F}(solid.w), Composition{F}(melt.w), Tdry)) :
+                (false, Point{F}(Val(:unchecked), o, o, z, z, z, z, solid, melt, convert(F, NaN)))
 end
 
 # --- Input type promotion (set → float → dual)
-function Point(; P, T, phi, Oex, C, H, solid::Composition, melt::Composition)
+function Point(; P, T, phi, Oex, C, H, solid::Composition, melt::Composition, Tdry = NaN)
     F = promote_type(typeof(P), typeof(T), typeof(phi), typeof(Oex), typeof(C), typeof(H),
                      eltype(solid.w), eltype(melt.w))
-    return Point{F}(P, T, phi, Oex, C, H, solid, melt)
+    return Point{F}(P, T, phi, Oex, C, H, solid, melt, Tdry)
 end
 
 # --- Flexible tag, known at compile tile and containing the information in the field name itself.
@@ -214,22 +205,16 @@ Base.@kwdef struct Settings{F<:AbstractFloat,X<:Tuple}
     melt_H2::MeltH2Model            = H2_BASALT         # melt H2 solubility constants
     C_ramp::F                       = 0.01              # solid-carbon ramp width below saturation [log10 aC]
     carbonate_width::F              = 0.05              # graphite ⇄ carbonate switch width around EMOG(D) [log10 fO2]
-    XH2_max::F                      = 0.3               # melt H2 mole-fraction ceiling
-    fluid_Pmax::F                   = 25.0              # GPa; above it the fluid is ideal pure water
-    inner_tol::F                    = 1e-12             # inner closure residual tolerance (log units)
-    phi_tol::F                      = 1e-8              # inner ln φ change tolerance
-    inner_maxiter::Int              = 50                # inner iterations (per loop)
-    phi_lag::Int                    = 10                # lagged φ refreshes before escalation (CPU) / acceleration (GPU)
-    tr_radius::F                    = 2.0               # initial trust radius of the inner Newton [log units]
-    tol::F                          = 1e-8              # relative O-residual tolerance
-    tol_floor::F                    = 1e-12             # absolute tolerance floor
-    closure_tol::F                  = 1e-6              # C/H closure tolerance
-    maxiter::Int                    = 100               # outer fO2 iterations
-    outer_step::F                   = 10.0              # longest outer Newton step [log10 fO2]
-    f_tol::F                        = 1e-8              # outer stop once the predicted Newton step is below this [log10 fO2]
-    logfO2_lo::F                    = -120.0            # outer bracket, lower end
-    logfO2_hi::F                    = 40.0              # outer bracket, upper end
-    carbonate::Bool                 = true              # silicate carbonate cap (EMOG/D); false: pure C-O-H, graphite at any fO2, no carbonate
+    fluid_Pmax::F                   = 25.0              # GPa; above it the liquids hold water, carbonate and silicate alone
+    closure_tol::F                  = 1e-12             # closure of carbon, hydrogen and the liquids (log units)
+    tol::F                          = 1e-8              # closure of the oxygen, relative to its budget
+    tol_floor::F                    = 1e-12             # and its floor, relative to C + H + iron
+    maxiter::Int                    = 60                # Newton steps for one set of liquids
+    logfO2_lo::F                    = -120.0            # log10 fO2 beyond which the budget is reported under or over what the
+    logfO2_hi::F                    = 40.0              #   hosts can hold
+    carbonate::Bool                 = true              # solid carbonate (EMOG/D); false: graphite at any fO2
+    silicate::Bool                  = true              # the free fluid holds silicate; false: pure C-O-H fluid
+    slopes::Bool                    = false             # the outputs ddT_dphi and ddT_dT are computed (two more seeded solves per point, three without melt; CPU)
     extras::X                       = ()                # outputs carried in Result.extras (select_outputs); none by default
 end
 Settings{F}(; extras::Tuple = (), kw...) where {F<:AbstractFloat} = Settings{F,typeof(extras)}(; extras, kw...)
@@ -344,7 +329,7 @@ GPUDevice(backend; devices = nothing, precision::Type{<:AbstractFloat} = Float32
 # --- Kernel float type
 @inline _precision(::GPUDevice{B,T}) where {B,T} = T
 
-# --- Full profile: coupled (z, ln φ) escalation and nested fallback compiled in
+# --- Full profile (the CPU's): what no kernel can do
 @inline _full(::CPUDevice) = true
 @inline _full(::GPUDevice) = false
 
@@ -360,17 +345,15 @@ Outcome of a solve, `Result.status`.
 |        status         |                                     meaning                                           |
 |        ------         |                               -------------------                                     |
 |   `NOT_SOLVED`        |   placeholder, no solve ran                                                           |
-|   `CONVERGED`         |   root found, C and H closed (and S = 1 with a fluid)                                 |
-|   `BRACKET_FAILED`    |   the outer bracket could not be closed                                               |
-|   `MAXITER_REACHED`   |   outer iteration limit (`Settings.maxiter`)                                          |
-|   `CLOSURE_FAILED`    |   the inner C-H-fluid closure did not converge at the final fO2                       |
+|   `CONVERGED`         |   all balances closed, with the liquids that are stable                               |
+|   `CLOSURE_FAILED`    |   no such state found                                                                 |
 |   `DEFERRED`          |   handed back by the GPU profile; re-solved on the CPU by the bulk drivers            |
 |   `OVER_BUDGET`       |   ``O_\\mathrm{ex}`` above what all hosts hold at `logfO2_hi`; state at that bound    |
 |   `UNDER_BUDGET`      |   ``O_\\mathrm{ex}`` below what all hosts hold at `logfO2_lo`; state at that bound    |
 |   `C_UNDERSATURATED`  |   `Fix(aC = :saturated)`, but melt and fluid hold more carbon than `p.C`              |
 |   `INVALID_INPUT`     |   rejected before the solve (C boundary: non-finite or out-of-range inputs)           |
 """
-@enum Status::UInt8 NOT_SOLVED CONVERGED BRACKET_FAILED MAXITER_REACHED CLOSURE_FAILED DEFERRED OVER_BUDGET UNDER_BUDGET C_UNDERSATURATED INVALID_INPUT
+@enum Status::UInt8 NOT_SOLVED = 0 CONVERGED = 1 CLOSURE_FAILED = 4 DEFERRED = 5 OVER_BUDGET = 6 UNDER_BUDGET = 7 C_UNDERSATURATED = 8 INVALID_INPUT = 9
 
 # --- Solver output
 """
@@ -380,31 +363,33 @@ Result of the solve.
 """
 struct Result{F<:Real,E<:Tuple}
     status::Status
-    iters::Int32
+    iters::Int32            # Newton steps
     logfO2::F               # equilibrium log10 fO2
+
+    # Excess oxygen by host [g O / g point], sums to the Oex budget
     O_solid::F              # solid iron (Fe³⁺ / Fe⁰)
     O_melt::F               # melt iron
-    O_meltCO2::F            # carbon dissolved in the melt (CO2 + CO)
+    O_meltCO2::F            # carbonate, CO2 and CO of the melt
     O_carbonate::F          # solid carbonate
-    O_fluid::F              # C-O-H fluid, signed
-    O_meltH2::F             # H2 dissolved in the melt
+    O_fluid::F              # fluid, signed
+    O_meltH2::F             # reduced gases of the melt (H2, CH4, C2H6), negative
 
     # Carbon by host [g C / g point], sums to the C budget
     C_graphite::F           # graphite / diamond
     C_carbonate::F          # solid carbonate
-    C_melt::F               # dissolved in the melt (CO2 + CO)
-    C_fluid::F              # C-O-H fluid
+    C_melt::F               # dissolved in the melt, all species
+    C_fluid::F              # fluid
 
     # Hydrogen by host [g H2O-equivalent / g point], sums to the H budget
     H_solid::F              # solid water
     H_melt::F               # melt water (H2O + OH)
-    H_meltH2::F             # H2 dissolved in the melt
-    H_fluid::F              # C-O-H fluid
+    H_meltH2::F             # reduced gases of the melt (H2, CH4, C2H6)
+    H_fluid::F              # fluid
 
-    # Water ceilings at a_H2O = 1 (solid: assemblage at the solid's Fe³⁺/ΣFe at the root, from solve_point(s))
-    Csat_solid::F           # solid water capacity [wt% H2O of the solid]
-    Csat_melt::F            # melt water solubility, H2O + OH [wt% H2O of the whole melt, silicate + water]
-    
+    # Water ceilings (solid: assemblage at the solid's Fe³⁺/ΣFe of the solution, from solve_point(s))
+    Csat_solid::F           # solid water capacity at a_H2O = 1 [wt% H2O of the solid]
+    Csat_melt::F            # water of a melt beside a watery liquid [wt% H2O of the whole melt, silicate + water]; 100 where they are one
+
     # Consumer-selected outputs (Settings.extras order; Bool/enum as numbers)
     extras::E
 end
